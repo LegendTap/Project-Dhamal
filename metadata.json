@@ -1,0 +1,6 @@
+{
+  "name": "Project: Unknown",
+  "description": "100% pure-code 3D multiplayer horror vertical slice built with Kotlin and Google Filament.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,224 @@
+package com.example.audio
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.media.MediaPlayer
+import android.media.SoundPool
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.sin
+import kotlin.random.Random
+
+class AudioEngine(private val context: Context) {
+
+    private var mediaPlayer: MediaPlayer? = null
+    private var soundPool: SoundPool? = null
+    private var rawFootstepSoundId: Int = 0
+
+    private val running = AtomicBoolean(false)
+    private var droneThread: Thread? = null
+    private var droneTrack: AudioTrack? = null
+    private var footstepTrack: AudioTrack? = null
+
+    @Volatile
+    var anomalyIntensity: Float = 0f
+
+    @Volatile
+    var transitIntensity: Float = 0f
+
+    fun start() {
+        if (running.getAndSet(true)) return
+
+        val rawDroneId = context.resources.getIdentifier("metro_drone", "raw", context.packageName)
+        val rawStepId = context.resources.getIdentifier("footstep", "raw", context.packageName)
+
+        if (rawDroneId != 0) {
+            mediaPlayer = MediaPlayer.create(context, rawDroneId)?.apply {
+                isLooping = true
+                setVolume(0.55f, 0.55f)
+                start()
+            }
+        } else {
+            startProceduralDroneFallback()
+        }
+
+        if (rawStepId != 0) {
+            soundPool = SoundPool.Builder().setMaxStreams(4).build().also { pool ->
+                rawFootstepSoundId = pool.load(context, rawStepId, 1)
+            }
+        } else {
+            prepareProceduralFootstepTrack()
+        }
+    }
+
+    fun playFootstep(sprinting: Boolean) {
+        if (!running.get()) return
+        val pool = soundPool
+        if (pool != null && rawFootstepSoundId != 0) {
+            val vol = if (sprinting) 0.75f else 0.48f
+            val rate = if (sprinting) 1.12f else 0.96f
+            pool.play(rawFootstepSoundId, vol, vol, 1, 0, rate)
+            return
+        }
+
+        val track = footstepTrack ?: return
+        try {
+            if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                track.stop()
+            }
+            track.reloadStaticData()
+            val gain = if (sprinting) 0.65f else 0.42f
+            track.setVolume(gain)
+            track.play()
+        } catch (_: IllegalStateException) {
+            // Ignore transient AudioTrack state race during shutdown
+        }
+    }
+
+    private fun startProceduralDroneFallback() {
+        val sampleRate = 22050
+        val minBuf = AudioTrack.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(2048)
+
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_GAME)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .setBufferSizeInBytes(minBuf * 2)
+            .build()
+
+        droneTrack = track
+        track.play()
+
+        droneThread = Thread {
+            val chunkSamples = 1024
+            val pcm = ShortArray(chunkSamples)
+            var phase1 = 0.0
+            var phase2 = 0.0
+            var phase3 = 0.0
+            var lfoPhase = 0.0
+            var filteredNoise = 0.0
+            val rng = Random(1337)
+
+            while (running.get()) {
+                val anomaly = anomalyIntensity.coerceIn(0f, 1f)
+                val transit = transitIntensity.coerceIn(0f, 1f)
+
+                for (i in 0 until chunkSamples) {
+                    lfoPhase += (2.0 * PI * 0.14) / sampleRate
+                    val lfo = 0.5 + 0.5 * sin(lfoPhase)
+
+                    val f1 = 41.0 + transit * 14.0
+                    val f2 = 61.5 + anomaly * 4.5
+                    val f3 = 123.0 + anomaly * 28.0
+
+                    phase1 += (2.0 * PI * f1) / sampleRate
+                    phase2 += (2.0 * PI * f2) / sampleRate
+                    phase3 += (2.0 * PI * f3) / sampleRate
+
+                    val rawNoise = (rng.nextDouble() * 2.0 - 1.0)
+                    filteredNoise = filteredNoise * 0.94 + rawNoise * 0.06
+
+                    val sub = sin(phase1) * 0.42 + sin(phase2) * (0.24 + 0.12 * lfo)
+                    val hum = sin(phase3) * (0.04 + anomaly * 0.16)
+                    val rumble = filteredNoise * (0.14 + transit * 0.30 + anomaly * 0.22)
+
+                    val sample = ((sub + hum + rumble) * 0.38).coerceIn(-0.95, 0.95)
+                    pcm[i] = (sample * Short.MAX_VALUE).toInt().toShort()
+                }
+                if (running.get()) {
+                    track.write(pcm, 0, chunkSamples)
+                }
+            }
+        }.apply {
+            name = "UnknownAudioDrone"
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun prepareProceduralFootstepTrack() {
+        val sampleRate = 22050
+        val durationSec = 0.14f
+        val sampleCount = (sampleRate * durationSec).toInt()
+        val pcm = ShortArray(sampleCount)
+        val rng = Random(42)
+        var lowPass = 0.0
+
+        for (i in 0 until sampleCount) {
+            val t = i.toDouble() / sampleRate
+            val env = exp(-t * 28.0)
+            val thud = sin(2.0 * PI * (95.0 - t * 280.0).coerceAtLeast(38.0) * t) * env
+            val grit = (rng.nextDouble() * 2.0 - 1.0) * exp(-t * 42.0)
+            lowPass = lowPass * 0.72 + grit * 0.28
+            val sample = ((thud * 0.65 + lowPass * 0.45) * 0.75).coerceIn(-0.95, 0.95)
+            pcm[i] = (sample * Short.MAX_VALUE).toInt().toShort()
+        }
+
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_GAME)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .setBufferSizeInBytes(sampleCount * 2)
+            .build()
+
+        track.write(pcm, 0, sampleCount)
+        footstepTrack = track
+    }
+
+    fun stop() {
+        if (!running.getAndSet(false)) return
+
+        mediaPlayer?.let {
+            runCatching { it.stop() }
+            it.release()
+        }
+        mediaPlayer = null
+
+        soundPool?.release()
+        soundPool = null
+
+        droneThread?.join(250)
+        droneThread = null
+
+        droneTrack?.let {
+            runCatching { it.stop() }
+            it.release()
+        }
+        droneTrack = null
+
+        footstepTrack?.let {
+            runCatching { it.stop() }
+            it.release()
+        }
+        footstepTrack = null
+    }
+}
