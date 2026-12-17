@@ -288,7 +288,7 @@ class MaterialFactory(private val engine: Engine) {
             .shading(MaterialBuilder.Shading.LIT)
             .platform(MaterialBuilder.Platform.MOBILE)
             .targetApi(targetApi)
-            .optimization(MaterialBuilder.Optimization.PERFORMANCE)
+            .optimization(MaterialBuilder.Optimization.NONE)
 
         if (requireUv) {
             builder.require(MaterialBuilder.VertexAttribute.UV0)
@@ -296,7 +296,7 @@ class MaterialFactory(private val engine: Engine) {
         builder.configure()
         builder.material(fragmentCode)
 
-        val pkg = builder.build(engine)
+        val pkg = builder.build()
         check(pkg.isValid) { "Failed to compile procedural Filament material: $name" }
 
         val buffer = pkg.buffer

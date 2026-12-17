@@ -33,7 +33,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.DirectionsRun
+import androidx.compose.material.icons.automirrored.filled.DirectionsRun
 import androidx.compose.material.icons.filled.FlashlightOff
 import androidx.compose.material.icons.filled.FlashlightOn
 import androidx.compose.material.icons.filled.Train
@@ -161,15 +161,34 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         controller.hide(WindowInsetsCompat.Type.systemBars())
     }
 
+    private fun isVulkanSupportedDevice(): Boolean {
+        val isEmulator = android.os.Build.FINGERPRINT.startsWith("generic") ||
+            android.os.Build.FINGERPRINT.startsWith("unknown") ||
+            android.os.Build.MODEL.contains("Emulator") ||
+            android.os.Build.MODEL.contains("Android SDK built for") ||
+            android.os.Build.HARDWARE.contains("ranchu") ||
+            android.os.Build.HARDWARE.contains("goldfish")
+        if (isEmulator) return false
+        return packageManager.hasSystemFeature(
+            android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_LEVEL
+        )
+    }
+
     private fun initFilamentEngine() {
-        engine = runCatching {
-            Engine.create(Engine.Backend.VULKAN).also {
-                backendLabel = "VULKAN"
-                Log.i(TAG, "Initialized Filament Engine with VULKAN backend")
+        engine = if (isVulkanSupportedDevice()) {
+            runCatching {
+                Engine.create(Engine.Backend.VULKAN).also {
+                    backendLabel = "VULKAN"
+                    Log.i(TAG, "Initialized Filament Engine with VULKAN backend")
+                }
+            }.getOrElse { vulkanErr ->
+                Log.w(TAG, "Vulkan unavailable (${vulkanErr.message}); falling back to OpenGL ES 3.2")
+                backendLabel = "OPENGL ES 3.2"
+                Engine.create(Engine.Backend.OPENGL)
             }
-        }.getOrElse { vulkanErr ->
-            Log.w(TAG, "Vulkan unavailable (${vulkanErr.message}); falling back to OpenGL ES 3.2")
+        } else {
             backendLabel = "OPENGL ES 3.2"
+            Log.i(TAG, "Initialized Filament Engine with OPENGL ES 3.2 backend")
             Engine.create(Engine.Backend.OPENGL)
         }
 
@@ -693,7 +712,7 @@ private fun GameHudOverlay(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 HudActionChip(
-                    icon = Icons.Default.DirectionsRun,
+                    icon = Icons.AutoMirrored.Filled.DirectionsRun,
                     label = stringResource(R.string.hud_sprint),
                     active = sprintLocked,
                     accentColor = MaterialTheme.colorScheme.secondary,
