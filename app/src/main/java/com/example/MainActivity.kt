@@ -36,9 +36,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsRun
 import androidx.compose.material.icons.filled.FlashlightOff
 import androidx.compose.material.icons.filled.FlashlightOn
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Train
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WarningAmber
+import java.util.Locale
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -75,6 +77,7 @@ import com.example.graphics.GraphicsSettingsManager
 import com.example.graphics.GraphicsSettingsModal
 import com.example.graphics.LightingRig
 import com.example.graphics.MaterialFactory
+import com.example.graphics.RendererBackendPref
 import com.example.net.OfflineMultiplayerHook
 import com.example.net.PlayerTransformPacket
 import com.example.net.RemotePlayerRenderer
@@ -124,16 +127,24 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private var fpsAccumTime: Float = 0f
     private var fpsFrameCount: Int = 0
     private var backendLabel: String = "OPENGL ES 3.2"
+    private var isEngineDestroyed: Boolean = false
 
     // Reactive Compose HUD state
     private val hudFps = mutableIntStateOf(60)
-    private val hudZone = mutableStateOf(WorldZone.TRAIN_HQ)
+    private val hudZone = mutableStateOf(WorldZone.METRO_STATION)
     private val hudSeed = mutableLongStateOf(0L)
     private val hudFlashlightOn = mutableStateOf(true)
     private val hudSprintLocked = mutableStateOf(false)
     private val hudTransitActive = mutableStateOf(false)
+    private val hudInCar1Console = mutableStateOf(false)
     private val hudAnomalyProximity = mutableFloatStateOf(0f)
     private val hudShowSettings = mutableStateOf(false)
+    private val hudShowDebugCoords = mutableStateOf(true)
+    private val hudFrameLabel = mutableStateOf("WORLD")
+    private val hudCarSection = mutableStateOf("--")
+    private val hudWorldCoords = mutableStateOf("0.40, 0.00, 2.80")
+    private val hudLocalCoords = mutableStateOf("0.00, 0.00, 0.00")
+    private val hudCompletedTransits = mutableIntStateOf(0)
     private val hudJoystickInput = mutableStateOf(Offset.Zero)
     private val hudJoystickOrigin = mutableStateOf<Offset?>(null)
     private val hudTimeSec = mutableFloatStateOf(0f)
@@ -177,7 +188,9 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     }
 
     private fun initFilamentEngine() {
-        engine = if (isVulkanSupportedDevice()) {
+        val wantVulkan = settingsManager.backendPref.value == RendererBackendPref.AUTO_VULKAN &&
+            isVulkanSupportedDevice()
+        engine = if (wantVulkan) {
             runCatching {
                 Engine.create(Engine.Backend.VULKAN).also {
                     backendLabel = "VULKAN"
@@ -207,7 +220,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
 
         filamentView.scene = scene
         filamentView.camera = camera
-        camera.setExposure(2.8f, 1.0f / 60.0f, 400.0f)
+        camera.setExposure(16.0f, 1.0f / 125.0f, 100.0f)
 
         materialFactory = MaterialFactory(engine)
         worldChunkManager = WorldChunkManager(engine, scene, materialFactory, assets)
@@ -224,11 +237,13 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK).apply {
             renderCallback = object : UiHelper.RendererCallback {
                 override fun onNativeWindowChanged(surface: Surface) {
+                    if (isEngineDestroyed) return
                     swapChain?.let { engine.destroySwapChain(it) }
                     swapChain = engine.createSwapChain(surface)
                 }
 
                 override fun onDetachedFromSurface() {
+                    if (isEngineDestroyed) return
                     swapChain?.let {
                         engine.destroySwapChain(it)
                         swapChain = null
@@ -237,6 +252,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                 }
 
                 override fun onResized(width: Int, height: Int) {
+                    if (isEngineDestroyed) return
                     filamentView.viewport = Viewport(0, 0, width, height)
                     val aspect = width.toDouble() / height.coerceAtLeast(1).toDouble()
                     camera.setProjection(68.0, aspect, 0.08, 160.0, Camera.Fov.VERTICAL)
@@ -262,6 +278,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             setContent {
                 ProjectUnknownTheme {
                     val activePreset by settingsManager.activePreset.collectAsStateWithLifecycle()
+                    val backendPref by settingsManager.backendPref.collectAsStateWithLifecycle()
                     GameHudOverlay(
                         fps = hudFps.intValue,
                         zone = hudZone.value,
@@ -269,12 +286,20 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         flashlightOn = hudFlashlightOn.value,
                         sprintLocked = hudSprintLocked.value,
                         transitActive = hudTransitActive.value,
+                        inCar1Console = hudInCar1Console.value,
                         anomalyProximity = hudAnomalyProximity.floatValue,
                         elapsedTime = hudTimeSec.floatValue,
                         joystickInput = hudJoystickInput.value,
                         joystickOrigin = hudJoystickOrigin.value,
                         showSettings = hudShowSettings.value,
+                        showDebugCoords = hudShowDebugCoords.value,
+                        frameLabel = hudFrameLabel.value,
+                        carSection = hudCarSection.value,
+                        worldCoords = hudWorldCoords.value,
+                        localCoords = hudLocalCoords.value,
+                        completedTransits = hudCompletedTransits.intValue,
                         activePreset = activePreset,
+                        backendPref = backendPref,
                         backendLabel = backendLabel,
                         onJoystickMove = { input, origin ->
                             hudJoystickInput.value = input
@@ -294,16 +319,15 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                             hudSprintLocked.value = !hudSprintLocked.value
                         },
                         onTriggerTransit = {
-                            if (worldChunkManager.toggleTransitMode(
-                                    playerController.worldX,
-                                    playerController.worldZ
-                                )
-                            ) {
+                            if (worldChunkManager.toggleTransitMode(playerController)) {
                                 hudTransitActive.value = true
                             }
                         },
                         onTriggerAnomaly = {
                             playerController.triggerAnomalyPulse()
+                        },
+                        onToggleDebugCoords = {
+                            hudShowDebugCoords.value = !hudShowDebugCoords.value
                         },
                         onOpenSettings = { hudShowSettings.value = true },
                         onCloseSettings = { hudShowSettings.value = false },
@@ -313,9 +337,15 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                                 view = filamentView,
                                 engine = engine,
                                 flashlightEntity = lightingRig.flashlightEntity,
-                                anomalyBloomBoost = playerController.anomalyProximity * 0.42f,
-                                anomalyFogBoost = playerController.anomalyProximity * 0.08f
+                                anomalyBloomBoost = playerController.anomalyProximity * 0.22f,
+                                anomalyFogBoost = playerController.anomalyProximity * 0.04f
                             )
+                        },
+                        onSelectBackend = { pref ->
+                            if (settingsManager.setBackendPref(pref)) {
+                                hudShowSettings.value = false
+                                recreate()
+                            }
                         }
                     )
                 }
@@ -350,6 +380,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         multiplayerHook.disconnect()
 
         uiHelper.detach()
+        isEngineDestroyed = true
         remotePlayerRenderer.destroy()
         worldChunkManager.destroy()
         lightingRig.destroy()
@@ -368,6 +399,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     }
 
     override fun doFrame(frameTimeNanos: Long) {
+        if (isEngineDestroyed) return
         choreographer.postFrameCallback(this)
 
         if (lastFrameNanos == 0L) {
@@ -393,14 +425,16 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             fpsFrameCount = 0
         }
 
-        // 1. Update First-Person Controller & Physics Collision
-        val colliders = worldChunkManager.getAllActiveColliders()
+        // 1. Update First-Person Controller & Physics Collision (WORLD or TRAIN frame)
         val stepTriggered = playerController.update(
             dt = dt,
-            colliders = colliders,
-            isTransitMode = worldChunkManager.isTransitMode,
-            trainSwayOffsetX = worldChunkManager.trainSwayOffsetX,
-            trainSwayRollRad = worldChunkManager.trainSwayRollRad
+            worldColliders = worldChunkManager.getWorldColliders(),
+            trainLocalColliders = worldChunkManager.getTrainLocalColliders(),
+            trainPose = worldChunkManager.currentTrainPose,
+            canBoardOrExitTrain = worldChunkManager.canBoardOrExitTrain(),
+            sampleFloorHeight = worldChunkManager::sampleFloorHeight,
+            isAtDoorwayZ = worldChunkManager::isAtDoorwayZ,
+            isTransitMode = worldChunkManager.isTransitMode
         )
         if (stepTriggered) {
             audioEngine.playFootstep(playerController.isSprinting)
@@ -418,7 +452,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         }
 
         // 3. Apply Camera, Lighting, Audio & Remote Player Pool
-        playerController.applyToFilamentCamera(camera, worldChunkManager.trainSwayRollRad)
+        playerController.applyToFilamentCamera(camera, worldChunkManager.currentTrainPose)
         lightingRig.update(dt, playerController, worldChunkManager, materialFactory, settingsManager)
         remotePlayerRenderer.updateRemotePlayers(
             packets = latestRemotePackets,
@@ -431,8 +465,26 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         audioEngine.anomalyIntensity = playerController.anomalyProximity
         audioEngine.transitIntensity = if (worldChunkManager.isTransitMode) 1.0f else 0.0f
 
-        hudZone.value = worldChunkManager.detectZone(playerController.worldX, playerController.worldZ)
+        hudZone.value = worldChunkManager.detectZone(playerController)
         hudTransitActive.value = worldChunkManager.isTransitMode
+        hudInCar1Console.value = worldChunkManager.isInCar1ConsoleRange(playerController)
+        hudFrameLabel.value = playerController.currentFrame.name
+        hudCarSection.value = playerController.currentTrainSectionLabel()
+        hudWorldCoords.value = String.format(
+            Locale.US,
+            "%.2f, %.2f, %.2f",
+            playerController.worldX,
+            playerController.worldY,
+            playerController.worldZ
+        )
+        hudLocalCoords.value = String.format(
+            Locale.US,
+            "%.2f, %.2f, %.2f",
+            playerController.trainLocalX,
+            playerController.trainLocalY,
+            playerController.trainLocalZ
+        )
+        hudCompletedTransits.intValue = worldChunkManager.progressionState.completedTransits
         hudAnomalyProximity.floatValue = playerController.anomalyProximity
 
         // 4. Render Filament Frame
@@ -456,12 +508,20 @@ private fun GameHudOverlay(
     flashlightOn: Boolean,
     sprintLocked: Boolean,
     transitActive: Boolean,
+    inCar1Console: Boolean,
     anomalyProximity: Float,
     elapsedTime: Float,
     joystickInput: Offset,
     joystickOrigin: Offset?,
     showSettings: Boolean,
+    showDebugCoords: Boolean,
+    frameLabel: String,
+    carSection: String,
+    worldCoords: String,
+    localCoords: String,
+    completedTransits: Int,
     activePreset: com.example.graphics.QualityPreset,
+    backendPref: RendererBackendPref,
     backendLabel: String,
     onJoystickMove: (Offset, Offset?) -> Unit,
     onLookDelta: (Float, Float) -> Unit,
@@ -469,9 +529,11 @@ private fun GameHudOverlay(
     onToggleSprint: () -> Unit,
     onTriggerTransit: () -> Unit,
     onTriggerAnomaly: () -> Unit,
+    onToggleDebugCoords: () -> Unit,
     onOpenSettings: () -> Unit,
     onCloseSettings: () -> Unit,
-    onSelectPreset: (com.example.graphics.QualityPreset) -> Unit
+    onSelectPreset: (com.example.graphics.QualityPreset) -> Unit,
+    onSelectBackend: (RendererBackendPref) -> Unit
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
         // Dual-touch split control surface (left = virtual thumbstick, right = smooth look)
@@ -559,30 +621,30 @@ private fun GameHudOverlay(
 
         // Diegetic Found-Footage Vignette, Scanlines & Anomaly Glitch Overlay
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val vignetteAlpha = (0.54f + anomalyProximity * 0.34f).coerceIn(0f, 0.92f)
+            val vignetteAlpha = (0.34f + anomalyProximity * 0.40f).coerceIn(0f, 0.88f)
             drawRect(
                 brush = Brush.radialGradient(
                     colors = listOf(
                         Color.Transparent,
-                        Color.Black.copy(alpha = vignetteAlpha * 0.45f),
+                        Color.Black.copy(alpha = vignetteAlpha * 0.38f),
                         Color.Black.copy(alpha = vignetteAlpha)
                     ),
                     center = Offset(size.width * 0.5f, size.height * 0.5f),
-                    radius = maxOf(size.width, size.height) * 0.62f
+                    radius = maxOf(size.width, size.height) * 0.68f
                 )
             )
 
             // Subtle bodycam horizontal scanlines
-            val lineAlpha = 0.045f + anomalyProximity * 0.14f
+            val lineAlpha = 0.022f + anomalyProximity * 0.12f
             var y = 0f
             while (y < size.height) {
                 drawLine(
                     color = Color.Black.copy(alpha = lineAlpha),
                     start = Offset(0f, y),
                     end = Offset(size.width, y),
-                    strokeWidth = 1.5f
+                    strokeWidth = 1.2f
                 )
-                y += 6f
+                y += 8f
             }
 
             // Anomaly interference tear bands
@@ -668,6 +730,39 @@ private fun GameHudOverlay(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                if (showDebugCoords) {
+                    Column(
+                        modifier = Modifier
+                            .background(Color(0x990A0D10), RoundedCornerShape(4.dp))
+                            .border(1.dp, Color(0xFF27313A), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                            .testTag("debug_coords_readout"),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        val sectionTag = if (frameLabel == "TRAIN") carSection else "EXT"
+                        Text(
+                            text = "FRAME: $frameLabel [$sectionTag]  |  STOPS #$completedTransits",
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        Text(
+                            text = "WORLD ($worldCoords)",
+                            fontSize = 10.sp,
+                            color = Color(0xFFD6DEE2),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        if (frameLabel == "TRAIN") {
+                            Text(
+                                text = "LOCAL ($localCoords)",
+                                fontSize = 10.sp,
+                                color = Color(0xFFE59838),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+                }
             }
 
             // Top-Right Action Chips
@@ -680,14 +775,28 @@ private fun GameHudOverlay(
                     HudActionChip(
                         icon = Icons.Default.Train,
                         label = stringResource(
-                            if (transitActive) R.string.hud_transit_locked else R.string.hud_transit
+                            when {
+                                transitActive -> R.string.hud_transit_locked
+                                inCar1Console -> R.string.hud_transit
+                                else -> R.string.hud_transit_need_car1
+                            }
                         ),
-                        active = transitActive,
+                        active = transitActive || inCar1Console,
+                        enabled = inCar1Console && !transitActive,
                         accentColor = MaterialTheme.colorScheme.primary,
                         testTag = "transit_button",
                         onClick = onTriggerTransit
                     )
                 }
+
+                HudActionChip(
+                    icon = Icons.Default.MyLocation,
+                    label = stringResource(R.string.hud_debug_coords),
+                    active = showDebugCoords,
+                    accentColor = MaterialTheme.colorScheme.secondary,
+                    testTag = "debug_coords_toggle_button",
+                    onClick = onToggleDebugCoords
+                )
 
                 HudActionChip(
                     icon = Icons.Default.WarningAmber,
@@ -745,9 +854,11 @@ private fun GameHudOverlay(
         if (showSettings) {
             GraphicsSettingsModal(
                 activePreset = activePreset,
+                backendPref = backendPref,
                 fps = fps,
                 backendLabel = backendLabel,
                 onSelectPreset = onSelectPreset,
+                onSelectBackend = onSelectBackend,
                 onDismiss = onCloseSettings
             )
         }
@@ -761,14 +872,20 @@ private fun HudActionChip(
     active: Boolean,
     accentColor: Color,
     testTag: String,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     val bg = if (active) accentColor.copy(alpha = 0.22f) else Color(0xAA0C1014)
     val border = if (active) accentColor else Color(0xFF2B353E)
-    val fg = if (active) accentColor else Color(0xFFD6DEE2)
+    val fg = when {
+        !enabled -> Color(0xFF7B8791)
+        active -> accentColor
+        else -> Color(0xFFD6DEE2)
+    }
 
     Surface(
         onClick = onClick,
+        enabled = enabled,
         shape = RoundedCornerShape(6.dp),
         color = bg,
         border = BorderStroke(1.dp, border),

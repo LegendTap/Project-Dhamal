@@ -13,11 +13,27 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.cos
 import kotlin.math.sin
 
+enum class CoordinateFrame {
+    WORLD,
+    TRAIN
+}
+
+data class WorldProgressionState(
+    val completedTransits: Int = 0,
+    val visitedChunkCount: Int = 0,
+    val unlockedAccessTiers: Set<String> = emptySet()
+)
+
 data class PlayerTransformPacket(
     val playerId: String,
+    val frame: CoordinateFrame = CoordinateFrame.WORLD,
     val worldX: Double,
     val worldY: Double,
     val worldZ: Double,
+    val trainLocalX: Float = 0f,
+    val trainLocalY: Float = 0f,
+    val trainLocalZ: Float = 0f,
+    val trainLocalYawRad: Float = 0f,
     val yawRad: Float,
     val pitchRad: Float,
     val flashlightOn: Boolean,
@@ -25,7 +41,8 @@ data class PlayerTransformPacket(
 )
 
 data class WorldSeedSync(
-    val seed: Long,
+    val expeditionSeed: Long,
+    val progressionRevision: Long,
     val isTransitActive: Boolean,
     val sequenceId: Long
 )
@@ -51,7 +68,7 @@ class OfflineMultiplayerHook(override val maxPlayers: Int = 20) : MultiplayerTra
     override val worldSeedSync: Flow<WorldSeedSync?> = _worldSeedSync.asStateFlow()
 
     override suspend fun sendLocalTransform(packet: PlayerTransformPacket) {
-        // Phase 2: serialize PlayerTransformPacket over Ktor WebSocket binary frame
+        // Phase 2: serialize PlayerTransformPacket (with WORLD/TRAIN frame + trainLocal offset) over Ktor WebSocket
     }
 
     override suspend fun sendWorldSeedSync(sync: WorldSeedSync) {

@@ -114,6 +114,7 @@ class AudioEngine(private val context: Context) {
             var phase2 = 0.0
             var phase3 = 0.0
             var lfoPhase = 0.0
+            var railClock = 0.0
             var filteredNoise = 0.0
             val rng = Random(1337)
 
@@ -136,11 +137,24 @@ class AudioEngine(private val context: Context) {
                     val rawNoise = (rng.nextDouble() * 2.0 - 1.0)
                     filteredNoise = filteredNoise * 0.94 + rawNoise * 0.06
 
+                    // Procedural rhythmic rail-joint "ba-dum ... ba-dum" clack during transit
+                    var railClack = 0.0
+                    if (transit > 0.05f) {
+                        railClock = (railClock + 1.0 / sampleRate) % 0.62
+                        val pulseA = if (railClock < 0.06) exp(-railClock * 75.0) else 0.0
+                        val dtB = railClock - 0.14
+                        val pulseB = if (dtB in 0.0..0.06) exp(-dtB * 75.0) else 0.0
+                        val env = (pulseA + pulseB * 0.85) * transit
+                        railClack = (rawNoise * 0.45 + sin(phase1 * 2.8) * 0.55) * env * 0.65
+                    } else {
+                        railClock = 0.0
+                    }
+
                     val sub = sin(phase1) * 0.42 + sin(phase2) * (0.24 + 0.12 * lfo)
                     val hum = sin(phase3) * (0.04 + anomaly * 0.16)
                     val rumble = filteredNoise * (0.14 + transit * 0.30 + anomaly * 0.22)
 
-                    val sample = ((sub + hum + rumble) * 0.38).coerceIn(-0.95, 0.95)
+                    val sample = ((sub + hum + rumble + railClack) * 0.38).coerceIn(-0.95, 0.95)
                     pcm[i] = (sample * Short.MAX_VALUE).toInt().toShort()
                 }
                 if (running.get()) {

@@ -9,13 +9,17 @@
     <string name="hud_flashlight">FLASHLIGHT</string>
     <string name="hud_transit">TRANSIT</string>
     <string name="hud_transit_locked">TRANSITING…</string>
+    <string name="hud_transit_need_car1">CAR 1 CONSOLE</string>
     <string name="hud_anomaly">ANOMALY PULSE</string>
     <string name="hud_settings">GRAPHICS</string>
+    <string name="hud_debug_coords">POS DBG</string>
     <string name="hud_sprint">SPRINT</string>
     <string name="settings_title">RENDERER &amp; QUALITY PRESETS</string>
     <string name="settings_preset_low">LOW</string>
     <string name="settings_preset_medium">MEDIUM</string>
     <string name="settings_preset_high">HIGH</string>
     <string name="settings_preset_ultra">ULTRA</string>
+    <string name="settings_backend_auto">VULKAN (AUTO)</string>
+    <string name="settings_backend_gles">OPENGL ES 3.2</string>
     <string name="settings_close">RESUME</string>
 </resources>

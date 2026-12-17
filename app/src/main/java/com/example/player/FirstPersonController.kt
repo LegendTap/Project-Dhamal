@@ -1,6 +1,8 @@
 package com.example.player
 
+import com.example.net.CoordinateFrame
 import com.example.world.AabbCollider
+import com.example.world.TrainPose
 import com.google.android.filament.Camera
 import kotlin.math.PI
 import kotlin.math.abs
@@ -9,13 +11,26 @@ import kotlin.math.hypot
 import kotlin.math.sin
 
 class FirstPersonController {
-    // Double-precision world coordinates (1 unit = 1 meter), scalable to 4x4 km with zero float jitter
+    // Authoritative 64-bit world coordinates (1 unit = 1 meter), scalable to 4x4 km with zero float jitter
     var worldX: Double = 0.4
     var worldY: Double = 0.0
-    var worldZ: Double = 2.0
+    var worldZ: Double = 2.8
 
-    var yawRad: Float = 2.85f // Looking diagonally toward the 3-car subway train docked beside the platform
+    var yawRad: Float = 2.95f // Facing Door 3 of the docked 3-car train across the platform
     var pitchRad: Float = -0.02f
+
+    var currentFrame: CoordinateFrame = CoordinateFrame.WORLD
+        private set
+
+    // Train-local coordinates when currentFrame == CoordinateFrame.TRAIN
+    var trainLocalX: Double = 0.0
+        private set
+    var trainLocalY: Double = 0.0
+        private set
+    var trainLocalZ: Double = 0.0
+        private set
+    var trainLocalYawRad: Float = 0f
+        private set
 
     var moveInputX: Float = 0f // strafe (-1 left .. +1 right)
     var moveInputY: Float = 0f // forward (+1 forward .. -1 backward)
@@ -38,24 +53,71 @@ class FirstPersonController {
         private set
 
     fun look(deltaYawRad: Float, deltaPitchRad: Float) {
-        yawRad += deltaYawRad
-        pitchRad = (pitchRad + deltaPitchRad).coerceIn(-1.35f, 1.35f)
+        if (currentFrame == CoordinateFrame.TRAIN) {
+            trainLocalYawRad += deltaYawRad
+            if (abs(trainLocalYawRad) > (2f * PI.toFloat())) {
+                trainLocalYawRad %= (2f * PI.toFloat())
+            }
+        } else {
+            yawRad += deltaYawRad
+            if (abs(yawRad) > (2f * PI.toFloat())) {
+                yawRad %= (2f * PI.toFloat())
+            }
+        }
+        pitchRad = (pitchRad + deltaPitchRad).coerceIn(-1.12f, 1.12f)
     }
 
     fun triggerAnomalyPulse() {
         anomalyPulseTimer = 6.0f
     }
 
+    fun currentTrainSectionLabel(): String {
+        if (currentFrame != CoordinateFrame.TRAIN) return "--"
+        return when {
+            trainLocalZ < -2.0 -> "CAR 1 [CMD]"
+            trainLocalZ <= 2.0 -> "CAR 2 [MID]"
+            else -> "CAR 3 [AFT]"
+        }
+    }
+
+    /**
+     * If a player triggers Transit while standing in or just outside an open doorway threshold,
+     * gently nudge them inside the TRAIN coordinate frame before door colliders lock shut.
+     */
+    fun ensureSafeAboardForTransit(trainPose: TrainPose) {
+        if (currentFrame == CoordinateFrame.TRAIN) {
+            if (trainLocalX > 0.88) {
+                trainLocalX = 0.72
+            }
+            syncWorldFromTrainPose(trainPose)
+            return
+        }
+
+        // Convert world position into train-local space and pull inside if standing near the doorway sill
+        val (lx, lz, localYaw) = worldToTrainLocal(worldX, worldZ, yawRad, trainPose)
+        if (lx in -1.35..2.05 && lz in -14.0..14.0) {
+            currentFrame = CoordinateFrame.TRAIN
+            trainLocalX = lx.coerceIn(-1.10, 0.72)
+            trainLocalY = 0.0
+            trainLocalZ = lz.coerceIn(-12.9, 13.4)
+            trainLocalYawRad = localYaw
+            syncWorldFromTrainPose(trainPose)
+        }
+    }
+
     fun update(
         dt: Float,
-        colliders: List<AabbCollider>,
-        isTransitMode: Boolean,
-        trainSwayOffsetX: Float,
-        trainSwayRollRad: Float
+        worldColliders: List<AabbCollider>,
+        trainLocalColliders: List<AabbCollider>,
+        trainPose: TrainPose,
+        canBoardOrExitTrain: Boolean,
+        sampleFloorHeight: (Double, Double) -> Double,
+        isAtDoorwayZ: (Double) -> Boolean,
+        isTransitMode: Boolean
     ): Boolean {
         var stepTriggered = false
 
-        // Update anomaly proximity (either pulsed manually or subtly rises deep in procedural tunnels)
+        // Update anomaly proximity
         val tunnelDepth = ((worldX - 24.0) / 80.0).coerceAtLeast(0.0).toFloat()
         val ambientTunnelAnomaly = (tunnelDepth * 0.35f).coerceIn(0f, 0.45f)
         if (anomalyPulseTimer > 0f) {
@@ -66,36 +128,95 @@ class FirstPersonController {
             anomalyProximity += (ambientTunnelAnomaly - anomalyProximity) * (dt * 2.5f).coerceIn(0f, 1f)
         }
 
-        // Compute horizontal forward & right vectors from yawRad
-        val fwdX = cos(yawRad.toDouble())
-        val fwdZ = sin(yawRad.toDouble())
-        val rightX = -fwdZ
-        val rightZ = fwdX
-
         val rawInputLen = hypot(moveInputX.toDouble(), moveInputY.toDouble())
         val normScale = if (rawInputLen > 1.0) 1.0 / rawInputLen else 1.0
         val inputFwd = moveInputY.toDouble() * normScale
         val inputStrafe = moveInputX.toDouble() * normScale
-
         val targetSpeed = if (isSprinting) SPRINT_SPEED else WALK_SPEED
-        val moveVecX = (fwdX * inputFwd + rightX * inputStrafe) * targetSpeed
-        val moveVecZ = (fwdZ * inputFwd + rightZ * inputStrafe) * targetSpeed
 
-        val prevX = worldX
-        val prevZ = worldZ
+        val prevWorldX = worldX
+        val prevWorldZ = worldZ
 
-        // Sliding AABB collision resolution on X then Z
-        val nextX = worldX + moveVecX * dt
-        if (!collidesWithAny(nextX, worldZ, PLAYER_RADIUS, colliders)) {
-            worldX = nextX
+        if (currentFrame == CoordinateFrame.TRAIN) {
+            val prevLocalX = trainLocalX
+            val prevLocalZ = trainLocalZ
+
+            val fwdX = cos(trainLocalYawRad.toDouble())
+            val fwdZ = sin(trainLocalYawRad.toDouble())
+            val rightX = -fwdZ
+            val rightZ = fwdX
+            val moveVecX = (fwdX * inputFwd + rightX * inputStrafe) * targetSpeed
+            val moveVecZ = (fwdZ * inputFwd + rightZ * inputStrafe) * targetSpeed
+
+            val nextLocalX = trainLocalX + moveVecX * dt
+            if (!collidesWithAny(nextLocalX, trainLocalZ, TRAIN_PLAYER_RADIUS, trainLocalColliders)) {
+                trainLocalX = nextLocalX
+            }
+            val nextLocalZ = trainLocalZ + moveVecZ * dt
+            if (!collidesWithAny(trainLocalX, nextLocalZ, TRAIN_PLAYER_RADIUS, trainLocalColliders)) {
+                trainLocalZ = nextLocalZ
+            }
+
+            // Disembark cleanly onto the platform when stepping out through an open +X doorway bay
+            if (canBoardOrExitTrain && trainLocalX > 1.48 && isAtDoorwayZ(trainLocalZ)) {
+                syncWorldFromTrainPose(trainPose)
+                if (!collidesWithAny(worldX, worldZ, PLAYER_RADIUS, worldColliders)) {
+                    currentFrame = CoordinateFrame.WORLD
+                } else {
+                    trainLocalX = prevLocalX
+                    trainLocalZ = prevLocalZ
+                }
+            }
+
+            if (currentFrame == CoordinateFrame.TRAIN) {
+                syncWorldFromTrainPose(trainPose)
+            }
+            val movedDist = hypot(trainLocalX - prevLocalX, trainLocalZ - prevLocalZ).toFloat()
+            currentSpeedMps = if (dt > 1e-5f) movedDist / dt else 0f
+        } else {
+            val fwdX = cos(yawRad.toDouble())
+            val fwdZ = sin(yawRad.toDouble())
+            val rightX = -fwdZ
+            val rightZ = fwdX
+            val moveVecX = (fwdX * inputFwd + rightX * inputStrafe) * targetSpeed
+            val moveVecZ = (fwdZ * inputFwd + rightZ * inputStrafe) * targetSpeed
+
+            val nextX = worldX + moveVecX * dt
+            if (!collidesWithAny(nextX, worldZ, PLAYER_RADIUS, worldColliders)) {
+                worldX = nextX
+            }
+            val nextZ = worldZ + moveVecZ * dt
+            if (!collidesWithAny(worldX, nextZ, PLAYER_RADIUS, worldColliders)) {
+                worldZ = nextZ
+            }
+
+            // Board seamlessly into TRAIN coordinate space when crossing into the car threshold
+            if (canBoardOrExitTrain) {
+                val (lx, lz, localYaw) = worldToTrainLocal(worldX, worldZ, yawRad, trainPose)
+                if (lx in -1.35..1.46 && lz in -14.0..14.0 &&
+                    !collidesWithAny(lx, lz, TRAIN_PLAYER_RADIUS, trainLocalColliders)
+                ) {
+                    currentFrame = CoordinateFrame.TRAIN
+                    trainLocalX = lx
+                    trainLocalY = 0.0
+                    trainLocalZ = lz
+                    trainLocalYawRad = localYaw
+                    syncWorldFromTrainPose(trainPose)
+                }
+            }
+
+            val movedDist = hypot(worldX - prevWorldX, worldZ - prevWorldZ).toFloat()
+            currentSpeedMps = if (dt > 1e-5f) movedDist / dt else 0f
         }
-        val nextZ = worldZ + moveVecZ * dt
-        if (!collidesWithAny(worldX, nextZ, PLAYER_RADIUS, colliders)) {
-            worldZ = nextZ
-        }
 
-        val movedDist = hypot(worldX - prevX, worldZ - prevZ).toFloat()
-        currentSpeedMps = if (dt > 1e-5f) movedDist / dt else 0f
+        // Smooth elevation update via sampleFloorHeight(x, z)
+        val targetFloorY = if (currentFrame == CoordinateFrame.TRAIN) {
+            trainPose.originY + trainPose.floorOffsetY
+        } else {
+            sampleFloorHeight(worldX, worldZ)
+        }
+        val elevAlpha = (dt * 14.0).coerceIn(0.0, 1.0)
+        worldY += (targetFloorY - worldY) * elevAlpha
 
         // Head-bob & synchronized footstep cadence
         if (currentSpeedMps > 0.25f) {
@@ -110,27 +231,49 @@ class FirstPersonController {
             }
             lastStepSign = stepSign
         } else {
-            // Subtle breathing sway while idle
             stridePhase += dt * 1.4f
             eyeHeightOffset = 1.66f + sin(stridePhase) * 0.008f
             lastStepSign = 1f
         }
 
         // Diegetic bodycam tremor from Train Transit or Anomaly Proximity
-        val shakeMag = anomalyProximity * 0.024f + if (isTransitMode) 0.006f else 0f
+        val shakeMag = anomalyProximity * 0.024f + if (isTransitMode) 0.007f else 0f
+        val activeTrainSway = if (currentFrame == CoordinateFrame.TRAIN) trainPose.swayOffsetX else 0f
         if (shakeMag > 0.0005f) {
             val t = stridePhase * 7.3f + anomalyPulseTimer * 19.0f
-            cameraShakeX = sin(t * 1.7f) * shakeMag + trainSwayOffsetX
+            cameraShakeX = sin(t * 1.7f) * shakeMag + activeTrainSway
             cameraShakeY = cos(t * 2.3f) * shakeMag
         } else {
-            cameraShakeX = trainSwayOffsetX
+            cameraShakeX = activeTrainSway
             cameraShakeY = 0f
         }
 
-        if (abs(yawRad) > (2f * PI.toFloat())) {
-            yawRad %= (2f * PI.toFloat())
-        }
         return stepTriggered
+    }
+
+    private fun syncWorldFromTrainPose(trainPose: TrainPose) {
+        val c = cos(trainPose.yawRad.toDouble())
+        val s = sin(trainPose.yawRad.toDouble())
+        worldX = trainPose.originX + c * trainLocalX + s * trainLocalZ
+        worldZ = trainPose.originZ - s * trainLocalX + c * trainLocalZ
+        worldY = trainPose.originY + trainPose.floorOffsetY + trainLocalY
+        yawRad = trainLocalYawRad - trainPose.yawRad
+    }
+
+    private fun worldToTrainLocal(
+        wx: Double,
+        wz: Double,
+        wYaw: Float,
+        trainPose: TrainPose
+    ): Triple<Double, Double, Float> {
+        val dx = wx - trainPose.originX
+        val dz = wz - trainPose.originZ
+        val c = cos(trainPose.yawRad.toDouble())
+        val s = sin(trainPose.yawRad.toDouble())
+        val lx = c * dx - s * dz
+        val lz = s * dx + c * dz
+        val lYaw = wYaw + trainPose.yawRad
+        return Triple(lx, lz, lYaw)
     }
 
     fun getForwardDirection(out: FloatArray) {
@@ -146,7 +289,7 @@ class FirstPersonController {
         out[2] = cos(yawRad)
     }
 
-    fun applyToFilamentCamera(camera: Camera, trainSwayRollRad: Float) {
+    fun applyToFilamentCamera(camera: Camera, trainPose: TrainPose) {
         val fwd = FloatArray(3)
         getForwardDirection(fwd)
 
@@ -154,7 +297,8 @@ class FirstPersonController {
         val eyeY = (eyeHeightOffset + cameraShakeY).toDouble()
         val eyeZ = 0.0
 
-        val roll = trainSwayRollRad + (anomalyProximity * 0.025f * sin(anomalyPulseTimer * 11f))
+        val rollOffset = if (currentFrame == CoordinateFrame.TRAIN) trainPose.swayRollRad else 0f
+        val roll = rollOffset + (anomalyProximity * 0.025f * sin(anomalyPulseTimer * 11f))
         val rightX = -sin(yawRad)
         val rightZ = cos(yawRad)
         val upX = (rightX * sin(roll)).toDouble()
@@ -188,6 +332,7 @@ class FirstPersonController {
     companion object {
         private const val WALK_SPEED = 2.85
         private const val SPRINT_SPEED = 5.10
-        private const val PLAYER_RADIUS = 0.36
+        private const val PLAYER_RADIUS = 0.32
+        private const val TRAIN_PLAYER_RADIUS = 0.28
     }
 }

@@ -52,6 +52,11 @@ enum class QualityPreset(val displayName: String) {
     ULTRA("ULTRA")
 }
 
+enum class RendererBackendPref(val displayName: String) {
+    AUTO_VULKAN("VULKAN (AUTO)"),
+    OPENGL_ES("OPENGL ES 3.2")
+}
+
 data class GraphicsConfig(
     val preset: QualityPreset,
     val dynamicResEnabled: Boolean,
@@ -91,12 +96,12 @@ object GraphicsPresets {
             ssaoRadius = 0.25f,
             ssaoPower = 1.0f,
             bloomEnabled = false,
-            bloomStrength = 0.05f,
+            bloomStrength = 0.04f,
             bloomLevels = 4,
             bloomQuality = View.QualityLevel.LOW,
             fogEnabled = true,
-            fogDensity = 0.055f,
-            fogDistance = 4.5f,
+            fogDensity = 0.036f,
+            fogDistance = 9.0f,
             fogInScatteringStart = 0.0f,
             fogInScatteringSize = 0.0f,
             flashlightShadowsEnabled = false,
@@ -110,19 +115,19 @@ object GraphicsPresets {
             preset = QualityPreset.MEDIUM,
             dynamicResEnabled = true,
             dynamicResMinScale = 0.65f,
-            dynamicResMaxScale = 0.90f,
+            dynamicResMaxScale = 0.85f,
             dynamicResQuality = View.QualityLevel.MEDIUM,
-            ssaoEnabled = true,
+            ssaoEnabled = false,
             ssaoQuality = View.QualityLevel.LOW,
-            ssaoRadius = 0.35f,
-            ssaoPower = 1.25f,
+            ssaoRadius = 0.30f,
+            ssaoPower = 1.15f,
             bloomEnabled = true,
-            bloomStrength = 0.10f,
-            bloomLevels = 5,
+            bloomStrength = 0.06f,
+            bloomLevels = 4,
             bloomQuality = View.QualityLevel.LOW,
             fogEnabled = true,
-            fogDensity = 0.048f,
-            fogDistance = 4.0f,
+            fogDensity = 0.032f,
+            fogDistance = 8.0f,
             fogInScatteringStart = 0.0f,
             fogInScatteringSize = 0.0f,
             flashlightShadowsEnabled = true,
@@ -139,16 +144,16 @@ object GraphicsPresets {
             dynamicResMaxScale = 1.0f,
             dynamicResQuality = View.QualityLevel.HIGH,
             ssaoEnabled = true,
-            ssaoQuality = View.QualityLevel.MEDIUM,
-            ssaoRadius = 0.45f,
-            ssaoPower = 1.45f,
+            ssaoQuality = View.QualityLevel.LOW,
+            ssaoRadius = 0.40f,
+            ssaoPower = 1.35f,
             bloomEnabled = true,
-            bloomStrength = 0.14f,
-            bloomLevels = 6,
+            bloomStrength = 0.10f,
+            bloomLevels = 5,
             bloomQuality = View.QualityLevel.MEDIUM,
             fogEnabled = true,
-            fogDensity = 0.044f,
-            fogDistance = 3.8f,
+            fogDensity = 0.030f,
+            fogDistance = 7.5f,
             fogInScatteringStart = 0.0f,
             fogInScatteringSize = 0.0f,
             flashlightShadowsEnabled = true,
@@ -165,16 +170,16 @@ object GraphicsPresets {
             dynamicResMaxScale = 1.0f,
             dynamicResQuality = View.QualityLevel.ULTRA,
             ssaoEnabled = true,
-            ssaoQuality = View.QualityLevel.HIGH,
-            ssaoRadius = 0.55f,
-            ssaoPower = 1.65f,
+            ssaoQuality = View.QualityLevel.MEDIUM,
+            ssaoRadius = 0.50f,
+            ssaoPower = 1.50f,
             bloomEnabled = true,
-            bloomStrength = 0.16f,
-            bloomLevels = 7,
+            bloomStrength = 0.12f,
+            bloomLevels = 6,
             bloomQuality = View.QualityLevel.HIGH,
             fogEnabled = true,
-            fogDensity = 0.042f,
-            fogDistance = 3.5f,
+            fogDensity = 0.028f,
+            fogDistance = 7.0f,
             fogInScatteringStart = 0.0f,
             fogInScatteringSize = 0.0f,
             flashlightShadowsEnabled = true,
@@ -193,6 +198,9 @@ class GraphicsSettingsManager(context: Context) {
     private val _activePreset = MutableStateFlow(loadSavedPreset())
     val activePreset: StateFlow<QualityPreset> = _activePreset.asStateFlow()
 
+    private val _backendPref = MutableStateFlow(loadSavedBackendPref())
+    val backendPref: StateFlow<RendererBackendPref> = _backendPref.asStateFlow()
+
     val currentConfig: GraphicsConfig
         get() = GraphicsPresets.forPreset(_activePreset.value)
 
@@ -201,11 +209,26 @@ class GraphicsSettingsManager(context: Context) {
         return QualityPreset.entries.firstOrNull { it.name == savedName } ?: QualityPreset.MEDIUM
     }
 
+    private fun loadSavedBackendPref(): RendererBackendPref {
+        val savedName = prefs.getString(KEY_BACKEND_PREF, RendererBackendPref.AUTO_VULKAN.name)
+        return RendererBackendPref.entries.firstOrNull { it.name == savedName }
+            ?: RendererBackendPref.AUTO_VULKAN
+    }
+
     fun setPreset(preset: QualityPreset) {
         if (_activePreset.value != preset) {
             _activePreset.value = preset
             prefs.edit().putString(KEY_QUALITY_PRESET, preset.name).apply()
         }
+    }
+
+    fun setBackendPref(pref: RendererBackendPref): Boolean {
+        if (_backendPref.value != pref) {
+            _backendPref.value = pref
+            prefs.edit().putString(KEY_BACKEND_PREF, pref.name).commit()
+            return true
+        }
+        return false
     }
 
     fun applyToFilamentView(
@@ -235,24 +258,24 @@ class GraphicsSettingsManager(context: Context) {
 
         view.bloomOptions = View.BloomOptions().apply {
             enabled = config.bloomEnabled || anomalyBloomBoost > 0.02f
-            strength = (config.bloomStrength + anomalyBloomBoost).coerceIn(0.03f, 0.55f)
+            strength = (config.bloomStrength + anomalyBloomBoost).coerceIn(0.02f, 0.34f)
             levels = config.bloomLevels
             quality = config.bloomQuality
             threshold = true
-            highlight = 2.2f
+            highlight = 3.5f
         }
 
         view.fogOptions = View.FogOptions().apply {
             enabled = config.fogEnabled
             distance = config.fogDistance
-            density = (config.fogDensity + anomalyFogBoost).coerceIn(0.02f, 0.25f)
-            height = 1.2f
-            heightFalloff = 0.12f
-            cutOffDistance = 128.0f
+            density = (config.fogDensity + anomalyFogBoost).coerceIn(0.015f, 0.16f)
+            height = 0.0f
+            heightFalloff = 0.0f
+            cutOffDistance = 95.0f
             inScatteringStart = config.fogInScatteringStart
             inScatteringSize = config.fogInScatteringSize
             fogColorFromIbl = false
-            color = floatArrayOf(0.009f, 0.012f, 0.015f)
+            color = floatArrayOf(0.010f, 0.013f, 0.016f)
         }
 
         view.antiAliasing = config.antiAliasing
@@ -283,15 +306,18 @@ class GraphicsSettingsManager(context: Context) {
     companion object {
         private const val PREFS_NAME = "project_unknown_graphics_prefs"
         private const val KEY_QUALITY_PRESET = "quality_preset"
+        private const val KEY_BACKEND_PREF = "renderer_backend_pref"
     }
 }
 
 @Composable
 fun GraphicsSettingsModal(
     activePreset: QualityPreset,
+    backendPref: RendererBackendPref,
     fps: Int,
     backendLabel: String,
     onSelectPreset: (QualityPreset) -> Unit,
+    onSelectBackend: (RendererBackendPref) -> Unit,
     onDismiss: () -> Unit
 ) {
     val config = GraphicsPresets.forPreset(activePreset)
@@ -311,8 +337,8 @@ fun GraphicsSettingsModal(
             tonalElevation = 8.dp
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -390,6 +416,52 @@ fun GraphicsSettingsModal(
                     }
                 }
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    RendererBackendPref.entries.forEach { pref ->
+                        val selected = pref == backendPref
+                        val tag = "backend_${pref.name.lowercase()}_button"
+                        if (selected) {
+                            Button(
+                                onClick = { onSelectBackend(pref) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag(tag),
+                                shape = RoundedCornerShape(6.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.secondary,
+                                    contentColor = MaterialTheme.colorScheme.onSecondary
+                                )
+                            ) {
+                                Text(
+                                    text = pref.displayName,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = { onSelectBackend(pref) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag(tag),
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                            ) {
+                                Text(
+                                    text = pref.displayName,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant,
                     shape = RoundedCornerShape(6.dp),
@@ -399,7 +471,7 @@ fun GraphicsSettingsModal(
                         modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        TelemetryRow("API BACKEND", backendLabel)
+                        TelemetryRow("ACTIVE API BACKEND", backendLabel)
                         TelemetryRow("LIVE FRAME RATE", "$fps FPS (TARGET ${config.targetFps})")
                         TelemetryRow(
                             "DYNAMIC RESOLUTION",
@@ -415,7 +487,7 @@ fun GraphicsSettingsModal(
                         )
                         TelemetryRow(
                             "BLOOM / FOG",
-                            "${if (config.bloomEnabled) "BLOOM ${config.bloomQuality.name}" else "BLOOM OFF"} | EXPONENTIAL FOG"
+                            "${if (config.bloomEnabled) "BLOOM ${config.bloomQuality.name}" else "BLOOM OFF"} | DARK EXP FOG"
                         )
                         TelemetryRow(
                             "FLASHLIGHT SHADOWS",
