@@ -127,10 +127,11 @@ dependencies {
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
 
-  // Google Filament 3D Engine (Vulkan + OpenGL ES 3.2) & Runtime Material Compiler
+  // Google Filament 3D Engine (Vulkan + OpenGL ES 3.2), glTF/GLB Loader & Runtime Material Compiler
   implementation(libs.filament.android)
   implementation(libs.filament.utils.android)
   implementation(libs.filamat.android)
+  implementation(libs.gltfio.android)
 
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

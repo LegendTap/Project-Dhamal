@@ -91,12 +91,12 @@ object GraphicsPresets {
             ssaoRadius = 0.25f,
             ssaoPower = 1.0f,
             bloomEnabled = false,
-            bloomStrength = 0.08f,
+            bloomStrength = 0.05f,
             bloomLevels = 4,
             bloomQuality = View.QualityLevel.LOW,
             fogEnabled = true,
-            fogDensity = 0.085f,
-            fogDistance = 2.0f,
+            fogDensity = 0.055f,
+            fogDistance = 4.5f,
             fogInScatteringStart = 0.0f,
             fogInScatteringSize = 0.0f,
             flashlightShadowsEnabled = false,
@@ -117,14 +117,14 @@ object GraphicsPresets {
             ssaoRadius = 0.35f,
             ssaoPower = 1.25f,
             bloomEnabled = true,
-            bloomStrength = 0.16f,
+            bloomStrength = 0.10f,
             bloomLevels = 5,
             bloomQuality = View.QualityLevel.LOW,
             fogEnabled = true,
-            fogDensity = 0.072f,
-            fogDistance = 2.5f,
-            fogInScatteringStart = 4.0f,
-            fogInScatteringSize = 18.0f,
+            fogDensity = 0.048f,
+            fogDistance = 4.0f,
+            fogInScatteringStart = 0.0f,
+            fogInScatteringSize = 0.0f,
             flashlightShadowsEnabled = true,
             shadowMapSize = 512,
             antiAliasing = View.AntiAliasing.FXAA,
@@ -143,14 +143,14 @@ object GraphicsPresets {
             ssaoRadius = 0.45f,
             ssaoPower = 1.45f,
             bloomEnabled = true,
-            bloomStrength = 0.24f,
+            bloomStrength = 0.14f,
             bloomLevels = 6,
             bloomQuality = View.QualityLevel.MEDIUM,
             fogEnabled = true,
-            fogDensity = 0.068f,
-            fogDistance = 2.2f,
-            fogInScatteringStart = 2.0f,
-            fogInScatteringSize = 24.0f,
+            fogDensity = 0.044f,
+            fogDistance = 3.8f,
+            fogInScatteringStart = 0.0f,
+            fogInScatteringSize = 0.0f,
             flashlightShadowsEnabled = true,
             shadowMapSize = 1024,
             antiAliasing = View.AntiAliasing.FXAA,
@@ -169,14 +169,14 @@ object GraphicsPresets {
             ssaoRadius = 0.55f,
             ssaoPower = 1.65f,
             bloomEnabled = true,
-            bloomStrength = 0.30f,
+            bloomStrength = 0.16f,
             bloomLevels = 7,
             bloomQuality = View.QualityLevel.HIGH,
             fogEnabled = true,
-            fogDensity = 0.065f,
-            fogDistance = 2.0f,
-            fogInScatteringStart = 1.5f,
-            fogInScatteringSize = 28.0f,
+            fogDensity = 0.042f,
+            fogDistance = 3.5f,
+            fogInScatteringStart = 0.0f,
+            fogInScatteringSize = 0.0f,
             flashlightShadowsEnabled = true,
             shadowMapSize = 2048,
             antiAliasing = View.AntiAliasing.FXAA,
@@ -235,24 +235,24 @@ class GraphicsSettingsManager(context: Context) {
 
         view.bloomOptions = View.BloomOptions().apply {
             enabled = config.bloomEnabled || anomalyBloomBoost > 0.02f
-            strength = (config.bloomStrength + anomalyBloomBoost).coerceIn(0.05f, 0.95f)
+            strength = (config.bloomStrength + anomalyBloomBoost).coerceIn(0.03f, 0.55f)
             levels = config.bloomLevels
             quality = config.bloomQuality
             threshold = true
-            highlight = 1.4f
+            highlight = 2.2f
         }
 
         view.fogOptions = View.FogOptions().apply {
             enabled = config.fogEnabled
             distance = config.fogDistance
-            density = (config.fogDensity + anomalyFogBoost).coerceIn(0.02f, 0.35f)
+            density = (config.fogDensity + anomalyFogBoost).coerceIn(0.02f, 0.25f)
             height = 1.2f
-            heightFalloff = 0.15f
+            heightFalloff = 0.12f
             cutOffDistance = 128.0f
             inScatteringStart = config.fogInScatteringStart
             inScatteringSize = config.fogInScatteringSize
             fogColorFromIbl = false
-            color = floatArrayOf(0.014f, 0.018f, 0.022f)
+            color = floatArrayOf(0.009f, 0.012f, 0.015f)
         }
 
         view.antiAliasing = config.antiAliasing

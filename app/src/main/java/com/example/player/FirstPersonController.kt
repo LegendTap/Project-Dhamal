@@ -10,12 +10,12 @@ import kotlin.math.sin
 
 class FirstPersonController {
     // Double-precision world coordinates (1 unit = 1 meter), scalable to 4x4 km with zero float jitter
-    var worldX: Double = -3.85
+    var worldX: Double = 0.4
     var worldY: Double = 0.0
-    var worldZ: Double = 0.0
+    var worldZ: Double = 2.0
 
-    var yawRad: Float = 0.0f // 0 looks toward +X (into station platform from Train HQ)
-    var pitchRad: Float = -0.04f
+    var yawRad: Float = 2.85f // Looking diagonally toward the 3-car subway train docked beside the platform
+    var pitchRad: Float = -0.02f
 
     var moveInputX: Float = 0f // strafe (-1 left .. +1 right)
     var moveInputY: Float = 0f // forward (+1 forward .. -1 backward)

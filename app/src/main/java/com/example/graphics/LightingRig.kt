@@ -40,7 +40,7 @@ class LightingRig(
     init {
         // Low-intensity cold underground spherical harmonics irradiance so dark concrete holds subtle depth
         val irradianceBands = floatArrayOf(
-            0.032f, 0.038f, 0.042f,
+            0.14f, 0.17f, 0.19f,
             0.0f, 0.0f, 0.0f,
             0.0f, 0.0f, 0.0f,
             0.0f, 0.0f, 0.0f,
@@ -52,7 +52,7 @@ class LightingRig(
         )
         indirectLight = IndirectLight.Builder()
             .irradiance(3, irradianceBands)
-            .intensity(900f)
+            .intensity(95f)
             .build(engine)
         scene.indirectLight = indirectLight
 
@@ -60,21 +60,21 @@ class LightingRig(
         ambientBounceEntity = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
             .color(0.45f, 0.56f, 0.62f)
-            .intensity(220.0f)
+            .intensity(45.0f)
             .direction(0.15f, -0.95f, 0.25f)
             .castShadows(false)
             .build(engine, ambientBounceEntity)
         scene.addEntity(ambientBounceEntity)
 
-        // Handheld bodycam / tactical flashlight (SPOT with dynamic shadows)
+        // Handheld bodycam / tactical flashlight (SPOT with dynamic shadows, calibrated for EV100 ~6.88)
         flashlightEntity = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.FOCUSED_SPOT)
-            .color(1.0f, 0.95f, 0.86f)
-            .intensity(95_000f)
-            .falloff(38.0f)
+            .color(1.0f, 0.94f, 0.84f)
+            .intensity(2400.0f)
+            .falloff(32.0f)
             .position(0.16f, 1.48f, 0.0f)
             .direction(1.0f, 0.0f, 0.0f)
-            .spotLightCone(0.24f, 0.58f)
+            .spotLightCone(0.22f, 0.52f)
             .castShadows(true)
             .shadowOptions(
                 LightManager.ShadowOptions().apply {
@@ -82,7 +82,7 @@ class LightingRig(
                     normalBias = 1.2f
                     constantBias = 0.0012f
                     shadowNearHint = 0.15f
-                    shadowFarHint = 38.0f
+                    shadowFarHint = 34.0f
                 }
             )
             .build(engine, flashlightEntity)
@@ -93,7 +93,7 @@ class LightingRig(
             val entity = EntityManager.get().create()
             LightManager.Builder(LightManager.Type.POINT)
                 .color(0.76f, 0.92f, 0.88f)
-                .intensity(12_000f)
+                .intensity(2200.0f)
                 .falloff(16.0f)
                 .position(0f, -500f, 0f)
                 .castShadows(false)
@@ -102,7 +102,7 @@ class LightingRig(
             pointLightPool[i] = entity
         }
 
-        updateColorGrading(exposure = 0.2f, contrast = 1.08f, saturation = 0.88f)
+        updateColorGrading(exposure = 0.0f, contrast = 1.10f, saturation = 0.86f)
     }
 
     fun toggleFlashlight(): Boolean {
@@ -145,7 +145,7 @@ class LightingRig(
             lm.setPosition(flashInst, handOffsetX, handOffsetY, handOffsetZ)
             lm.setDirection(flashInst, dx, dy, dz)
 
-            var beamIntensity = if (isFlashlightOn) 95_000f else 0f
+            var beamIntensity = if (isFlashlightOn) 2400.0f else 0f
             if (isFlashlightOn && controller.anomalyProximity > 0.25f) {
                 val glitch = sin(elapsedTime * 47.0f) * sin(elapsedTime * 19.3f)
                 if (glitch > 0.45f) {
@@ -161,7 +161,11 @@ class LightingRig(
         val py = controller.worldY
         val pz = controller.worldZ
 
-        if (!worldManager.isTransitMode) {
+        if (!worldManager.isTransitMode || px > -2.2) {
+            // Keep subtle warm interior light inside Train HQ even when docked so interior reads clearly
+            anchors.add(0.0 to Triple(-3.85, 2.50, -3.5))
+            anchors.add(1.0 to Triple(-3.85, 2.50, 3.5))
+
             worldManager.stationLightAnchors.forEach { anchor ->
                 val ddx = anchor.first - px
                 val ddz = anchor.third - pz
@@ -205,12 +209,13 @@ class LightingRig(
                 }.coerceIn(0.08f, 1.15f)
 
                 avgTubeFlicker += flickerFactor
-                if (worldManager.isTransitMode) {
-                    lm.setColor(inst, 0.96f, 0.36f, 0.22f)
-                    lm.setIntensity(inst, 7_500f * flickerFactor)
+                val isTrainInteriorLight = anchor.first < -2.3
+                if (worldManager.isTransitMode || isTrainInteriorLight) {
+                    lm.setColor(inst, 0.96f, 0.46f, 0.28f)
+                    lm.setIntensity(inst, 850.0f * flickerFactor)
                 } else {
                     lm.setColor(inst, 0.74f, 0.92f, 0.87f)
-                    lm.setIntensity(inst, 13_500f * flickerFactor)
+                    lm.setIntensity(inst, 2200.0f * flickerFactor)
                 }
             } else {
                 lm.setIntensity(inst, 0f)
@@ -220,8 +225,8 @@ class LightingRig(
 
         val normalizedFlicker = (avgTubeFlicker / POOL_SIZE.coerceAtLeast(1)).coerceIn(0.4f, 1.0f)
         materialFactory.updateFluorescentFlicker(
-            mainIntensity = 4.2f * normalizedFlicker,
-            emergencyIntensity = if (worldManager.isTransitMode) 5.5f else 2.8f
+            mainIntensity = 2.4f * normalizedFlicker,
+            emergencyIntensity = if (worldManager.isTransitMode) 2.8f else 1.8f
         )
 
         // 3. Diegetic Found-Footage Exposure & Bloom/Fog Spikes from Anomaly Proximity
@@ -231,12 +236,12 @@ class LightingRig(
         } else {
             0f
         }
-        val targetExposure = 0.25f + exposureSpike
+        val targetExposure = 0.0f + exposureSpike
         if (abs(targetExposure - lastAppliedExposure) > 0.04f) {
             updateColorGrading(
                 exposure = targetExposure,
-                contrast = 1.08f + anomaly * 0.25f,
-                saturation = (0.88f - anomaly * 0.38f).coerceIn(0.35f, 1.0f)
+                contrast = 1.10f + anomaly * 0.25f,
+                saturation = (0.86f - anomaly * 0.38f).coerceIn(0.35f, 1.0f)
             )
             lastAppliedExposure = targetExposure
         }
@@ -245,8 +250,8 @@ class LightingRig(
             view = view,
             engine = engine,
             flashlightEntity = flashlightEntity,
-            anomalyBloomBoost = anomaly * 0.42f,
-            anomalyFogBoost = anomaly * 0.08f
+            anomalyBloomBoost = anomaly * 0.28f,
+            anomalyFogBoost = anomaly * 0.06f
         )
     }
 

@@ -92,6 +92,7 @@ import com.google.android.filament.SwapChain
 import com.google.android.filament.View
 import com.google.android.filament.Viewport
 import com.google.android.filament.android.UiHelper
+import com.google.android.filament.utils.Utils
 import kotlin.math.hypot
 import kotlin.math.sin
 
@@ -143,6 +144,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         configureImmersiveFullscreen()
 
         Filament.init()
+        Utils.init()
         settingsManager = GraphicsSettingsManager(this)
         playerController = FirstPersonController()
         audioEngine = AudioEngine(this)
@@ -205,9 +207,10 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
 
         filamentView.scene = scene
         filamentView.camera = camera
+        camera.setExposure(2.8f, 1.0f / 60.0f, 400.0f)
 
         materialFactory = MaterialFactory(engine)
-        worldChunkManager = WorldChunkManager(engine, scene, materialFactory)
+        worldChunkManager = WorldChunkManager(engine, scene, materialFactory, assets)
         lightingRig = LightingRig(engine, scene, filamentView)
         remotePlayerRenderer = RemotePlayerRenderer(engine, scene, materialFactory)
 
@@ -673,7 +676,7 @@ private fun GameHudOverlay(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (zone == WorldZone.TRAIN_HQ || transitActive) {
+                if (zone == WorldZone.TRAIN_HQ || zone == WorldZone.METRO_STATION || transitActive) {
                     HudActionChip(
                         icon = Icons.Default.Train,
                         label = stringResource(

@@ -89,11 +89,11 @@ class MaterialFactory(private val engine: Engine) {
                     dryBase *= mix(0.75, 1.0, seam);
                     dryBase *= materialParams.tintColor;
 
-                    vec3 wetBase = dryBase * 0.42;
+                    vec3 wetBase = dryBase * 0.38;
                     material.baseColor = vec4(mix(dryBase, wetBase, puddleMask), 1.0);
                     material.metallic = 0.0;
-                    material.roughness = mix(0.88 - grain * 0.16, 0.06, puddleMask);
-                    material.reflectance = mix(0.35, 0.65, puddleMask);
+                    material.roughness = mix(0.88 - grain * 0.15, 0.16, puddleMask);
+                    material.reflectance = mix(0.35, 0.55, puddleMask);
                     material.ambientOcclusion = mix(0.65, 1.0, seam * stains);
                 }
             """.trimIndent()
@@ -218,7 +218,7 @@ class MaterialFactory(private val engine: Engine) {
                     float intensity = max(0.05, materialParams.flickerIntensity) * tubeFalloff;
                     material.baseColor = vec4(vec3(0.75, 0.82, 0.80), 1.0);
                     material.roughness = 0.25;
-                    material.emissive = vec4(materialParams.emissiveColor * intensity, intensity);
+                    material.emissive = vec4(materialParams.emissiveColor * intensity, 0.0);
                 }
             """.trimIndent()
         )
@@ -237,7 +237,7 @@ class MaterialFactory(private val engine: Engine) {
                     material.roughness = 0.78;
                     material.metallic = 0.15;
                     float glow = clamp(materialParams.anomalyGlow, 0.0, 1.0);
-                    material.emissive = vec4(vec3(0.55, 0.10, 0.08) * glow * 1.8, glow);
+                    material.emissive = vec4(vec3(0.55, 0.10, 0.08) * glow * 1.4, 0.0);
                 }
             """.trimIndent()
         )
@@ -264,11 +264,11 @@ class MaterialFactory(private val engine: Engine) {
         }
         fluorescentInstance = fluorescentTubeMaterial.createInstance("FluorescentTube").apply {
             setParameter("emissiveColor", 0.78f, 0.95f, 0.90f)
-            setParameter("flickerIntensity", 4.2f)
+            setParameter("flickerIntensity", 1.9f)
         }
         emergencyLightInstance = fluorescentTubeMaterial.createInstance("EmergencyLight").apply {
-            setParameter("emissiveColor", 0.98f, 0.25f, 0.14f)
-            setParameter("flickerIntensity", 3.4f)
+            setParameter("emissiveColor", 0.98f, 0.28f, 0.14f)
+            setParameter("flickerIntensity", 1.5f)
         }
         silhouetteInstance = silhouetteMaterial.createInstance("RemoteSilhouette").apply {
             setParameter("anomalyGlow", 0.15f)

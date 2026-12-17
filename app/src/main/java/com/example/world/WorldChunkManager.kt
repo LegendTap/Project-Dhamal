@@ -1,12 +1,20 @@
 package com.example.world
 
+import android.content.res.AssetManager
+import android.util.Log
 import com.example.graphics.MaterialFactory
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
 import com.google.android.filament.MaterialInstance
 import com.google.android.filament.RenderableManager
 import com.google.android.filament.Scene
-import kotlin.math.abs
+import com.google.android.filament.gltfio.AssetLoader
+import com.google.android.filament.gltfio.FilamentAsset
+import com.google.android.filament.gltfio.ResourceLoader
+import com.google.android.filament.gltfio.UbershaderProvider
+import java.nio.ByteBuffer
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.sin
 import kotlin.random.Random
@@ -41,6 +49,7 @@ class WorldChunkManager(
     private val engine: Engine,
     private val scene: Scene,
     private val materials: MaterialFactory,
+    private val assetManager: AssetManager,
     initialSeed: Long = 0x554E4B4EL
 ) {
     var worldSeed: Long = initialSeed
@@ -63,6 +72,17 @@ class WorldChunkManager(
     private var trainDoorEntity: WorldRenderEntity? = null
     private val passingTunnelLights = ArrayList<WorldRenderEntity>()
 
+    private var materialProvider: UbershaderProvider? = null
+    private var assetLoader: AssetLoader? = null
+    private var resourceLoader: ResourceLoader? = null
+    private var trainGlbAsset: FilamentAsset? = null
+    private var trainGlbCenterX: Float = 0f
+    private var trainGlbMinY: Float = 0f
+    private var trainGlbCenterZ: Float = 0f
+    private var trainGlbRotY: Float = 0f
+    private var trainGlbScale: Float = 1f
+    private var trainTransitOffsetZ: Double = 0.0
+
     val stationLightAnchors = ArrayList<Triple<Double, Double, Double>>()
     val tunnelLightAnchors = LinkedHashMap<ChunkCoord, List<Triple<Double, Double, Double>>>()
 
@@ -75,7 +95,9 @@ class WorldChunkManager(
     private var lastStreamChunkZ: Int = Int.MIN_VALUE
 
     init {
-        buildTrainHq()
+        if (!loadTrainGlbModel()) {
+            buildTrainHq()
+        }
         buildCentralMetroStation()
         buildTransitPassingLights()
         updateChunkStreaming(0.0, 0.0, forceRebuild = true)
@@ -93,17 +115,19 @@ class WorldChunkManager(
 
     fun detectZone(worldX: Double, worldZ: Double): WorldZone {
         if (isTransitMode) return WorldZone.TRAIN_TRANSIT
-        if (worldX in -5.6..-2.15 && worldZ in -9.2..9.2) return WorldZone.TRAIN_HQ
-        if (worldX in -6.5..14.1 && worldZ in -18.2..18.2) return WorldZone.METRO_STATION
+        if (trainGlbAsset == null && worldX in -5.6..-2.15 && worldZ in -9.2..9.2) return WorldZone.TRAIN_HQ
+        if (worldX in -6.8..14.1 && worldZ in -18.2..18.2) return WorldZone.METRO_STATION
         return WorldZone.PROCEDURAL_TUNNEL
     }
 
     fun toggleTransitMode(playerWorldX: Double, playerWorldZ: Double): Boolean {
         if (isTransitMode) return false
-        // Only engage transit if the player is inside the Train HQ car
-        if (playerWorldX !in -5.4..-2.35 || playerWorldZ !in -8.8..8.8) {
-            return false
+        val canEngage = if (trainGlbAsset != null) {
+            playerWorldX in -2.5..4.5 && playerWorldZ in -17.5..17.5
+        } else {
+            playerWorldX in -5.4..-2.35 && playerWorldZ in -8.8..8.8
         }
+        if (!canEngage) return false
         isTransitMode = true
         transitTimer = 0f
         pendingSeed = (worldSeed * 6364136223846793005L + 1442695040888963407L) xor System.nanoTime()
@@ -117,23 +141,31 @@ class WorldChunkManager(
             transitTimer += dt
             val progress = (transitTimer / transitDurationSeconds).coerceIn(0f, 1f)
 
-            // Subtle train car vibration & sway while moving through the dark tunnel
-            trainSwayOffsetX = sin(transitTimer * 9.5f) * 0.012f
-            trainSwayRollRad = sin(transitTimer * 4.2f) * 0.011f
+            if (trainGlbAsset != null) {
+                // Smoothly depart North down the subway tunnel and return with the newly seeded sector
+                trainSwayOffsetX = sin(transitTimer * 12.0f) * 0.008f
+                trainSwayRollRad = 0f
+                val departureCurve = sin(progress * PI).toFloat()
+                trainTransitOffsetZ = -(departureCurve * departureCurve) * 44.0
+            } else {
+                // Subtle train car vibration & sway while moving through the dark tunnel
+                trainSwayOffsetX = sin(transitTimer * 9.5f) * 0.012f
+                trainSwayRollRad = sin(transitTimer * 4.2f) * 0.011f
 
-            // Close sliding bulkhead door across x = -2.2, z in [-1.4, 1.4]
-            val doorClosedFraction = (transitTimer / 0.65f).coerceIn(0f, 1f)
-            trainDoorEntity?.let { door ->
-                door.worldZ = 2.65 - 2.65 * doorClosedFraction
-            }
+                // Close sliding bulkhead door across x = -2.2, z in [-1.4, 1.4]
+                val doorClosedFraction = (transitTimer / 0.65f).coerceIn(0f, 1f)
+                trainDoorEntity?.let { door ->
+                    door.worldZ = 2.65 - 2.65 * doorClosedFraction
+                }
 
-            // Animate passing tunnel lights streaking backward outside train windows
-            val speedMps = 34.0
-            passingTunnelLights.forEachIndexed { idx, lightMesh ->
-                val baseZ = -24.0 + idx * 12.0
-                val loopSpan = 60.0
-                val shiftedZ = ((baseZ + transitTimer * speedMps) % loopSpan) - 30.0
-                lightMesh.worldZ = shiftedZ
+                // Animate passing tunnel lights streaking backward outside train windows
+                val speedMps = 34.0
+                passingTunnelLights.forEachIndexed { idx, lightMesh ->
+                    val baseZ = -24.0 + idx * 12.0
+                    val loopSpan = 60.0
+                    val shiftedZ = ((baseZ + transitTimer * speedMps) % loopSpan) - 30.0
+                    lightMesh.worldZ = shiftedZ
+                }
             }
 
             // Halfway through transit, regenerate the entire procedural tunnel network with the new seed
@@ -147,6 +179,7 @@ class WorldChunkManager(
                 isTransitMode = false
                 trainSwayOffsetX = 0f
                 trainSwayRollRad = 0f
+                trainTransitOffsetZ = 0.0
                 trainDoorEntity?.worldZ = 2.65
                 passingTunnelLights.forEach { it.worldZ = 220.0 } // park out of view
             }
@@ -156,6 +189,68 @@ class WorldChunkManager(
 
         applyCameraRelativeTransforms(playerWorldX, playerWorldY, playerWorldZ)
         return seedSwapped
+    }
+
+    private fun loadTrainGlbModel(): Boolean {
+        return runCatching {
+            val bytes = assetManager.open("models/subway_car.glb").use { it.readBytes() }
+            val buffer = ByteBuffer.allocateDirect(bytes.size).apply {
+                put(bytes)
+                flip()
+            }
+            val provider = UbershaderProvider(engine)
+            val loader = AssetLoader(engine, provider, EntityManager.get())
+            val resLoader = ResourceLoader(engine)
+            val asset = loader.createAsset(buffer) ?: run {
+                resLoader.destroy()
+                loader.destroy()
+                provider.destroy()
+                return false
+            }
+
+            resLoader.loadResources(asset)
+            asset.releaseSourceData()
+            scene.addEntities(asset.entities)
+
+            val bbox = asset.boundingBox
+            val center = bbox.center
+            val half = bbox.halfExtent
+            val rawSizeX = (half[0] * 2f).coerceAtLeast(0.05f)
+            val rawSizeY = (half[1] * 2f).coerceAtLeast(0.05f)
+            val rawSizeZ = (half[2] * 2f).coerceAtLeast(0.05f)
+
+            val rawWidth: Float
+            if (rawSizeX > rawSizeZ) {
+                trainGlbRotY = (PI / 2.0).toFloat()
+                rawWidth = rawSizeZ
+            } else {
+                trainGlbRotY = 0f
+                rawWidth = rawSizeX
+            }
+
+            val widthScale = 3.15f / rawWidth
+            trainGlbScale = if (rawSizeY * widthScale > 4.05f) {
+                3.75f / rawSizeY
+            } else {
+                widthScale
+            }
+            trainGlbCenterX = center[0]
+            trainGlbMinY = center[1] - half[1]
+            trainGlbCenterZ = center[2]
+
+            materialProvider = provider
+            assetLoader = loader
+            resourceLoader = resLoader
+            trainGlbAsset = asset
+            Log.i(
+                TAG,
+                "Loaded 3-car subway_car.glb (raw=${rawSizeX}x${rawSizeY}x${rawSizeZ}, scale=$trainGlbScale, rotY=$trainGlbRotY)"
+            )
+            true
+        }.getOrElse { err ->
+            Log.e(TAG, "Failed to load models/subway_car.glb, falling back to procedural car", err)
+            false
+        }
     }
 
     private fun applyCameraRelativeTransforms(camX: Double, camY: Double, camZ: Double) {
@@ -170,6 +265,27 @@ class WorldChunkManager(
             val relZ = (item.worldZ - camZ).toFloat()
             setTranslationMatrix(matrix, relX, relY, relZ)
             tm.setTransform(inst, matrix)
+        }
+
+        trainGlbAsset?.let { asset ->
+            val rootInst = tm.getInstance(asset.root)
+            if (rootInst != 0) {
+                val tx = (-4.15 - camX).toFloat() + trainSwayOffsetX
+                val ty = (-0.99 - camY).toFloat()
+                val tz = (trainTransitOffsetZ - camZ).toFloat()
+                setTrainTransformMatrix(
+                    out = matrix,
+                    tx = tx,
+                    ty = ty,
+                    tz = tz,
+                    rotY = trainGlbRotY,
+                    scale = trainGlbScale,
+                    pivotX = -trainGlbCenterX,
+                    pivotY = -trainGlbMinY,
+                    pivotZ = -trainGlbCenterZ
+                )
+                tm.setTransform(rootInst, matrix)
+            }
         }
 
         staticEntities.forEach { updateEntity(it) }
@@ -283,21 +399,25 @@ class WorldChunkManager(
 
         // Station Platform: x in [-2.0, 14.0] (width 16m), z in [-18.0, 18.0] (length 36m)
         floorBatch.addBox(6.0f, -0.15f, 0f, 16.0f, 0.30f, 36.0f, 0.35f)
-        // Recessed Track Pit: x in [-6.5, -2.0], pit floor at y = -1.15
-        concreteBatch.addBox(-4.25f, -1.30f, 0f, 4.5f, 0.30f, 64.0f, 0.35f)
+        // Extended Recessed Track Pit for 3-car train: x in [-6.8, -2.0], pit floor at y = -1.15, z in [-55, 55]
+        concreteBatch.addBox(-4.4f, -1.30f, 0f, 4.8f, 0.30f, 110.0f, 0.35f)
         concreteBatch.addBox(-2.05f, -0.58f, 0f, 0.25f, 1.15f, 36.0f, 0.5f)
-        // Opposite pit retaining wall (x = -6.6)
-        concreteBatch.addBox(-6.6f, 1.85f, 0f, 0.40f, 6.20f, 64.0f, 0.3f)
+        // Opposite pit retaining wall (x = -6.8) and track tunnel extensions at North/South ends
+        concreteBatch.addBox(-6.8f, 1.85f, 0f, 0.40f, 6.20f, 110.0f, 0.3f)
+        concreteBatch.addBox(-2.0f, 1.85f, -36.5f, 0.40f, 6.20f, 37.0f, 0.3f)
+        concreteBatch.addBox(-2.0f, 1.85f, 36.5f, 0.40f, 6.20f, 37.0f, 0.3f)
+        concreteBatch.addBox(-4.4f, 4.75f, -36.5f, 5.2f, 0.35f, 37.0f, 0.3f)
+        concreteBatch.addBox(-4.4f, 4.75f, 36.5f, 5.2f, 0.35f, 37.0f, 0.3f)
 
-        // Steel railway tracks & sleepers
-        railBatch.addBox(-4.55f, -1.06f, 0f, 0.10f, 0.14f, 64.0f, 1.0f)
-        railBatch.addBox(-3.15f, -1.06f, 0f, 0.10f, 0.14f, 64.0f, 1.0f)
-        for (zTie in -30..30 step 2) {
-            concreteBatch.addBox(-3.85f, -1.12f, zTie.toFloat(), 2.3f, 0.10f, 0.26f, 0.8f)
+        // Steel railway tracks & sleepers along 110m pit
+        railBatch.addBox(-4.85f, -1.06f, 0f, 0.10f, 0.14f, 110.0f, 1.0f)
+        railBatch.addBox(-3.45f, -1.06f, 0f, 0.10f, 0.14f, 110.0f, 1.0f)
+        for (zTie in -52..52 step 2) {
+            concreteBatch.addBox(-4.15f, -1.12f, zTie.toFloat(), 2.4f, 0.10f, 0.26f, 0.8f)
         }
 
         // Station Roof Slab (y = 4.6)
-        concreteBatch.addBox(4.0f, 4.75f, 0f, 21.0f, 0.35f, 36.0f, 0.3f)
+        concreteBatch.addBox(4.0f, 4.75f, 0f, 21.6f, 0.35f, 36.0f, 0.3f)
 
         // East Station Tiled Wall (x = 14.0) with East Tunnel Portal (z in [-2.2, 2.2], y in [0.0, 3.6])
         tileBatch.addBox(14.15f, 2.30f, -10.1f, 0.30f, 4.60f, 15.8f, 0.4f)
@@ -332,13 +452,15 @@ class WorldChunkManager(
         pipeBatch.addCylinder(6.0f, 4.28f, -10.0f, 0.12f, 15.5f, Axis.X, 8, 0.5f)
         pipeBatch.addCylinder(6.0f, 4.28f, 10.0f, 0.12f, 15.5f, Axis.X, 8, 0.5f)
 
-        // Overhead Fluorescent Tube Fixtures + Light Anchors
+        // Overhead Fluorescent Tube Fixtures + Light Anchors (including track-side tubes illuminating the 3-car train)
         val lightPositions = listOf(
             Triple(6.2, 4.38, -12.0),
             Triple(6.2, 4.38, -4.0),
             Triple(6.2, 4.38, 4.0),
             Triple(6.2, 4.38, 12.0),
-            Triple(0.8, 4.38, 0.0)
+            Triple(-1.5, 4.38, -11.0),
+            Triple(-1.5, 4.38, 0.0),
+            Triple(-1.5, 4.38, 11.0)
         )
         lightPositions.forEach { (lx, ly, lz) ->
             fluorescentBatch.addBox(lx.toFloat(), ly.toFloat(), lz.toFloat(), 0.22f, 0.08f, 2.4f, 1.0f)
@@ -353,9 +475,13 @@ class WorldChunkManager(
         addStaticBatch(railBatch, materials.railMetalInstance, castShadows = false)
         addStaticBatch(fluorescentBatch, materials.fluorescentInstance, castShadows = false)
 
-        // Station Boundary Colliders (keep platform edge safe except at docked Train HQ door!)
-        staticColliders.add(AabbCollider(-2.25, -1.95, -18.2, -1.45, "platform_track_edge_n"))
-        staticColliders.add(AabbCollider(-2.25, -1.95, 1.45, 18.2, "platform_track_edge_s"))
+        // Station Boundary Colliders
+        if (trainGlbAsset != null) {
+            staticColliders.add(AabbCollider(-2.25, -1.95, -18.2, 18.2, "platform_track_edge"))
+        } else {
+            staticColliders.add(AabbCollider(-2.25, -1.95, -18.2, -1.45, "platform_track_edge_n"))
+            staticColliders.add(AabbCollider(-2.25, -1.95, 1.45, 18.2, "platform_track_edge_s"))
+        }
         // East wall around East Tunnel Portal (z in -2.2..2.2)
         staticColliders.add(AabbCollider(13.9, 14.4, -18.2, -2.2, "station_east_n"))
         staticColliders.add(AabbCollider(13.9, 14.4, 2.2, 18.2, "station_east_s"))
@@ -749,7 +875,41 @@ class WorldChunkManager(
         out[12] = x; out[13] = y; out[14] = z; out[15] = 1f
     }
 
+    private fun setTrainTransformMatrix(
+        out: FloatArray,
+        tx: Float,
+        ty: Float,
+        tz: Float,
+        rotY: Float,
+        scale: Float,
+        pivotX: Float,
+        pivotY: Float,
+        pivotZ: Float
+    ) {
+        val cs = cos(rotY) * scale
+        val sn = sin(rotY) * scale
+        out[0] = cs; out[1] = 0f; out[2] = -sn; out[3] = 0f
+        out[4] = 0f; out[5] = scale; out[6] = 0f; out[7] = 0f
+        out[8] = sn; out[9] = 0f; out[10] = cs; out[11] = 0f
+        out[12] = tx + cs * pivotX + sn * pivotZ
+        out[13] = ty + scale * pivotY
+        out[14] = tz - sn * pivotX + cs * pivotZ
+        out[15] = 1f
+    }
+
     fun destroy() {
+        trainGlbAsset?.let { asset ->
+            scene.removeEntities(asset.entities)
+            assetLoader?.destroyAsset(asset)
+        }
+        trainGlbAsset = null
+        resourceLoader?.destroy()
+        resourceLoader = null
+        assetLoader?.destroy()
+        assetLoader = null
+        materialProvider?.destroy()
+        materialProvider = null
+
         destroyRenderEntities(staticEntities)
         staticEntities.clear()
         trainDoorEntity?.let { destroyRenderEntities(listOf(it)) }
@@ -763,6 +923,7 @@ class WorldChunkManager(
     }
 
     companion object {
+        private const val TAG = "WorldChunkManager"
         const val CHUNK_SIZE = 64.0
         const val TUNNEL_ORIGIN_X = 14.0
         const val TUNNEL_ORIGIN_Z = -40.0
