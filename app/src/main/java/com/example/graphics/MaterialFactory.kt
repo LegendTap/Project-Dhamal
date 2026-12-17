@@ -38,18 +38,18 @@ class MaterialFactory(private val engine: Engine) {
             targetApi = targetApi,
             requireUv = true,
             configure = {
-                uniformParameter(MaterialBuilder.UniformType.FLOAT, "puddleCoverage")
                 uniformParameter(MaterialBuilder.UniformType.FLOAT3, "tintColor")
+                uniformParameter(MaterialBuilder.UniformType.FLOAT, "puddleCoverage")
             },
             fragmentCode = """
                 float hash21(vec2 p) {
-                    p = fract(p * vec2(123.34, 456.21));
-                    p += dot(p, p + 45.32);
-                    return fract(p.x * p.y);
+                    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+                    p3 += dot(p3, p3.yzx + 33.33);
+                    return fract((p3.x + p3.y) * p3.z);
                 }
 
                 float valueNoise(vec2 p) {
-                    vec2 i = floor(p);
+                    vec2 i = mod(floor(p), 64.0);
                     vec2 f = fract(p);
                     vec2 u = f * f * (3.0 - 2.0 * f);
                     float a = hash21(i);
@@ -62,9 +62,10 @@ class MaterialFactory(private val engine: Engine) {
                 float fbm(vec2 p) {
                     float v = 0.0;
                     float amp = 0.5;
+                    vec2 q = mod(p, 64.0);
                     for (int i = 0; i < 4; i++) {
-                        v += amp * valueNoise(p);
-                        p = p * 2.03 + vec2(17.1, 31.7);
+                        v += amp * valueNoise(q);
+                        q = mod(q * 2.03 + vec2(17.1, 31.7), 64.0);
                         amp *= 0.5;
                     }
                     return v;
@@ -72,7 +73,7 @@ class MaterialFactory(private val engine: Engine) {
 
                 void material(inout MaterialInputs material) {
                     prepareMaterial(material);
-                    vec2 uv = getUV0();
+                    vec2 uv = mod(getUV0(), 32.0);
                     vec2 pCoord = uv * 1.45;
 
                     float grain = fbm(pCoord * 6.5);
@@ -90,11 +91,11 @@ class MaterialFactory(private val engine: Engine) {
                     dryBase *= materialParams.tintColor;
 
                     vec3 wetBase = dryBase * 0.38;
-                    material.baseColor = vec4(mix(dryBase, wetBase, puddleMask), 1.0);
+                    material.baseColor = vec4(clamp(mix(dryBase, wetBase, puddleMask), 0.01, 0.95), 1.0);
                     material.metallic = 0.0;
-                    material.roughness = mix(0.88 - grain * 0.15, 0.16, puddleMask);
-                    material.reflectance = mix(0.35, 0.55, puddleMask);
-                    material.ambientOcclusion = mix(0.65, 1.0, seam * stains);
+                    material.roughness = clamp(mix(0.88 - grain * 0.15, 0.16, puddleMask), 0.08, 0.98);
+                    material.reflectance = clamp(mix(0.35, 0.55, puddleMask), 0.05, 0.95);
+                    material.ambientOcclusion = clamp(mix(0.65, 1.0, seam * stains), 0.1, 1.0);
                 }
             """.trimIndent()
         )
@@ -109,13 +110,13 @@ class MaterialFactory(private val engine: Engine) {
             },
             fragmentCode = """
                 float hash21(vec2 p) {
-                    p = fract(p * vec2(234.17, 718.53));
-                    p += dot(p, p + 33.19);
-                    return fract(p.x * p.y);
+                    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+                    p3 += dot(p3, p3.yzx + 33.33);
+                    return fract((p3.x + p3.y) * p3.z);
                 }
 
                 float vNoise(vec2 p) {
-                    vec2 i = floor(p);
+                    vec2 i = mod(floor(p), 64.0);
                     vec2 f = fract(p);
                     vec2 u = f * f * (3.0 - 2.0 * f);
                     return mix(
@@ -127,10 +128,10 @@ class MaterialFactory(private val engine: Engine) {
 
                 void material(inout MaterialInputs material) {
                     prepareMaterial(material);
-                    vec2 uv = getUV0();
+                    vec2 uv = mod(getUV0(), 32.0);
                     vec2 tileScale = vec2(8.0, 4.0);
                     vec2 tilePos = uv * tileScale;
-                    vec2 tileId = floor(tilePos);
+                    vec2 tileId = mod(floor(tilePos), 64.0);
                     vec2 cell = fract(tilePos);
 
                     float edgeX = min(cell.x, 1.0 - cell.x);
@@ -149,11 +150,11 @@ class MaterialFactory(private val engine: Engine) {
                     vec3 surface = mix(cleanTile, grimeColor, grimeMask * 0.72);
                     surface = mix(surface, groutColor, grout);
 
-                    material.baseColor = vec4(surface, 1.0);
+                    material.baseColor = vec4(clamp(surface, 0.01, 0.95), 1.0);
                     material.metallic = 0.0;
-                    material.roughness = mix(0.22, 0.92, max(grout, grimeMask * 0.85));
-                    material.reflectance = mix(0.55, 0.20, grout);
-                    material.ambientOcclusion = 1.0 - grout * 0.45;
+                    material.roughness = clamp(mix(0.22, 0.92, max(grout, grimeMask * 0.85)), 0.08, 0.98);
+                    material.reflectance = clamp(mix(0.55, 0.20, grout), 0.05, 0.95);
+                    material.ambientOcclusion = clamp(1.0 - grout * 0.45, 0.1, 1.0);
                 }
             """.trimIndent()
         )
@@ -168,13 +169,13 @@ class MaterialFactory(private val engine: Engine) {
             },
             fragmentCode = """
                 float hash21(vec2 p) {
-                    p = fract(p * vec2(171.7, 391.3));
-                    p += dot(p, p + 29.1);
-                    return fract(p.x * p.y);
+                    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+                    p3 += dot(p3, p3.yzx + 33.33);
+                    return fract((p3.x + p3.y) * p3.z);
                 }
 
                 float vNoise(vec2 p) {
-                    vec2 i = floor(p);
+                    vec2 i = mod(floor(p), 64.0);
                     vec2 f = fract(p);
                     vec2 u = f * f * (3.0 - 2.0 * f);
                     return mix(
@@ -186,7 +187,7 @@ class MaterialFactory(private val engine: Engine) {
 
                 void material(inout MaterialInputs material) {
                     prepareMaterial(material);
-                    vec2 uv = getUV0();
+                    vec2 uv = mod(getUV0(), 32.0);
                     float brushed = vNoise(vec2(uv.x * 48.0, uv.y * 4.0));
                     float patchNoise = vNoise(uv * 5.0) * 0.65 + vNoise(uv * 17.0) * 0.35;
                     float rustMask = smoothstep(1.0 - materialParams.rustLevel, 1.08 - materialParams.rustLevel, patchNoise);
@@ -194,10 +195,10 @@ class MaterialFactory(private val engine: Engine) {
                     vec3 steel = materialParams.steelColor * (0.78 + 0.32 * brushed);
                     vec3 rust = mix(vec3(0.16, 0.055, 0.025), vec3(0.32, 0.12, 0.045), vNoise(uv * 24.0));
 
-                    material.baseColor = vec4(mix(steel, rust, rustMask), 1.0);
-                    material.metallic = mix(0.90, 0.12, rustMask);
-                    material.roughness = mix(0.32 + brushed * 0.15, 0.89, rustMask);
-                    material.ambientOcclusion = mix(0.85, 0.60, rustMask);
+                    material.baseColor = vec4(clamp(mix(steel, rust, rustMask), 0.01, 0.95), 1.0);
+                    material.metallic = clamp(mix(0.90, 0.12, rustMask), 0.0, 1.0);
+                    material.roughness = clamp(mix(0.32 + brushed * 0.15, 0.89, rustMask), 0.08, 0.98);
+                    material.ambientOcclusion = clamp(mix(0.85, 0.60, rustMask), 0.1, 1.0);
                 }
             """.trimIndent()
         )
@@ -214,7 +215,7 @@ class MaterialFactory(private val engine: Engine) {
                 void material(inout MaterialInputs material) {
                     prepareMaterial(material);
                     vec2 uv = getUV0();
-                    float tubeFalloff = 1.0 - abs(uv.x - 0.5) * 0.35;
+                    float tubeFalloff = clamp(1.0 - abs(fract(uv.x) - 0.5) * 0.35, 0.25, 1.0);
                     float intensity = max(0.05, materialParams.flickerIntensity) * tubeFalloff;
                     material.baseColor = vec4(vec3(0.75, 0.82, 0.80), 1.0);
                     material.roughness = 0.25;

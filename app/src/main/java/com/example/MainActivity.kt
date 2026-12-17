@@ -790,15 +790,6 @@ private fun GameHudOverlay(
                 }
 
                 HudActionChip(
-                    icon = Icons.Default.MyLocation,
-                    label = stringResource(R.string.hud_debug_coords),
-                    active = showDebugCoords,
-                    accentColor = MaterialTheme.colorScheme.secondary,
-                    testTag = "debug_coords_toggle_button",
-                    onClick = onToggleDebugCoords
-                )
-
-                HudActionChip(
                     icon = Icons.Default.WarningAmber,
                     label = stringResource(R.string.hud_anomaly),
                     active = anomalyProximity > 0.35f,
@@ -842,13 +833,27 @@ private fun GameHudOverlay(
                 )
             }
 
-            // Bottom-Left Subtle Control Hint
-            Text(
-                text = "L-THUMB: MOVE   |   R-THUMB: LOOK",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                modifier = Modifier.align(Alignment.BottomStart)
-            )
+            // Bottom-Left Debug Toggle & Subtle Control Hint
+            Row(
+                modifier = Modifier.align(Alignment.BottomStart),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                HudActionChip(
+                    icon = Icons.Default.MyLocation,
+                    label = stringResource(R.string.hud_debug_coords),
+                    active = showDebugCoords,
+                    accentColor = MaterialTheme.colorScheme.secondary,
+                    testTag = "debug_coords_toggle_button",
+                    onClick = onToggleDebugCoords
+                )
+
+                Text(
+                    text = "L-THUMB: MOVE   |   R-THUMB: LOOK",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                )
+            }
         }
 
         if (showSettings) {
