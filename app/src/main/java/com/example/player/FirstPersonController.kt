@@ -12,11 +12,11 @@ import kotlin.math.sin
 
 class FirstPersonController {
     // Authoritative 64-bit world coordinates (1 unit = 1 meter), scalable to 4x4 km with zero float jitter
-    var worldX: Double = 0.4
+    var worldX: Double = 1.2
     var worldY: Double = 0.0
-    var worldZ: Double = 2.8
+    var worldZ: Double = 3.9
 
-    var yawRad: Float = 2.95f // Facing Door 3 of the docked 3-car train across the platform
+    var yawRad: Float = 2.95f // Facing Door 3 of the larger 2-car train across the platform gap
     var pitchRad: Float = -0.02f
 
     var currentFrame: CoordinateFrame = CoordinateFrame.WORLD
@@ -43,7 +43,7 @@ class FirstPersonController {
     private var stridePhase: Float = 0f
     private var lastStepSign: Float = 1f
 
-    var eyeHeightOffset: Float = 1.66f
+    var eyeHeightOffset: Float = BASE_EYE_HEIGHT
         private set
     var cameraShakeX: Float = 0f
         private set
@@ -74,9 +74,9 @@ class FirstPersonController {
     fun currentTrainSectionLabel(): String {
         if (currentFrame != CoordinateFrame.TRAIN) return "--"
         return when {
-            trainLocalZ < -2.0 -> "CAR 1 [CMD]"
-            trainLocalZ <= 2.0 -> "CAR 2 [MID]"
-            else -> "CAR 3 [AFT]"
+            trainLocalZ < -1.2 -> "CAR 1 [CMD]"
+            trainLocalZ <= 1.2 -> "GANGWAY"
+            else -> "CAR 2 [AFT]"
         }
     }
 
@@ -86,8 +86,8 @@ class FirstPersonController {
      */
     fun ensureSafeAboardForTransit(trainPose: TrainPose) {
         if (currentFrame == CoordinateFrame.TRAIN) {
-            if (trainLocalX > 0.88) {
-                trainLocalX = 0.72
+            if (trainLocalX > 1.35) {
+                trainLocalX = 1.20
             }
             syncWorldFromTrainPose(trainPose)
             return
@@ -95,11 +95,11 @@ class FirstPersonController {
 
         // Convert world position into train-local space and pull inside if standing near the doorway sill
         val (lx, lz, localYaw) = worldToTrainLocal(worldX, worldZ, yawRad, trainPose)
-        if (lx in -1.35..2.05 && lz in -14.0..14.0) {
+        if (lx in -1.78..2.65 && lz in -19.0..19.0) {
             currentFrame = CoordinateFrame.TRAIN
-            trainLocalX = lx.coerceIn(-1.10, 0.72)
+            trainLocalX = lx.coerceIn(-1.55, 1.20)
             trainLocalY = 0.0
-            trainLocalZ = lz.coerceIn(-12.9, 13.4)
+            trainLocalZ = lz.coerceIn(-17.3, 18.2)
             trainLocalYawRad = localYaw
             syncWorldFromTrainPose(trainPose)
         }
@@ -158,7 +158,7 @@ class FirstPersonController {
             }
 
             // Disembark cleanly onto the platform when stepping out through an open +X doorway bay
-            if (canBoardOrExitTrain && trainLocalX > 1.48 && isAtDoorwayZ(trainLocalZ)) {
+            if (canBoardOrExitTrain && trainLocalX > 2.00 && isAtDoorwayZ(trainLocalZ)) {
                 syncWorldFromTrainPose(trainPose)
                 if (!collidesWithAny(worldX, worldZ, PLAYER_RADIUS, worldColliders)) {
                     currentFrame = CoordinateFrame.WORLD
@@ -193,7 +193,7 @@ class FirstPersonController {
             // Board seamlessly into TRAIN coordinate space when crossing into the car threshold
             if (canBoardOrExitTrain) {
                 val (lx, lz, localYaw) = worldToTrainLocal(worldX, worldZ, yawRad, trainPose)
-                if (lx in -1.35..1.46 && lz in -14.0..14.0 &&
+                if (lx in -1.78..1.98 && lz in -19.0..19.0 &&
                     !collidesWithAny(lx, lz, TRAIN_PLAYER_RADIUS, trainLocalColliders)
                 ) {
                     currentFrame = CoordinateFrame.TRAIN
@@ -222,8 +222,8 @@ class FirstPersonController {
         if (currentSpeedMps > 0.25f) {
             val cadence = if (isSprinting) 12.5f else 8.6f
             stridePhase += dt * cadence * (currentSpeedMps / targetSpeed).toFloat().coerceIn(0.4f, 1.15f)
-            val bobAmp = if (isSprinting) 0.055f else 0.034f
-            eyeHeightOffset = 1.66f + sin(stridePhase) * bobAmp
+            val bobAmp = if (isSprinting) 0.048f else 0.028f
+            eyeHeightOffset = BASE_EYE_HEIGHT + sin(stridePhase) * bobAmp
 
             val stepSign = sin(stridePhase)
             if (lastStepSign >= 0f && stepSign < 0f) {
@@ -232,7 +232,7 @@ class FirstPersonController {
             lastStepSign = stepSign
         } else {
             stridePhase += dt * 1.4f
-            eyeHeightOffset = 1.66f + sin(stridePhase) * 0.008f
+            eyeHeightOffset = BASE_EYE_HEIGHT + sin(stridePhase) * 0.007f
             lastStepSign = 1f
         }
 
@@ -330,9 +330,10 @@ class FirstPersonController {
     }
 
     companion object {
-        private const val WALK_SPEED = 2.85
-        private const val SPRINT_SPEED = 5.10
-        private const val PLAYER_RADIUS = 0.32
-        private const val TRAIN_PLAYER_RADIUS = 0.28
+        private const val BASE_EYE_HEIGHT = 1.44f
+        private const val WALK_SPEED = 2.65
+        private const val SPRINT_SPEED = 4.95
+        private const val PLAYER_RADIUS = 0.24
+        private const val TRAIN_PLAYER_RADIUS = 0.22
     }
 }

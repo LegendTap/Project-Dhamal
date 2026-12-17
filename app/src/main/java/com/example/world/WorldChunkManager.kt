@@ -186,7 +186,7 @@ class WorldChunkManager(
     fun sampleFloorHeight(worldX: Double, worldZ: Double): Double {
         if (trainGlbAsset == null) return 0.0
         val relZ = worldZ - trainTransitOffsetZ
-        if (worldX in (TRAIN_ORIGIN_X - 1.50)..(TRAIN_ORIGIN_X + 1.62) && relZ in -14.2..14.2) {
+        if (worldX in (TRAIN_ORIGIN_X - 1.95)..(TRAIN_ORIGIN_X + 2.08) && relZ in -19.2..19.2) {
             return TRAIN_ORIGIN_Y + CAR_FLOOR_OFFSET_Y
         }
         return 0.0
@@ -195,7 +195,7 @@ class WorldChunkManager(
     fun detectZone(controller: FirstPersonController): WorldZone {
         if (isTransitMode) return WorldZone.TRAIN_TRANSIT
         if (controller.currentFrame == CoordinateFrame.TRAIN) return WorldZone.TRAIN_HQ
-        if (controller.worldX in -6.8..14.1 && controller.worldZ in -18.2..18.2) {
+        if (controller.worldX in -12.6..42.6 && controller.worldZ in -36.2..36.2) {
             return WorldZone.METRO_STATION
         }
         return WorldZone.PROCEDURAL_TUNNEL
@@ -203,12 +203,12 @@ class WorldChunkManager(
 
     fun isInCar1ConsoleRange(controller: FirstPersonController): Boolean {
         if (controller.currentFrame == CoordinateFrame.TRAIN) {
-            return controller.trainLocalZ <= -4.5
+            return controller.trainLocalZ <= -5.2
         }
         // Allow triggering right inside Car 1 doorway threshold so ensureSafeAboardForTransit can pull them in
         val lx = controller.worldX - TRAIN_ORIGIN_X
         val lz = controller.worldZ - trainTransitOffsetZ
-        return lx in 1.2..1.95 && lz in -12.6..-10.9
+        return lx in 1.60..2.55 && lz in -17.0..-14.8
     }
 
     fun toggleTransitMode(controller: FirstPersonController): Boolean {
@@ -294,8 +294,8 @@ class WorldChunkManager(
 
         // Update animated procedural sliding door positions
         trainSlidingDoors.forEach { (doorItem, closedCenterZ) ->
-            // Slide smoothly out into adjacent wall pocket (+1.34m) when open
-            doorItem.localZ = closedCenterZ + (1.0f - doorClosedFraction) * 1.34
+            // Slide smoothly out into adjacent wall pocket (+1.92m) when open
+            doorItem.localZ = closedCenterZ + (1.0f - doorClosedFraction) * 1.92
         }
 
         applyCameraRelativeTransforms(playerWorldX, playerWorldY, playerWorldZ)
@@ -382,9 +382,9 @@ class WorldChunkManager(
                 rawWidth = rawSizeX
             }
 
-            val widthScale = 3.15f / rawWidth
-            trainGlbScale = if (rawSizeY * widthScale > 4.05f) {
-                3.75f / rawSizeY
+            val widthScale = TRAIN_TARGET_WIDTH / rawWidth
+            trainGlbScale = if (rawSizeY * widthScale > 7.5f) {
+                7.2f / rawSizeY
             } else {
                 widthScale
             }
@@ -404,8 +404,8 @@ class WorldChunkManager(
             Log.i(
                 TAG,
                 "subway_car.glb audit: raw=(${rawSizeX}x${rawSizeY}x${rawSizeZ}), " +
-                    "scaled=(3.15x${scaledHeight}x$scaledLength), carFloorY=$carFloorY, " +
-                    "trainMaxY=$trainMaxY, ceilingClearance=${4.575 - trainMaxY}"
+                    "scaled=($TRAIN_TARGET_WIDTH x $scaledHeight x $scaledLength), carFloorY=$carFloorY, " +
+                    "trainMaxY=$trainMaxY, ceilingClearance=${9.20 - trainMaxY}"
             )
 
             buildTrainInteriorPropsAndColliders()
@@ -420,50 +420,50 @@ class WorldChunkManager(
         // 1. Procedural animated sliding doors (+X platform side) + fixed closed steel doors (-X wall side)
         DOORWAY_BAYS_Z.forEach { (zMin, zMax) ->
             val centerZ = (zMin + zMax) * 0.5
-            val bayWidth = (zMax - zMin).toFloat() + 0.08f
-            val platformDoorMesh = MeshGenerator.buildSingleBox(engine, 0.08f, 2.08f, bayWidth, 0.5f)
-            val platformDoorEnt = createRenderable(platformDoorMesh, materials.rustedMetalInstance, castShadows = true)
-            val attached = TrainAttachedEntity(platformDoorEnt, platformDoorMesh, 1.38, 1.46, centerZ + 1.34)
+            val bayWidth = (zMax - zMin).toFloat() + 0.14f
+            val platformDoorMesh = MeshGenerator.buildSingleBox(engine, 0.09f, 2.48f, bayWidth, 0.45f)
+            val platformDoorEnt = createRenderable(platformDoorMesh, materials.railMetalInstance, castShadows = true)
+            val attached = TrainAttachedEntity(platformDoorEnt, platformDoorMesh, 1.84, 1.78, centerZ + 1.92)
             trainSlidingDoors.add(attached to centerZ)
 
-            val offSideDoorMesh = MeshGenerator.buildSingleBox(engine, 0.08f, 2.08f, bayWidth, 0.5f)
-            val offSideDoorEnt = createRenderable(offSideDoorMesh, materials.rustedMetalInstance, castShadows = false)
-            trainAttachedStatics.add(TrainAttachedEntity(offSideDoorEnt, offSideDoorMesh, -1.38, 1.46, centerZ))
+            val offSideDoorMesh = MeshGenerator.buildSingleBox(engine, 0.09f, 2.48f, bayWidth, 0.45f)
+            val offSideDoorEnt = createRenderable(offSideDoorMesh, materials.railMetalInstance, castShadows = false)
+            trainAttachedStatics.add(TrainAttachedEntity(offSideDoorEnt, offSideDoorMesh, -1.84, 1.78, centerZ))
 
-            trainDoorColliders.add(AabbCollider(1.24, 1.62, zMin - 0.05, zMax + 0.05, "train_door_bay"))
+            trainDoorColliders.add(AabbCollider(1.66, 2.08, zMin - 0.06, zMax + 0.06, "train_door_bay"))
         }
 
-        // 2. Car 1 Transit Control Console at North bulkhead (localZ = -13.15)
-        val consoleBodyMesh = MeshGenerator.buildSingleBox(engine, 1.50f, 1.05f, 0.62f, 0.7f)
-        val consoleBodyEnt = createRenderable(consoleBodyMesh, materials.rustedMetalInstance, castShadows = true)
-        trainAttachedStatics.add(TrainAttachedEntity(consoleBodyEnt, consoleBodyMesh, 0.0, 0.92, -13.15))
+        // 2. Car 1 Transit Control Console at North bulkhead (localZ = -18.0)
+        val consoleBodyMesh = MeshGenerator.buildSingleBox(engine, 1.90f, 1.08f, 0.72f, 0.6f)
+        val consoleBodyEnt = createRenderable(consoleBodyMesh, materials.railMetalInstance, castShadows = true)
+        trainAttachedStatics.add(TrainAttachedEntity(consoleBodyEnt, consoleBodyMesh, 0.0, 1.08, -18.0))
 
-        val consoleScreenMesh = MeshGenerator.buildSingleBox(engine, 0.62f, 0.24f, 0.06f, 1.0f)
+        val consoleScreenMesh = MeshGenerator.buildSingleBox(engine, 0.78f, 0.28f, 0.07f, 1.0f)
         val consoleScreenEnt = createRenderable(consoleScreenMesh, materials.fluorescentInstance, castShadows = false)
-        trainAttachedStatics.add(TrainAttachedEntity(consoleScreenEnt, consoleScreenMesh, 0.0, 1.34, -12.82))
+        trainAttachedStatics.add(TrainAttachedEntity(consoleScreenEnt, consoleScreenMesh, 0.0, 1.54, -17.62))
 
-        // 3. Train-local collision boundaries aligned to subway_car.glb interior (width ~2.76m, length ~28.0m)
-        // Left (-X) continuous carriage wall & Right (+X) wall segments around the 4 open doorways
-        trainStaticColliders.add(AabbCollider(-1.55, -1.26, -14.20, 14.20, "train_west_wall"))
-        trainStaticColliders.add(AabbCollider(1.26, 1.55, -14.20, -12.50, "train_east_seg1"))
-        trainStaticColliders.add(AabbCollider(1.26, 1.55, -11.10, -3.64, "train_east_seg2"))
-        trainStaticColliders.add(AabbCollider(1.26, 1.55, -2.23, 2.23, "train_east_seg3"))
-        trainStaticColliders.add(AabbCollider(1.26, 1.55, 3.64, 11.10, "train_east_seg4"))
-        trainStaticColliders.add(AabbCollider(1.26, 1.55, 12.50, 14.20, "train_east_seg5"))
+        // 3. Train-local collision boundaries aligned to 4.25m x 39.4m subway_car.glb (interior width ~3.74m)
+        // Left (-X) continuous carriage wall & Right (+X) wall segments around the 4 open 1.80m doorways
+        trainStaticColliders.add(AabbCollider(-2.10, -1.75, -19.20, 19.20, "train_west_wall"))
+        trainStaticColliders.add(AabbCollider(1.75, 2.10, -19.20, -16.87, "train_east_seg1"))
+        trainStaticColliders.add(AabbCollider(1.75, 2.10, -14.99, -4.90, "train_east_seg2"))
+        trainStaticColliders.add(AabbCollider(1.75, 2.10, -3.03, 3.03, "train_east_seg3"))
+        trainStaticColliders.add(AabbCollider(1.75, 2.10, 4.90, 14.99, "train_east_seg4"))
+        trainStaticColliders.add(AabbCollider(1.75, 2.10, 16.87, 19.20, "train_east_seg5"))
 
-        // North Car 1 bulkhead + Transit Console & South Car 3 bulkhead
-        trainStaticColliders.add(AabbCollider(-1.40, 1.40, -14.20, -12.85, "train_car1_console"))
-        trainStaticColliders.add(AabbCollider(-1.40, 1.40, 13.65, 14.20, "train_car3_bulkhead"))
+        // North Car 1 bulkhead + Transit Console & South Car 2 bulkhead
+        trainStaticColliders.add(AabbCollider(-1.85, 1.85, -19.20, -17.55, "train_car1_console"))
+        trainStaticColliders.add(AabbCollider(-1.85, 1.85, 18.45, 19.20, "train_car2_bulkhead"))
 
-        // Longitudinal passenger seats (leaving wide 1.72m center aisle)
-        trainStaticColliders.add(AabbCollider(-1.32, -0.86, -10.85, -3.85, "train_seat_w_n"))
-        trainStaticColliders.add(AabbCollider(0.86, 1.32, -10.85, -3.85, "train_seat_e_n"))
-        trainStaticColliders.add(AabbCollider(-1.32, -0.86, 3.85, 10.85, "train_seat_w_s"))
-        trainStaticColliders.add(AabbCollider(0.86, 1.32, 3.85, 10.85, "train_seat_e_s"))
+        // Longitudinal passenger seats (leaving spacious 2.16m-wide center aisle for 8 players)
+        trainStaticColliders.add(AabbCollider(-1.76, -1.08, -14.70, -5.20, "train_seat_w_n"))
+        trainStaticColliders.add(AabbCollider(1.08, 1.76, -14.70, -5.20, "train_seat_e_n"))
+        trainStaticColliders.add(AabbCollider(-1.76, -1.08, 5.20, 14.70, "train_seat_w_s"))
+        trainStaticColliders.add(AabbCollider(1.08, 1.76, 5.20, 14.70, "train_seat_e_s"))
 
-        // Center accordion gangway narrowing (z in [-1.05, 1.05], 1.44m clear walkway)
-        trainStaticColliders.add(AabbCollider(-1.35, -0.72, -1.05, 1.05, "train_gangway_w"))
-        trainStaticColliders.add(AabbCollider(0.72, 1.35, -1.05, 1.05, "train_gangway_e"))
+        // Center accordion gangway narrowing (z in [-1.10, 1.10], 1.92m clear walkway)
+        trainStaticColliders.add(AabbCollider(-1.80, -0.96, -1.10, 1.10, "train_gangway_w"))
+        trainStaticColliders.add(AabbCollider(0.96, 1.80, -1.10, 1.10, "train_gangway_e"))
     }
 
     private fun applyCameraRelativeTransforms(camX: Double, camY: Double, camZ: Double) {
@@ -568,14 +568,14 @@ class WorldChunkManager(
         val floorBatch = MeshBatchBuilder()
         val lightBatch = MeshBatchBuilder()
 
-        floorBatch.addBox(-3.68f, -0.10f, 0f, 3.15f, 0.20f, 28.0f, 0.45f)
-        metalBatch.addBox(-3.68f, 2.85f, 0f, 3.15f, 0.20f, 28.0f, 0.45f)
-        metalBatch.addBox(-3.68f, 1.38f, 14.0f, 3.15f, 2.75f, 0.22f, 0.5f)
-        metalBatch.addBox(-3.68f, 1.38f, -14.0f, 3.15f, 2.75f, 0.22f, 0.5f)
-        metalBatch.addBox(-5.25f, 1.38f, 0f, 0.20f, 2.75f, 28.0f, 0.5f)
-        lightBatch.addBox(-3.68f, 2.72f, -8.0f, 0.24f, 0.06f, 2.2f, 1.0f)
-        lightBatch.addBox(-3.68f, 2.72f, 0.0f, 0.24f, 0.06f, 2.2f, 1.0f)
-        lightBatch.addBox(-3.68f, 2.72f, 8.0f, 0.24f, 0.06f, 2.2f, 1.0f)
+        floorBatch.addBox(-3.90f, -0.10f, 0f, 4.25f, 0.20f, 38.0f, 0.45f)
+        metalBatch.addBox(-3.90f, 3.65f, 0f, 4.25f, 0.20f, 38.0f, 0.45f)
+        metalBatch.addBox(-3.90f, 1.78f, 19.0f, 4.25f, 3.55f, 0.22f, 0.5f)
+        metalBatch.addBox(-3.90f, 1.78f, -19.0f, 4.25f, 3.55f, 0.22f, 0.5f)
+        metalBatch.addBox(-6.02f, 1.78f, 0f, 0.20f, 3.55f, 38.0f, 0.5f)
+        lightBatch.addBox(-3.90f, 3.52f, -12.0f, 0.28f, 0.06f, 2.6f, 1.0f)
+        lightBatch.addBox(-3.90f, 3.52f, 0.0f, 0.28f, 0.06f, 2.6f, 1.0f)
+        lightBatch.addBox(-3.90f, 3.52f, 12.0f, 0.28f, 0.06f, 2.6f, 1.0f)
 
         addStaticBatch(metalBatch, materials.rustedMetalInstance, castShadows = true)
         addStaticBatch(floorBatch, materials.concreteFloorInstance, castShadows = false)
@@ -590,79 +590,129 @@ class WorldChunkManager(
         val pipeBatch = MeshBatchBuilder()
         val railBatch = MeshBatchBuilder()
         val fluorescentBatch = MeshBatchBuilder()
+        val emergencyBatch = MeshBatchBuilder()
 
-        // Station Platform: x in [-2.0, 14.0] (width 16m), z in [-18.0, 18.0] (length 36m), top at y = 0.0
-        floorBatch.addBox(6.0f, -0.15f, 0f, 16.0f, 0.30f, 36.0f, 0.35f)
+        // 1. VAST Multi-Player Station Concourse Floor: x in [-1.5, 42.5] (44m wide), z in [-36.0, 36.0] (72m long), top y = 0.0
+        floorBatch.addBox(20.5f, -0.15f, 0f, 44.0f, 0.30f, 72.0f, 0.32f)
 
-        // Track pit raised by +0.57m so train floor sits nearly flush (~1.4cm sill) with platform y = 0.0
-        // Pit floor top at y = -0.58, rails top at y = -0.42 (flush under train wheels)
-        concreteBatch.addBox(-4.4f, -0.73f, 0f, 4.8f, 0.30f, 110.0f, 0.35f)
-        concreteBatch.addBox(-2.05f, -0.29f, 0f, 0.25f, 0.58f, 36.0f, 0.5f)
-        concreteBatch.addBox(-6.8f, 1.85f, 0f, 0.40f, 6.20f, 110.0f, 0.3f)
-        concreteBatch.addBox(-2.0f, 1.85f, -36.5f, 0.40f, 6.20f, 37.0f, 0.3f)
-        concreteBatch.addBox(-2.0f, 1.85f, 36.5f, 0.40f, 6.20f, 37.0f, 0.3f)
-        concreteBatch.addBox(-4.4f, 4.75f, -36.5f, 5.2f, 0.35f, 37.0f, 0.3f)
-        concreteBatch.addBox(-4.4f, 4.75f, 36.5f, 5.2f, 0.35f, 37.0f, 0.3f)
-        concreteBatch.addBox(-4.4f, 1.85f, -55.0f, 5.2f, 6.20f, 0.40f, 0.3f)
-        concreteBatch.addBox(-4.4f, 1.85f, 55.0f, 5.2f, 6.20f, 0.40f, 0.3f)
+        // Recessed platform concrete overhang wall at x = -1.50, leaving a true 27.5cm gap to train side (x = -1.775)
+        concreteBatch.addBox(-1.62f, -0.39f, 0f, 0.24f, 0.78f, 72.0f, 0.5f)
+        railBatch.addBox(-1.46f, 0.005f, 0f, 0.10f, 0.02f, 72.0f, 0.8f)
 
-        // Steel railway tracks centered beneath TRAIN_ORIGIN_X = -3.68
-        railBatch.addBox(-4.38f, -0.49f, 0f, 0.10f, 0.14f, 110.0f, 1.0f)
-        railBatch.addBox(-2.98f, -0.49f, 0f, 0.10f, 0.14f, 110.0f, 1.0f)
-        for (zTie in -52..52 step 2) {
-            concreteBatch.addBox(-3.68f, -0.53f, zTie.toFloat(), 2.4f, 0.10f, 0.26f, 0.8f)
+        // 2. Cavernous Subterranean Track Pit & Ribbed Cave Tunnel Structure (x in [-12.5, -1.5], z in [-76.0, 76.0])
+        // Track bed floor (y_top = -0.78) & heavy outer cave retaining wall (x = -12.5)
+        concreteBatch.addBox(-7.0f, -0.93f, 0f, 11.2f, 0.30f, 152.0f, 0.32f)
+        concreteBatch.addBox(-12.5f, 4.20f, 0f, 0.60f, 10.60f, 152.0f, 0.28f)
+
+        // North & South Track Tunnel Cave Enclosures (beyond station ends z < -36 and z > +36)
+        concreteBatch.addBox(-1.5f, 3.40f, -56.0f, 0.45f, 8.60f, 40.0f, 0.3f)
+        concreteBatch.addBox(-1.5f, 3.40f, 56.0f, 0.45f, 8.60f, 40.0f, 0.3f)
+        concreteBatch.addBox(-7.0f, 7.10f, -56.0f, 11.4f, 0.50f, 40.0f, 0.3f)
+        concreteBatch.addBox(-7.0f, 7.10f, 56.0f, 11.4f, 0.50f, 40.0f, 0.3f)
+        concreteBatch.addBox(-7.0f, 3.40f, -76.0f, 11.4f, 8.60f, 0.60f, 0.3f)
+        concreteBatch.addBox(-7.0f, 3.40f, 76.0f, 11.4f, 8.60f, 0.60f, 0.3f)
+
+        // Ribbed Tunnel Cave Arches, Buttresses & Signal Lights along the entire 144m track cavern (both North/Right & South/Left)
+        for (rz in -72..72 step 6) {
+            val fz = rz.toFloat()
+            // Heavy vertical cave rib column & sloped upper haunch on -X cave wall
+            concreteBatch.addBox(-11.7f, 4.20f, fz, 1.10f, 9.80f, 0.85f, 0.4f)
+            concreteBatch.addBox(-10.4f, 7.90f, fz, 2.20f, 1.60f, 0.85f, 0.4f)
+            concreteBatch.addBox(-11.4f, 0.45f, fz, 1.60f, 2.40f, 1.05f, 0.4f)
+
+            // Overhead ribbed cave arch beam spanning across the track shaft
+            val beamY = if (rz < -36 || rz > 36) 6.55f else 8.65f
+            concreteBatch.addBox(-7.0f, beamY, fz, 11.0f, 0.75f, 0.75f, 0.4f)
+
+            // Deep tunnel bore portal columns & emergency red/amber signals beyond platform ends
+            if (rz < -36 || rz > 36) {
+                concreteBatch.addBox(-1.95f, 3.40f, fz, 0.65f, 7.20f, 0.80f, 0.4f)
+                if (rz % 12 == 0) {
+                    emergencyBatch.addBox(-11.05f, 2.60f, fz, 0.14f, 0.42f, 0.24f, 1.0f)
+                }
+            }
         }
 
-        // Station Roof Slab (bottom at y = 4.575, 1.74m clear above trainMaxY = 2.832)
-        concreteBatch.addBox(4.0f, 4.75f, 0f, 21.6f, 0.35f, 36.0f, 0.3f)
+        // Trackside heavy conduits running full 148m along -X cave wall & ceiling
+        pipeBatch.addCylinder(-11.05f, 5.20f, 0f, 0.22f, 148.0f, Axis.Z, 10, 0.4f)
+        pipeBatch.addCylinder(-11.05f, 4.55f, 0f, 0.14f, 148.0f, Axis.Z, 8, 0.4f)
+        pipeBatch.addCylinder(-7.0f, 6.05f, -56.0f, 0.16f, 40.0f, Axis.Z, 8, 0.4f)
+        pipeBatch.addCylinder(-7.0f, 6.05f, 56.0f, 0.16f, 40.0f, Axis.Z, 8, 0.4f)
 
-        // East Station Tiled Wall (x = 14.0) with East Tunnel Portal (z in [-2.2, 2.2])
-        tileBatch.addBox(14.15f, 2.30f, -10.1f, 0.30f, 4.60f, 15.8f, 0.4f)
-        tileBatch.addBox(14.15f, 2.30f, 10.1f, 0.30f, 4.60f, 15.8f, 0.4f)
-        tileBatch.addBox(14.15f, 4.10f, 0f, 0.30f, 1.00f, 4.4f, 0.4f)
+        // Steel railway tracks centered beneath TRAIN_ORIGIN_X = -3.90 (top at y = -0.56)
+        railBatch.addBox(-4.84f, -0.67f, 0f, 0.12f, 0.22f, 148.0f, 1.0f)
+        railBatch.addBox(-2.96f, -0.67f, 0f, 0.12f, 0.22f, 148.0f, 1.0f)
+        for (zTie in -72..72 step 2) {
+            concreteBatch.addBox(-3.90f, -0.73f, zTie.toFloat(), 3.0f, 0.10f, 0.30f, 0.8f)
+        }
 
-        // North Station Wall (z = -18.0) with North Tunnel Portal (x in [4.0, 8.4])
-        tileBatch.addBox(1.0f, 2.30f, -18.15f, 6.0f, 4.60f, 0.30f, 0.4f)
-        tileBatch.addBox(11.2f, 2.30f, -18.15f, 5.6f, 4.60f, 0.30f, 0.4f)
-        tileBatch.addBox(6.2f, 4.10f, -18.15f, 4.4f, 1.00f, 0.30f, 0.4f)
+        // 3. Vaulted Concourse Roof Slab (9.20m ceiling!) & Transverse Structural Roof Girders
+        concreteBatch.addBox(15.0f, 9.45f, 0f, 56.0f, 0.50f, 72.0f, 0.25f)
+        for (gz in -36..36 step 12) {
+            concreteBatch.addBox(20.5f, 8.75f, gz.toFloat(), 44.0f, 0.90f, 0.85f, 0.35f)
+        }
 
-        // South Station Wall (z = 18.0)
-        tileBatch.addBox(6.0f, 2.30f, 18.15f, 16.0f, 4.60f, 0.30f, 0.4f)
+        // 4. Vast Outer Tiled Concourse Walls (9.20m tall) with Wide 6m x 4.8m Tunnel Portals
+        // East Station Tiled Wall (x = 42.5) with East Tunnel Portal (z in [-3.0, 3.0], height 4.8m)
+        tileBatch.addBox(42.68f, 4.60f, -19.5f, 0.36f, 9.20f, 33.0f, 0.35f)
+        tileBatch.addBox(42.68f, 4.60f, 19.5f, 0.36f, 9.20f, 33.0f, 0.35f)
+        tileBatch.addBox(42.68f, 7.00f, 0f, 0.36f, 4.40f, 6.0f, 0.35f)
 
-        // Brutalist Pillars
-        val pillarZPositions = listOf(-13.5f, -6.5f, 0.5f, 7.5f, 13.5f)
+        // North Station Wall (z = -36.0) with North Tunnel Portal (x in [17.0, 23.0], height 4.8m)
+        tileBatch.addBox(7.75f, 4.60f, -36.18f, 18.5f, 9.20f, 0.36f, 0.35f)
+        tileBatch.addBox(32.75f, 4.60f, -36.18f, 19.5f, 9.20f, 0.36f, 0.35f)
+        tileBatch.addBox(20.0f, 7.00f, -36.18f, 6.0f, 4.40f, 0.36f, 0.35f)
+
+        // South Station Wall (z = 36.0)
+        tileBatch.addBox(20.5f, 4.60f, 36.18f, 44.0f, 9.20f, 0.36f, 0.35f)
+
+        // 5. Monumental Concourse Pillars (widely spaced 15m across X, 12m along Z)
+        val pillarZPositions = listOf(-24.0f, -12.0f, 0.0f, 12.0f, 24.0f)
         for (pz in pillarZPositions) {
-            for (px in listOf(3.2f, 9.2f)) {
-                concreteBatch.addBox(px, 2.30f, pz, 0.85f, 4.60f, 0.85f, 0.5f)
-                concreteBatch.addBox(px, 0.25f, pz, 1.05f, 0.50f, 1.05f, 0.5f)
-                concreteBatch.addBox(px, 4.35f, pz, 1.10f, 0.50f, 1.10f, 0.5f)
+            for (px in listOf(11.5f, 27.5f)) {
+                concreteBatch.addBox(px, 4.60f, pz, 1.15f, 9.20f, 1.15f, 0.45f)
+                concreteBatch.addBox(px, 0.35f, pz, 1.45f, 0.70f, 1.45f, 0.45f)
+                concreteBatch.addBox(px, 8.70f, pz, 1.55f, 0.70f, 1.55f, 0.45f)
                 staticWorldColliders.add(
-                    AabbCollider(px - 0.55, px + 0.55, pz - 0.55, pz + 0.55, "pillar")
+                    AabbCollider(px - 0.72, px + 0.72, pz - 0.72, pz + 0.72, "pillar")
                 )
             }
         }
 
-        // Overhead Industrial Pipes & Conduits
-        pipeBatch.addCylinder(1.2f, 4.10f, 0f, 0.14f, 35.5f, Axis.Z, 10, 0.5f)
-        pipeBatch.addCylinder(1.65f, 4.22f, 0f, 0.09f, 35.5f, Axis.Z, 8, 0.5f)
-        pipeBatch.addCylinder(12.6f, 4.05f, 0f, 0.16f, 35.5f, Axis.Z, 10, 0.5f)
-        pipeBatch.addCylinder(6.0f, 4.28f, -10.0f, 0.12f, 15.5f, Axis.X, 8, 0.5f)
-        pipeBatch.addCylinder(6.0f, 4.28f, 10.0f, 0.12f, 15.5f, Axis.X, 8, 0.5f)
+        // Concourse Bench/Planter Islands (landmarks in the vast 44m x 72m hall)
+        for (bz in listOf(-18.0f, 18.0f)) {
+            concreteBatch.addBox(19.5f, 0.50f, bz, 1.4f, 1.0f, 6.0f, 0.5f)
+            staticWorldColliders.add(AabbCollider(18.8, 20.2, bz - 3.0, bz + 3.0, "concourse_island"))
+        }
 
-        // Overhead Fluorescent Tube Fixtures + Light Anchors
+        // 6. Overhead Industrial Pipes & Conduits across the 9.2m ceiling
+        pipeBatch.addCylinder(3.2f, 8.20f, 0f, 0.20f, 71.0f, Axis.Z, 10, 0.4f)
+        pipeBatch.addCylinder(3.9f, 8.38f, 0f, 0.13f, 71.0f, Axis.Z, 8, 0.4f)
+        pipeBatch.addCylinder(39.8f, 8.10f, 0f, 0.22f, 71.0f, Axis.Z, 10, 0.4f)
+        pipeBatch.addCylinder(20.5f, 8.45f, -24.0f, 0.16f, 43.0f, Axis.X, 8, 0.4f)
+        pipeBatch.addCylinder(20.5f, 8.45f, 24.0f, 0.16f, 43.0f, Axis.X, 8, 0.4f)
+
+        // 7. Overhead Fluorescent Tube Fixtures + Light Anchors distributed across the vast hall & track apron
         val lightPositions = listOf(
-            Triple(6.2, 4.38, -12.0),
-            Triple(6.2, 4.38, -4.0),
-            Triple(6.2, 4.38, 4.0),
-            Triple(6.2, 4.38, 12.0),
-            Triple(-1.3, 4.38, -11.0),
-            Triple(-1.3, 4.38, 0.0),
-            Triple(-1.3, 4.38, 11.0)
+            Triple(5.0, 8.55, -24.0),
+            Triple(5.0, 8.55, -8.0),
+            Triple(5.0, 8.55, 8.0),
+            Triple(5.0, 8.55, 24.0),
+            Triple(19.5, 8.55, -24.0),
+            Triple(19.5, 8.55, -8.0),
+            Triple(19.5, 8.55, 8.0),
+            Triple(19.5, 8.55, 24.0),
+            Triple(35.0, 8.55, -16.0),
+            Triple(35.0, 8.55, 0.0),
+            Triple(35.0, 8.55, 16.0),
+            Triple(-1.5, 6.20, -16.0),
+            Triple(-1.5, 6.20, 0.0),
+            Triple(-1.5, 6.20, 16.0)
         )
         lightPositions.forEach { (lx, ly, lz) ->
-            fluorescentBatch.addBox(lx.toFloat(), ly.toFloat(), lz.toFloat(), 0.22f, 0.08f, 2.4f, 1.0f)
-            pipeBatch.addBox(lx.toFloat(), (ly + 0.08).toFloat(), lz.toFloat(), 0.34f, 0.08f, 2.55f, 0.8f)
-            val anchorY = if (lx < 0.0) ly - 1.15 else ly - 0.45
+            fluorescentBatch.addBox(lx.toFloat(), ly.toFloat(), lz.toFloat(), 0.28f, 0.10f, 3.2f, 1.0f)
+            pipeBatch.addBox(lx.toFloat(), (ly + 0.10).toFloat(), lz.toFloat(), 0.42f, 0.10f, 3.4f, 0.8f)
+            val anchorY = if (lx < 0.0) ly - 1.2 else ly - 1.8
             stationLightAnchors.add(Triple(lx, anchorY, lz))
         }
 
@@ -672,34 +722,36 @@ class WorldChunkManager(
         addStaticBatch(pipeBatch, materials.rustedMetalInstance, castShadows = true)
         addStaticBatch(railBatch, materials.railMetalInstance, castShadows = false)
         addStaticBatch(fluorescentBatch, materials.fluorescentInstance, castShadows = false)
+        addStaticBatch(emergencyBatch, materials.emergencyLightInstance, castShadows = false)
 
-        // Segmented Platform-Edge Colliders leaving 4 open doorway gaps aligned to subway_car.glb
-        staticWorldColliders.add(AabbCollider(-2.22, -1.96, -18.20, -12.50, "platform_edge_1"))
-        staticWorldColliders.add(AabbCollider(-2.22, -1.96, -11.10, -3.64, "platform_edge_2"))
-        staticWorldColliders.add(AabbCollider(-2.22, -1.96, -2.23, 2.23, "platform_edge_3"))
-        staticWorldColliders.add(AabbCollider(-2.22, -1.96, 3.64, 11.10, "platform_edge_4"))
-        staticWorldColliders.add(AabbCollider(-2.22, -1.96, 12.50, 18.20, "platform_edge_5"))
+        // Segmented Platform-Edge Colliders at x = -1.50 leaving 4 wide 1.80m doorway gaps
+        staticWorldColliders.add(AabbCollider(-1.82, -1.48, -36.20, -16.87, "platform_edge_1"))
+        staticWorldColliders.add(AabbCollider(-1.82, -1.48, -14.99, -4.90, "platform_edge_2"))
+        staticWorldColliders.add(AabbCollider(-1.82, -1.48, -3.03, 3.03, "platform_edge_3"))
+        staticWorldColliders.add(AabbCollider(-1.82, -1.48, 4.90, 14.99, "platform_edge_4"))
+        staticWorldColliders.add(AabbCollider(-1.82, -1.48, 16.87, 36.20, "platform_edge_5"))
 
         // Platform doorway barriers active only when Transit doors are locked
         DOORWAY_BAYS_Z.forEach { (zMin, zMax) ->
-            dockedPlatformBarrierColliders.add(AabbCollider(-2.22, -1.96, zMin - 0.05, zMax + 0.05, "platform_door_lock"))
+            dockedPlatformBarrierColliders.add(AabbCollider(-1.82, -1.48, zMin - 0.06, zMax + 0.06, "platform_door_lock"))
         }
 
-        // East wall around East Tunnel Portal (z in -2.2..2.2)
-        staticWorldColliders.add(AabbCollider(13.9, 14.4, -18.2, -2.2, "station_east_n"))
-        staticWorldColliders.add(AabbCollider(13.9, 14.4, 2.2, 18.2, "station_east_s"))
-        // North wall around North Tunnel Portal (x in 4.0..8.4)
-        staticWorldColliders.add(AabbCollider(-2.2, 4.0, -18.4, -17.9, "station_north_w"))
-        staticWorldColliders.add(AabbCollider(8.4, 14.4, -18.4, -17.9, "station_north_e"))
+        // East wall around East Tunnel Portal (z in -3.0..3.0)
+        staticWorldColliders.add(AabbCollider(42.3, 42.9, -36.2, -3.0, "station_east_n"))
+        staticWorldColliders.add(AabbCollider(42.3, 42.9, 3.0, 36.2, "station_east_s"))
+        // North wall around North Tunnel Portal (x in 17.0..23.0)
+        staticWorldColliders.add(AabbCollider(-1.8, 17.0, -36.4, -35.8, "station_north_w"))
+        staticWorldColliders.add(AabbCollider(23.0, 42.9, -36.4, -35.8, "station_north_e"))
         // South wall
-        staticWorldColliders.add(AabbCollider(-2.2, 14.4, 17.9, 18.4, "station_south"))
+        staticWorldColliders.add(AabbCollider(-1.8, 42.9, 35.8, 36.4, "station_south"))
     }
 
     private fun buildTransitPassingLights() {
-        for (i in 0 until 5) {
-            val mesh = MeshGenerator.buildSingleBox(engine, 0.14f, 0.25f, 1.6f, 1.0f)
+        for (i in 0 until 8) {
+            val mesh = MeshGenerator.buildSingleBox(engine, 0.16f, 0.30f, 1.8f, 1.0f)
             val entity = createRenderable(mesh, materials.emergencyLightInstance, castShadows = false)
-            passingTunnelLights.add(WorldRenderEntity(entity, mesh, -6.1, 1.85, 220.0, false))
+            val sideX = if (i % 2 == 0) -7.4 else -0.4
+            passingTunnelLights.add(WorldRenderEntity(entity, mesh, sideX, 2.25, 260.0, false))
         }
     }
 
@@ -744,10 +796,11 @@ class WorldChunkManager(
         }
 
         if (coord.cx == 0 && coord.cz == 0) {
+            // Connect vast station North Portal (x = 20.0, z = -36.0) around to Chunk(0,0) cell (0,0) North arm (50.5, -38.5)
             addTunnelSegment(
-                cx = (6.2 - chunkOriginX).toFloat(),
-                cz = (-23.9 - chunkOriginZ).toFloat(),
-                length = 11.8f,
+                cx = (20.0 - chunkOriginX).toFloat(),
+                cz = (-40.0 - chunkOriginZ).toFloat(),
+                length = 8.0f,
                 alongZ = true,
                 halfW = corridorHalfWidth.toFloat(),
                 floorBatch = floorBatch, concreteBatch = concreteBatch,
@@ -757,8 +810,8 @@ class WorldChunkManager(
                 openNorth = true, openSouth = true, openEast = false, openWest = false
             )
             addTunnelCellNode(
-                localX = (6.2 - chunkOriginX).toFloat(),
-                localZ = (-32.0 - chunkOriginZ).toFloat(),
+                localX = (20.0 - chunkOriginX).toFloat(),
+                localZ = (-46.2 - chunkOriginZ).toFloat(),
                 cellSize = 4.4f,
                 halfW = corridorHalfWidth.toFloat(),
                 openN = false, openS = true, openW = false, openE = true,
@@ -768,9 +821,9 @@ class WorldChunkManager(
                 chunkOriginX = chunkOriginX, chunkOriginZ = chunkOriginZ
             )
             addTunnelSegment(
-                cx = (11.2 - chunkOriginX).toFloat(),
-                cz = (-32.0 - chunkOriginZ).toFloat(),
-                length = 5.6f,
+                cx = (35.25 - chunkOriginX).toFloat(),
+                cz = (-46.2 - chunkOriginZ).toFloat(),
+                length = 26.1f,
                 alongZ = false,
                 halfW = corridorHalfWidth.toFloat(),
                 floorBatch = floorBatch, concreteBatch = concreteBatch,
@@ -778,6 +831,29 @@ class WorldChunkManager(
                 colliders = colliders, lights = lights,
                 originWorldX = chunkOriginX, originWorldZ = chunkOriginZ,
                 openNorth = false, openSouth = false, openEast = true, openWest = true
+            )
+            addTunnelCellNode(
+                localX = (50.5 - chunkOriginX).toFloat(),
+                localZ = (-46.2 - chunkOriginZ).toFloat(),
+                cellSize = 4.4f,
+                halfW = corridorHalfWidth.toFloat(),
+                openN = false, openS = true, openW = true, openE = false,
+                floorBatch = floorBatch, concreteBatch = concreteBatch,
+                tileBatch = tileBatch, pipeBatch = pipeBatch, lightBatch = lightBatch,
+                colliders = colliders, lights = lights,
+                chunkOriginX = chunkOriginX, chunkOriginZ = chunkOriginZ
+            )
+            addTunnelSegment(
+                cx = (50.5 - chunkOriginX).toFloat(),
+                cz = (-41.25 - chunkOriginZ).toFloat(),
+                length = 5.5f,
+                alongZ = true,
+                halfW = corridorHalfWidth.toFloat(),
+                floorBatch = floorBatch, concreteBatch = concreteBatch,
+                tileBatch = tileBatch, pipeBatch = pipeBatch, lightBatch = lightBatch,
+                colliders = colliders, lights = lights,
+                originWorldX = chunkOriginX, originWorldZ = chunkOriginZ,
+                openNorth = true, openSouth = true, openEast = false, openWest = false
             )
         }
 
@@ -790,7 +866,7 @@ class WorldChunkManager(
                 val hasN = gz == 0 || openCells[gx][gz - 1]
                 val hasS = gz == gridDim - 1 || openCells[gx][gz + 1]
                 val hasW = if (coord.cx == 0 && coord.cz == 0 && gx == 0) {
-                    gz == 0 || gz == 2
+                    gz == 2 // East station portal aligns with z = 0.0 (gz = 2)
                 } else {
                     gx == 0 || openCells[gx - 1][gz]
                 }
@@ -1144,18 +1220,19 @@ class WorldChunkManager(
     companion object {
         private const val TAG = "WorldChunkManager"
         const val CHUNK_SIZE = 64.0
-        const val TUNNEL_ORIGIN_X = 14.0
+        const val TUNNEL_ORIGIN_X = 42.5
         const val TUNNEL_ORIGIN_Z = -40.0
 
-        const val TRAIN_ORIGIN_X = -3.68
-        const val TRAIN_ORIGIN_Y = -0.42
-        const val CAR_FLOOR_OFFSET_Y = 0.4064
+        const val TRAIN_TARGET_WIDTH = 4.25f
+        const val TRAIN_ORIGIN_X = -3.90
+        const val TRAIN_ORIGIN_Y = -0.56
+        const val CAR_FLOOR_OFFSET_Y = 0.5483
 
         val DOORWAY_BAYS_Z = listOf(
-            -12.47 to -11.14,
-            -3.60 to -2.27,
-            2.27 to 3.60,
-            11.14 to 12.47
+            -16.83 to -15.03,
+            -4.86 to -3.07,
+            3.07 to 4.86,
+            15.03 to 16.83
         )
     }
 }

@@ -52,15 +52,15 @@ class LightingRig(
         )
         indirectLight = IndirectLight.Builder()
             .irradiance(3, irradianceBands)
-            .intensity(8_500f)
+            .intensity(10_500f)
             .build(engine)
         scene.indirectLight = indirectLight
 
-        // Subtle overhead/platform-side directional bounce so concrete puddles & 3-car train contours read clearly
+        // Subtle overhead/platform-side directional bounce so concrete puddles & 2-car train contours read clearly
         ambientBounceEntity = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
             .color(0.55f, 0.68f, 0.74f)
-            .intensity(5_500.0f)
+            .intensity(6_200.0f)
             .direction(-0.35f, -0.82f, 0.45f)
             .castShadows(false)
             .build(engine, ambientBounceEntity)
@@ -70,11 +70,11 @@ class LightingRig(
         flashlightEntity = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.FOCUSED_SPOT)
             .color(1.0f, 0.94f, 0.84f)
-            .intensity(850_000.0f)
-            .falloff(34.0f)
-            .position(0.16f, 1.48f, 0.0f)
+            .intensity(920_000.0f)
+            .falloff(42.0f)
+            .position(0.16f, 1.32f, 0.0f)
             .direction(1.0f, 0.0f, 0.0f)
-            .spotLightCone(0.20f, 0.50f)
+            .spotLightCone(0.20f, 0.52f)
             .castShadows(true)
             .shadowOptions(
                 LightManager.ShadowOptions().apply {
@@ -82,7 +82,7 @@ class LightingRig(
                     normalBias = 1.2f
                     constantBias = 0.0012f
                     shadowNearHint = 0.15f
-                    shadowFarHint = 34.0f
+                    shadowFarHint = 42.0f
                 }
             )
             .build(engine, flashlightEntity)
@@ -93,8 +93,8 @@ class LightingRig(
             val entity = EntityManager.get().create()
             LightManager.Builder(LightManager.Type.POINT)
                 .color(0.76f, 0.94f, 0.89f)
-                .intensity(420_000.0f)
-                .falloff(18.0f)
+                .intensity(560_000.0f)
+                .falloff(26.0f)
                 .position(0f, -500f, 0f)
                 .castShadows(false)
                 .build(engine, entity)
@@ -145,7 +145,7 @@ class LightingRig(
             lm.setPosition(flashInst, handOffsetX, handOffsetY, handOffsetZ)
             lm.setDirection(flashInst, dx, dy, dz)
 
-            var beamIntensity = if (isFlashlightOn) 850_000.0f else 0f
+            var beamIntensity = if (isFlashlightOn) 920_000.0f else 0f
             if (isFlashlightOn && controller.anomalyProximity > 0.25f) {
                 val glitch = sin(elapsedTime * 47.0f) * sin(elapsedTime * 19.3f)
                 if (glitch > 0.45f) {
@@ -168,9 +168,9 @@ class LightingRig(
             anchors.add((ddx * ddx + ddz * ddz) to Triple(ax, ay, az))
         }
 
-        // Warm interior carriage lights inside the 3-car train moving with TrainPose
-        val interiorLightY = trainPose.originY + trainPose.floorOffsetY + 2.15
-        for (dz in listOf(-10.5, 0.0, 10.5)) {
+        // Warm interior carriage lights inside the enlarged 39.4m train moving with TrainPose
+        val interiorLightY = trainPose.originY + trainPose.floorOffsetY + 2.75
+        for (dz in listOf(-13.5, 0.0, 13.5)) {
             addAnchor(trainPose.originX, interiorLightY, trainPose.originZ + dz)
         }
 
@@ -192,7 +192,7 @@ class LightingRig(
             val inst = lm.getInstance(pointLightPool[i])
             if (inst == 0) continue
 
-            if (i < anchors.size && anchors[i].first < 2400.0) {
+            if (i < anchors.size && anchors[i].first < 4900.0) {
                 val anchor = anchors[i].second
                 val relX = (anchor.first - px).toFloat()
                 val relY = (anchor.second - py).toFloat()
@@ -211,11 +211,11 @@ class LightingRig(
                 avgTubeFlicker += flickerFactor
                 val isTrainInteriorLight = abs(anchor.first - trainPose.originX) < 0.8
                 if (worldManager.isTransitMode || isTrainInteriorLight) {
-                    lm.setColor(inst, 0.98f, 0.54f, 0.32f)
-                    lm.setIntensity(inst, 240_000.0f * flickerFactor)
+                    lm.setColor(inst, 0.98f, 0.56f, 0.34f)
+                    lm.setIntensity(inst, 270_000.0f * flickerFactor)
                 } else {
                     lm.setColor(inst, 0.76f, 0.94f, 0.89f)
-                    lm.setIntensity(inst, 420_000.0f * flickerFactor)
+                    lm.setIntensity(inst, 560_000.0f * flickerFactor)
                 }
             } else {
                 lm.setIntensity(inst, 0f)
@@ -292,6 +292,6 @@ class LightingRig(
     }
 
     companion object {
-        private const val POOL_SIZE = 10
+        private const val POOL_SIZE = 14
     }
 }

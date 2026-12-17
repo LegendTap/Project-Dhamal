@@ -142,7 +142,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private val hudShowDebugCoords = mutableStateOf(true)
     private val hudFrameLabel = mutableStateOf("WORLD")
     private val hudCarSection = mutableStateOf("--")
-    private val hudWorldCoords = mutableStateOf("0.40, 0.00, 2.80")
+    private val hudWorldCoords = mutableStateOf("1.20, 0.00, 3.90")
     private val hudLocalCoords = mutableStateOf("0.00, 0.00, 0.00")
     private val hudCompletedTransits = mutableIntStateOf(0)
     private val hudJoystickInput = mutableStateOf(Offset.Zero)
@@ -255,7 +255,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                     if (isEngineDestroyed) return
                     filamentView.viewport = Viewport(0, 0, width, height)
                     val aspect = width.toDouble() / height.coerceAtLeast(1).toDouble()
-                    camera.setProjection(68.0, aspect, 0.08, 160.0, Camera.Fov.VERTICAL)
+                    camera.setProjection(68.0, aspect, 0.08, 200.0, Camera.Fov.VERTICAL)
                 }
             }
         }

@@ -271,7 +271,7 @@ class GraphicsSettingsManager(context: Context) {
             density = (config.fogDensity + anomalyFogBoost).coerceIn(0.015f, 0.16f)
             height = 0.0f
             heightFalloff = 0.0f
-            cutOffDistance = 95.0f
+            cutOffDistance = 120.0f
             inScatteringStart = config.fogInScatteringStart
             inScatteringSize = config.fogInScatteringSize
             fogColorFromIbl = false
@@ -295,7 +295,7 @@ class GraphicsSettingsManager(context: Context) {
                             normalBias = 1.2f
                             constantBias = 0.0012f
                             shadowNearHint = 0.15f
-                            shadowFarHint = 38.0f
+                            shadowFarHint = 42.0f
                         }
                     )
                 }
