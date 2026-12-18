@@ -1,8 +1,11 @@
 package com.example
 
+import com.example.world.CardinalSide
+import com.example.world.CellArchetype
 import com.example.world.ChunkCoord
 import com.example.world.ChunkLayout
 import com.example.world.ChunkLayoutGenerator
+import com.example.world.DistrictType
 import com.example.world.EdgeAxis
 import com.example.world.TunnelCellLayout
 import org.junit.Assert.assertEquals
@@ -372,6 +375,162 @@ class ChunkLayoutGeneratorTest {
         }
         assertEquals(original00, activeWindow.getValue(ChunkCoord(0, 0)))
         assertEquals(original0M1, activeWindow.getValue(ChunkCoord(0, -1)))
+    }
+
+    // Test I: Stage 2 CHAMBER_2X2 carve-outs stay clear of exclusions/entry cells and preserve reachability
+    @Test
+    fun testI_chamber2x2ExclusionsAndReachability() {
+        var chamberCount = 0
+        var totalEligible = 0
+
+        for (seed in testSeeds) {
+            for (cx in -5..5) {
+                for (cz in -5..5) {
+                    val layout = ChunkLayoutGenerator.generateChunkLayout(ChunkCoord(cx, cz), seed)
+                    val chamber = layout.chamber2x2
+                    if (cx != -1 || cz != 0) totalEligible++
+                    if (chamber != null) {
+                        chamberCount++
+                        assertTrue(chamber.baseGx in 0..2)
+                        assertTrue(chamber.baseGz in 0..2)
+                        // Never overwrite station East (0,0)[0,2] or North (0,-1)[0,3] entry cells
+                        if (cx == 0 && cz == 0) {
+                            assertFalse(chamber.baseGx == 0 && chamber.baseGz >= 1)
+                        }
+                        if (cx == 0 && cz == -1) {
+                            assertFalse(chamber.baseGx == 0 && chamber.baseGz == 2)
+                        }
+                        for (gx in chamber.baseGx..chamber.baseGx + 1) {
+                            for (gz in chamber.baseGz..chamber.baseGz + 1) {
+                                val cell = layout.getCell(gx, gz)
+                                assertFalse("2x2 chamber must never touch excluded cell", cell.isExcluded)
+                                assertTrue("2x2 chamber cells must be active", cell.isActive)
+                                assertEquals(CellArchetype.CHAMBER_2X2, cell.archetype)
+                                assertNoStationOverlap(cell)
+                            }
+                        }
+                        // All 4 chamber cells must be mutually connected inside the hall
+                        val reach = bfsCells(layout, chamber.baseGx, chamber.baseGz)
+                        assertTrue((chamber.baseGx + 1 to chamber.baseGz) in reach)
+                        assertTrue((chamber.baseGx to chamber.baseGz + 1) in reach)
+                        assertTrue((chamber.baseGx + 1 to chamber.baseGz + 1) in reach)
+                    }
+                    assertTrue(layout.allRequiredPortalsReachable)
+                }
+            }
+        }
+        assertTrue("Expected realistic chamber frequency (~10-35%), got $chamberCount / $totalEligible", chamberCount in (totalEligible / 10)..(totalEligible * 2 / 5))
+    }
+
+    // Test J: Stage 2 LOCKED_BLAST_DOOR placement never disconnects required border portals or spine
+    @Test
+    fun testJ_lockedDoorsPreserveUnlockedConnectivity() {
+        var totalLockedDoors = 0
+        val seenIds = HashSet<String>()
+
+        for (seed in testSeeds) {
+            for (cx in -4..4) {
+                for (cz in -4..4) {
+                    val layout = ChunkLayoutGenerator.generateChunkLayout(ChunkCoord(cx, cz), seed)
+                    assertTrue(
+                        "Locked blast doors broke unlocked portal connectivity at ${layout.coord} seed=$seed",
+                        ChunkLayoutGenerator.verifyUnlockedPortalConnectivity(layout)
+                    )
+                    for (door in layout.lockedDoors) {
+                        totalLockedDoors++
+                        assertTrue(door.isLocked)
+                        val cA = layout.getCell(door.gx, door.gz)
+                        val cB = if (door.axis == EdgeAxis.EAST_WEST) {
+                            layout.getCell(door.gx + 1, door.gz)
+                        } else {
+                            layout.getCell(door.gx, door.gz + 1)
+                        }
+                        assertFalse("Locked door must never sit on spine", cA.isSpine || cB.isSpine)
+                        assertNotEquals(CellArchetype.CHAMBER_2X2, cA.archetype)
+                        assertNotEquals(CellArchetype.CHAMBER_2X2, cB.archetype)
+                        if (seed == testSeeds[0]) {
+                            assertTrue("Locked doorId must be globally unique: ${door.doorId}", seenIds.add(door.doorId))
+                        }
+                    }
+                }
+            }
+        }
+        assertTrue("Expected deterministic locked doors across explored chunks", totalLockedDoors > 10)
+    }
+
+    // Test K: Cohesive macro-districts and deterministic props/stairwells across forward/reversed sweeps
+    @Test
+    fun testK_districtsAndDeterministicProps() {
+        val seenDistricts = HashSet<DistrictType>()
+        for (seed in testSeeds) {
+            // Station entry chunks are always pinned to ABANDONED_METRO
+            assertEquals(DistrictType.ABANDONED_METRO, ChunkLayoutGenerator.generateChunkLayout(ChunkCoord(0, 0), seed).district)
+            assertEquals(DistrictType.ABANDONED_METRO, ChunkLayoutGenerator.generateChunkLayout(ChunkCoord(0, -1), seed).district)
+
+            val coords = ArrayList<ChunkCoord>()
+            for (cx in -6..6) for (cz in -6..6) coords.add(ChunkCoord(cx, cz))
+            val forward = coords.associateWith { ChunkLayoutGenerator.generateChunkLayout(it, seed) }
+            val reversed = coords.asReversed().associateWith { ChunkLayoutGenerator.generateChunkLayout(it, seed) }
+
+            for (c in coords) {
+                val f = forward.getValue(c)
+                val r = reversed.getValue(c)
+                assertEquals("District mismatch across order", f.district, r.district)
+                assertEquals("Props mismatch across order", f.props, r.props)
+                assertEquals("Stairwells mismatch across order", f.stairwellStubs, r.stairwellStubs)
+                assertEquals("Locked doors mismatch across order", f.lockedDoors, r.lockedDoors)
+                seenDistricts.add(f.district)
+            }
+        }
+        assertEquals(3, seenDistricts.size)
+        assertTrue(DistrictType.ABANDONED_METRO in seenDistricts)
+        assertTrue(DistrictType.FLOODED_MAINTENANCE in seenDistricts)
+        assertTrue(DistrictType.DEEP_BUNKER in seenDistricts)
+    }
+
+    // Test L: Stairwell stubs and maintenance alcoves always sit on closed sides within cell bounds
+    @Test
+    fun testL_stairwellsAndAlcovesRespectClosedSides() {
+        var stairCount = 0
+        var alcoveCount = 0
+        for (seed in testSeeds) {
+            for (cx in -4..4) {
+                for (cz in -4..4) {
+                    val layout = ChunkLayoutGenerator.generateChunkLayout(ChunkCoord(cx, cz), seed)
+                    for (stair in layout.stairwellStubs) {
+                        stairCount++
+                        val cell = layout.getCell(stair.gx, stair.gz)
+                        assertEquals(CellArchetype.STAIRWELL_STUB, cell.archetype)
+                        val isSideClosed = when (stair.side) {
+                            CardinalSide.NORTH -> !cell.openN
+                            CardinalSide.SOUTH -> !cell.openS
+                            CardinalSide.WEST -> !cell.openW
+                            CardinalSide.EAST -> !cell.openE
+                        }
+                        assertTrue("Stairwell stub must sit on a closed wall", isSideClosed)
+                    }
+                    for (gx in 0 until ChunkLayoutGenerator.GRID_DIM) {
+                        for (gz in 0 until ChunkLayoutGenerator.GRID_DIM) {
+                            val cell = layout.getCell(gx, gz)
+                            if (cell.archetype == CellArchetype.MAINTENANCE_ALCOVE) {
+                                alcoveCount++
+                                val side = cell.alcoveSide
+                                assertTrue(side != null)
+                                val isSideClosed = when (side!!) {
+                                    CardinalSide.NORTH -> !cell.openN
+                                    CardinalSide.SOUTH -> !cell.openS
+                                    CardinalSide.WEST -> !cell.openW
+                                    CardinalSide.EAST -> !cell.openE
+                                }
+                                assertTrue("Maintenance alcove must sit on a closed wall", isSideClosed)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assertTrue("Expected deterministic stairwell stubs", stairCount > 5)
+        assertTrue("Expected deterministic maintenance alcoves", alcoveCount > 10)
     }
 
     private fun bfsCells(layout: ChunkLayout, startX: Int, startZ: Int): Set<Pair<Int, Int>> {

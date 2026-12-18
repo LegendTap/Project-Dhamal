@@ -1,14 +1,25 @@
 package com.example.graphics
 
 import android.util.Log
+import com.example.world.DistrictType
 import com.google.android.filament.Engine
 import com.google.android.filament.Material
 import com.google.android.filament.MaterialInstance
 import com.google.android.filament.filamat.MaterialBuilder
 
+data class DistrictMaterialSet(
+    val concreteWalls: MaterialInstance,
+    val concreteFloor: MaterialInstance,
+    val tileWall: MaterialInstance,
+    val rustedMetal: MaterialInstance,
+    val lightTube: MaterialInstance,
+    val waterFilm: MaterialInstance?
+)
+
 class MaterialFactory(private val engine: Engine) {
 
     private val materials = mutableListOf<Material>()
+    private val instances = mutableListOf<MaterialInstance>()
 
     val brutalistConcreteMaterial: Material
     val metroTilesMaterial: Material
@@ -23,7 +34,25 @@ class MaterialFactory(private val engine: Engine) {
     val railMetalInstance: MaterialInstance
     val fluorescentInstance: MaterialInstance
     val emergencyLightInstance: MaterialInstance
+    val statusGreenLedInstance: MaterialInstance
     val silhouetteInstance: MaterialInstance
+
+    private val floodedConcreteWalls: MaterialInstance
+    private val floodedConcreteFloor: MaterialInstance
+    private val floodedTileWall: MaterialInstance
+    private val floodedRustedMetal: MaterialInstance
+    private val floodedLightTube: MaterialInstance
+    private val floodedWaterFilm: MaterialInstance
+
+    private val bunkerConcreteWalls: MaterialInstance
+    private val bunkerConcreteFloor: MaterialInstance
+    private val bunkerTileWall: MaterialInstance
+    private val bunkerRustedMetal: MaterialInstance
+    private val bunkerLightTube: MaterialInstance
+
+    private val metroSet: DistrictMaterialSet
+    private val floodedSet: DistrictMaterialSet
+    private val bunkerSet: DistrictMaterialSet
 
     init {
         MaterialBuilder.init()
@@ -93,8 +122,8 @@ class MaterialFactory(private val engine: Engine) {
                     vec3 wetBase = dryBase * 0.48;
                     material.baseColor = vec4(clamp(mix(dryBase, wetBase, puddleMask), 0.02, 0.48), 1.0);
                     material.metallic = 0.0;
-                    material.roughness = clamp(mix(0.86 - grain * 0.14, 0.15, puddleMask), 0.08, 0.98);
-                    material.reflectance = clamp(mix(0.35, 0.58, puddleMask), 0.05, 0.95);
+                    material.roughness = clamp(mix(0.86 - grain * 0.14, 0.14, puddleMask), 0.08, 0.98);
+                    material.reflectance = clamp(mix(0.35, 0.62, puddleMask), 0.05, 0.95);
                     material.ambientOcclusion = clamp(mix(0.65, 1.0, seam * stains), 0.1, 1.0);
                 }
             """.trimIndent()
@@ -136,25 +165,25 @@ class MaterialFactory(private val engine: Engine) {
 
                     float edgeX = min(cell.x, 1.0 - cell.x);
                     float edgeY = min(cell.y, 1.0 - cell.y);
-                    float grout = 1.0 - smoothstep(0.03, 0.075, min(edgeX, edgeY));
+                    float grout = 1.0 - smoothstep(0.02, 0.088, min(edgeX, edgeY));
 
-                    float perTileTone = 0.86 + 0.24 * hash21(tileId);
-                    float drip = vNoise(vec2(uv.x * 9.0, uv.y * 1.4));
-                    float grimeMask = clamp(drip * 0.75 + vNoise(uv * 16.0) * 0.45, 0.0, 1.0);
+                    float perTileTone = 0.84 + 0.22 * hash21(tileId);
+                    float drip = vNoise(vec2(uv.x * 8.0, uv.y * 1.4));
+                    float grimeMask = clamp(drip * 0.72 + vNoise(uv * 15.0) * 0.45, 0.0, 1.0);
                     grimeMask *= clamp(materialParams.grimeAmount, 0.0, 1.0);
 
                     vec3 cleanTile = materialParams.tileTint * perTileTone;
-                    vec3 grimeColor = vec3(0.055, 0.06, 0.05);
-                    vec3 groutColor = vec3(0.04, 0.042, 0.044);
+                    vec3 grimeColor = vec3(0.075, 0.080, 0.070);
+                    vec3 groutColor = mix(materialParams.tileTint * 0.42, vec3(0.085, 0.090, 0.088), 0.55);
 
-                    vec3 surface = mix(cleanTile, grimeColor, grimeMask * 0.72);
-                    surface = mix(surface, groutColor, grout);
+                    vec3 surface = mix(cleanTile, grimeColor, grimeMask * 0.68);
+                    surface = mix(surface, groutColor, grout * 0.82);
 
-                    material.baseColor = vec4(clamp(surface, 0.01, 0.95), 1.0);
+                    material.baseColor = vec4(clamp(surface, 0.015, 0.52), 1.0);
                     material.metallic = 0.0;
-                    material.roughness = clamp(mix(0.22, 0.92, max(grout, grimeMask * 0.85)), 0.08, 0.98);
-                    material.reflectance = clamp(mix(0.55, 0.20, grout), 0.05, 0.95);
-                    material.ambientOcclusion = clamp(1.0 - grout * 0.45, 0.1, 1.0);
+                    material.roughness = clamp(mix(0.32, 0.90, max(grout, grimeMask * 0.85)), 0.08, 0.98);
+                    material.reflectance = clamp(mix(0.45, 0.22, grout), 0.05, 0.95);
+                    material.ambientOcclusion = clamp(1.0 - grout * 0.30, 0.15, 1.0);
                 }
             """.trimIndent()
         )
@@ -217,7 +246,7 @@ class MaterialFactory(private val engine: Engine) {
                     vec2 uv = getUV0();
                     float tubeFalloff = clamp(1.0 - abs(fract(uv.x) - 0.5) * 0.35, 0.25, 1.0);
                     float intensity = max(0.05, materialParams.flickerIntensity) * tubeFalloff;
-                    material.baseColor = vec4(vec3(0.75, 0.82, 0.80), 1.0);
+                    material.baseColor = vec4(vec3(0.65, 0.72, 0.70), 1.0);
                     material.roughness = 0.25;
                     material.emissive = vec4(materialParams.emissiveColor * intensity, 0.0);
                 }
@@ -243,37 +272,166 @@ class MaterialFactory(private val engine: Engine) {
             """.trimIndent()
         )
 
-        concreteInstance = brutalistConcreteMaterial.createInstance("ConcreteWalls").apply {
-            setParameter("puddleCoverage", 0.22f)
-            setParameter("tintColor", 0.90f, 0.93f, 0.95f)
-        }
-        concreteFloorInstance = brutalistConcreteMaterial.createInstance("ConcreteFloor").apply {
-            setParameter("puddleCoverage", 0.50f)
-            setParameter("tintColor", 0.84f, 0.88f, 0.90f)
-        }
-        tileWallInstance = metroTilesMaterial.createInstance("MetroTiles").apply {
-            setParameter("tileTint", 0.44f, 0.48f, 0.45f)
-            setParameter("grimeAmount", 0.78f)
-        }
-        rustedMetalInstance = rustedMetalMaterial.createInstance("RustedMetal").apply {
-            setParameter("steelColor", 0.24f, 0.27f, 0.30f)
-            setParameter("rustLevel", 0.58f)
-        }
-        railMetalInstance = rustedMetalMaterial.createInstance("RailMetal").apply {
-            setParameter("steelColor", 0.36f, 0.38f, 0.40f)
-            setParameter("rustLevel", 0.34f)
-        }
-        fluorescentInstance = fluorescentTubeMaterial.createInstance("FluorescentTube").apply {
-            setParameter("emissiveColor", 0.78f, 0.95f, 0.90f)
-            setParameter("flickerIntensity", 1.9f)
-        }
-        emergencyLightInstance = fluorescentTubeMaterial.createInstance("EmergencyLight").apply {
-            setParameter("emissiveColor", 0.98f, 0.28f, 0.14f)
-            setParameter("flickerIntensity", 1.5f)
-        }
-        silhouetteInstance = silhouetteMaterial.createInstance("RemoteSilhouette").apply {
-            setParameter("anomalyGlow", 0.15f)
-        }
+        // Base & ABANDONED_METRO MaterialInstances (muted aged tile tint & damp concrete)
+        concreteInstance = registerInstance(
+            brutalistConcreteMaterial.createInstance("ConcreteWalls").apply {
+                setParameter("puddleCoverage", 0.22f)
+                setParameter("tintColor", 0.88f, 0.91f, 0.93f)
+            }
+        )
+        concreteFloorInstance = registerInstance(
+            brutalistConcreteMaterial.createInstance("ConcreteFloor").apply {
+                setParameter("puddleCoverage", 0.50f)
+                setParameter("tintColor", 0.82f, 0.86f, 0.88f)
+            }
+        )
+        tileWallInstance = registerInstance(
+            metroTilesMaterial.createInstance("MetroTiles").apply {
+                setParameter("tileTint", 0.25f, 0.28f, 0.26f)
+                setParameter("grimeAmount", 0.84f)
+            }
+        )
+        rustedMetalInstance = registerInstance(
+            rustedMetalMaterial.createInstance("RustedMetal").apply {
+                setParameter("steelColor", 0.24f, 0.27f, 0.30f)
+                setParameter("rustLevel", 0.58f)
+            }
+        )
+        railMetalInstance = registerInstance(
+            rustedMetalMaterial.createInstance("RailMetal").apply {
+                setParameter("steelColor", 0.36f, 0.38f, 0.40f)
+                setParameter("rustLevel", 0.34f)
+            }
+        )
+        fluorescentInstance = registerInstance(
+            fluorescentTubeMaterial.createInstance("FluorescentTube").apply {
+                setParameter("emissiveColor", 0.78f, 0.95f, 0.90f)
+                setParameter("flickerIntensity", 1.9f)
+            }
+        )
+        emergencyLightInstance = registerInstance(
+            fluorescentTubeMaterial.createInstance("EmergencyLight").apply {
+                setParameter("emissiveColor", 0.98f, 0.28f, 0.14f)
+                setParameter("flickerIntensity", 1.5f)
+            }
+        )
+        statusGreenLedInstance = registerInstance(
+            fluorescentTubeMaterial.createInstance("BreakerLed").apply {
+                setParameter("emissiveColor", 0.22f, 0.88f, 0.45f)
+                setParameter("flickerIntensity", 1.2f)
+            }
+        )
+        silhouetteInstance = registerInstance(
+            silhouetteMaterial.createInstance("RemoteSilhouette").apply {
+                setParameter("anomalyGlow", 0.15f)
+            }
+        )
+
+        // FLOODED_MAINTENANCE MaterialInstance overrides (zero extra shader compilations)
+        floodedConcreteWalls = registerInstance(
+            brutalistConcreteMaterial.createInstance("FloodedConcreteWalls").apply {
+                setParameter("puddleCoverage", 0.45f)
+                setParameter("tintColor", 0.64f, 0.74f, 0.78f)
+            }
+        )
+        floodedConcreteFloor = registerInstance(
+            brutalistConcreteMaterial.createInstance("FloodedConcreteFloor").apply {
+                setParameter("puddleCoverage", 0.90f)
+                setParameter("tintColor", 0.52f, 0.60f, 0.64f)
+            }
+        )
+        floodedTileWall = registerInstance(
+            metroTilesMaterial.createInstance("FloodedTiles").apply {
+                setParameter("tileTint", 0.19f, 0.25f, 0.26f)
+                setParameter("grimeAmount", 0.90f)
+            }
+        )
+        floodedRustedMetal = registerInstance(
+            rustedMetalMaterial.createInstance("FloodedMetal").apply {
+                setParameter("steelColor", 0.20f, 0.25f, 0.27f)
+                setParameter("rustLevel", 0.76f)
+            }
+        )
+        floodedLightTube = registerInstance(
+            fluorescentTubeMaterial.createInstance("FloodedTube").apply {
+                setParameter("emissiveColor", 0.58f, 0.88f, 0.84f)
+                setParameter("flickerIntensity", 1.6f)
+            }
+        )
+        floodedWaterFilm = registerInstance(
+            brutalistConcreteMaterial.createInstance("FloodedWaterFilm").apply {
+                setParameter("puddleCoverage", 0.95f)
+                setParameter("tintColor", 0.14f, 0.22f, 0.25f)
+            }
+        )
+
+        // DEEP_BUNKER MaterialInstance overrides (zero extra shader compilations)
+        bunkerConcreteWalls = registerInstance(
+            brutalistConcreteMaterial.createInstance("BunkerConcreteWalls").apply {
+                setParameter("puddleCoverage", 0.12f)
+                setParameter("tintColor", 0.60f, 0.57f, 0.56f)
+            }
+        )
+        bunkerConcreteFloor = registerInstance(
+            brutalistConcreteMaterial.createInstance("BunkerConcreteFloor").apply {
+                setParameter("puddleCoverage", 0.18f)
+                setParameter("tintColor", 0.56f, 0.54f, 0.52f)
+            }
+        )
+        bunkerTileWall = registerInstance(
+            metroTilesMaterial.createInstance("BunkerPanels").apply {
+                setParameter("tileTint", 0.18f, 0.17f, 0.17f)
+                setParameter("grimeAmount", 0.72f)
+            }
+        )
+        bunkerRustedMetal = registerInstance(
+            rustedMetalMaterial.createInstance("BunkerMetal").apply {
+                setParameter("steelColor", 0.30f, 0.22f, 0.20f)
+                setParameter("rustLevel", 0.66f)
+            }
+        )
+        bunkerLightTube = registerInstance(
+            fluorescentTubeMaterial.createInstance("BunkerTube").apply {
+                setParameter("emissiveColor", 0.95f, 0.44f, 0.26f)
+                setParameter("flickerIntensity", 1.4f)
+            }
+        )
+
+        metroSet = DistrictMaterialSet(
+            concreteWalls = concreteInstance,
+            concreteFloor = concreteFloorInstance,
+            tileWall = tileWallInstance,
+            rustedMetal = rustedMetalInstance,
+            lightTube = fluorescentInstance,
+            waterFilm = null
+        )
+        floodedSet = DistrictMaterialSet(
+            concreteWalls = floodedConcreteWalls,
+            concreteFloor = floodedConcreteFloor,
+            tileWall = floodedTileWall,
+            rustedMetal = floodedRustedMetal,
+            lightTube = floodedLightTube,
+            waterFilm = floodedWaterFilm
+        )
+        bunkerSet = DistrictMaterialSet(
+            concreteWalls = bunkerConcreteWalls,
+            concreteFloor = bunkerConcreteFloor,
+            tileWall = bunkerTileWall,
+            rustedMetal = bunkerRustedMetal,
+            lightTube = bunkerLightTube,
+            waterFilm = null
+        )
+    }
+
+    fun forDistrict(district: DistrictType): DistrictMaterialSet = when (district) {
+        DistrictType.ABANDONED_METRO -> metroSet
+        DistrictType.FLOODED_MAINTENANCE -> floodedSet
+        DistrictType.DEEP_BUNKER -> bunkerSet
+    }
+
+    private fun registerInstance(inst: MaterialInstance): MaterialInstance {
+        instances.add(inst)
+        return inst
     }
 
     private fun compileMaterial(
@@ -312,18 +470,14 @@ class MaterialFactory(private val engine: Engine) {
 
     fun updateFluorescentFlicker(mainIntensity: Float, emergencyIntensity: Float) {
         fluorescentInstance.setParameter("flickerIntensity", mainIntensity)
+        floodedLightTube.setParameter("flickerIntensity", mainIntensity * 0.85f)
+        bunkerLightTube.setParameter("flickerIntensity", mainIntensity * 0.72f)
         emergencyLightInstance.setParameter("flickerIntensity", emergencyIntensity)
     }
 
     fun destroy() {
-        engine.destroyMaterialInstance(concreteInstance)
-        engine.destroyMaterialInstance(concreteFloorInstance)
-        engine.destroyMaterialInstance(tileWallInstance)
-        engine.destroyMaterialInstance(rustedMetalInstance)
-        engine.destroyMaterialInstance(railMetalInstance)
-        engine.destroyMaterialInstance(fluorescentInstance)
-        engine.destroyMaterialInstance(emergencyLightInstance)
-        engine.destroyMaterialInstance(silhouetteInstance)
+        instances.forEach { engine.destroyMaterialInstance(it) }
+        instances.clear()
 
         materials.forEach { engine.destroyMaterial(it) }
         materials.clear()

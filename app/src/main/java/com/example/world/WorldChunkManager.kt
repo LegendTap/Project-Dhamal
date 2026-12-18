@@ -65,6 +65,7 @@ data class TrainAttachedEntity(
 )
 
 private data class StagedChunkData(
+    val layout: ChunkLayout,
     val entities: List<WorldRenderEntity>,
     val colliders: List<AabbCollider>,
     val lightAnchors: List<Triple<Double, Double, Double>>
@@ -98,6 +99,8 @@ class WorldChunkManager(
     private val staticWorldColliders = ArrayList<AabbCollider>()
     private val dockedPlatformBarrierColliders = ArrayList<AabbCollider>()
     private val chunkColliders = LinkedHashMap<ChunkCoord, List<AabbCollider>>()
+    private val chunkLayouts = LinkedHashMap<ChunkCoord, ChunkLayout>()
+    val lockedDoorStates = LinkedHashMap<String, Boolean>()
 
     // Train-local colliders (car walls, end bulkheads, seats, gangway, Car 1 console, animated doors)
     private val trainStaticColliders = ArrayList<AabbCollider>()
@@ -180,8 +183,51 @@ class WorldChunkManager(
         if (doorsLocked) {
             all.addAll(dockedPlatformBarrierColliders)
         }
-        chunkColliders.values.forEach { all.addAll(it) }
+        chunkColliders.values.forEach { list ->
+            for (c in list) {
+                if (c.tag.startsWith("door_") && lockedDoorStates[c.tag] == false) continue
+                all.add(c)
+            }
+        }
         return all
+    }
+
+    fun setDoorLocked(doorId: String, locked: Boolean) {
+        lockedDoorStates[doorId] = locked
+    }
+
+    fun getDistrictAtWorldPos(worldX: Double, worldZ: Double): DistrictType {
+        if (isTransitMode) return DistrictType.ABANDONED_METRO
+        if (worldX <= ChunkLayoutGenerator.STATION_MAX_X && worldZ in -51.0..76.0) {
+            return DistrictType.ABANDONED_METRO
+        }
+        val coord = ChunkLayoutGenerator.chunkCoordForWorldPos(worldX, worldZ)
+        return chunkLayouts[coord]?.district
+            ?: ChunkLayoutGenerator.getDistrictForChunk(worldSeed, coord.cx, coord.cz)
+    }
+
+    fun getPlayerLocationInfo(controller: FirstPersonController): Pair<DistrictType, String> {
+        if (isTransitMode) return DistrictType.ABANDONED_METRO to "TRANSIT CORRIDOR"
+        if (controller.currentFrame == CoordinateFrame.TRAIN) {
+            return DistrictType.ABANDONED_METRO to "TRAIN HQ"
+        }
+        val wx = controller.worldX
+        val wz = controller.worldZ
+        if (wx in -12.6..42.6 && wz in -36.2..36.2) {
+            return DistrictType.ABANDONED_METRO to "STATION CONCOURSE"
+        }
+        if (wx in ChunkLayoutGenerator.NORTH_ANNEX_MIN_X..ChunkLayoutGenerator.NORTH_ANNEX_MAX_X &&
+            wz in ChunkLayoutGenerator.NORTH_ANNEX_MIN_Z..ChunkLayoutGenerator.NORTH_ANNEX_MAX_Z
+        ) {
+            return DistrictType.ABANDONED_METRO to "NORTH CONNECTOR"
+        }
+        val coord = ChunkLayoutGenerator.chunkCoordForWorldPos(wx, wz)
+        val layout = chunkLayouts[coord] ?: ChunkLayoutGenerator.generateChunkLayout(coord, worldSeed)
+        val gx = ((wx - layout.chunkOriginX) / ChunkLayoutGenerator.CELL_SIZE).toInt().coerceIn(0, ChunkLayoutGenerator.GRID_DIM - 1)
+        val gz = ((wz - layout.chunkOriginZ) / ChunkLayoutGenerator.CELL_SIZE).toInt().coerceIn(0, ChunkLayoutGenerator.GRID_DIM - 1)
+        val cell = layout.getCell(gx, gz)
+        val archLabel = if (cell.isActive) cell.archetype.name else "CORRIDOR"
+        return layout.district to archLabel
     }
 
     fun getTrainLocalColliders(): List<AabbCollider> {
@@ -342,6 +388,8 @@ class WorldChunkManager(
         chunkEntities.values.forEach { destroyRenderEntities(it) }
         chunkEntities.clear()
         chunkColliders.clear()
+        chunkLayouts.clear()
+        lockedDoorStates.clear()
         tunnelLightAnchors.clear()
 
         worldSeed = pendingSeed
@@ -354,6 +402,7 @@ class WorldChunkManager(
             data.entities.forEach { scene.addEntity(it.entity) }
             chunkEntities[coord] = data.entities
             chunkColliders[coord] = data.colliders
+            chunkLayouts[coord] = data.layout
             tunnelLightAnchors[coord] = data.lightAnchors
         }
         stagedChunks.clear()
@@ -600,6 +649,7 @@ class WorldChunkManager(
             if (forceRebuild || entry.key !in desiredChunks) {
                 destroyRenderEntities(entry.value)
                 chunkColliders.remove(entry.key)
+                chunkLayouts.remove(entry.key)
                 tunnelLightAnchors.remove(entry.key)
                 iterator.remove()
             }
@@ -610,6 +660,7 @@ class WorldChunkManager(
                 val data = buildProceduralTunnelChunkData(coord, worldSeed, attachToScene = true)
                 chunkEntities[coord] = data.entities
                 chunkColliders[coord] = data.colliders
+                chunkLayouts[coord] = data.layout
                 tunnelLightAnchors[coord] = data.lightAnchors
             }
         }
@@ -656,9 +707,11 @@ class WorldChunkManager(
         concreteBatch.addBox(-7.0f, -0.93f, 0f, 11.2f, 0.30f, 152.0f, 0.32f)
         concreteBatch.addBox(-12.5f, 4.20f, 0f, 0.60f, 10.60f, 152.0f, 0.28f)
 
-        // North & South Track Tunnel Cave Enclosures (beyond station ends z < -36 and z > +36)
-        concreteBatch.addBox(-1.5f, 3.40f, -56.0f, 0.45f, 8.60f, 40.0f, 0.3f)
-        concreteBatch.addBox(-1.5f, 3.40f, 56.0f, 0.45f, 8.60f, 40.0f, 0.3f)
+        // North & South Track Tunnel Cave Enclosures (trimmed cleanly at z = +-36.36 so corner concrete piers eliminate Z-fighting)
+        concreteBatch.addBox(-1.50f, 3.40f, -56.18f, 0.45f, 8.60f, 39.64f, 0.3f)
+        concreteBatch.addBox(-1.50f, 3.40f, 56.18f, 0.45f, 8.60f, 39.64f, 0.3f)
+        concreteBatch.addBox(-1.50f, 4.15f, -36.18f, 0.48f, 10.10f, 0.36f, 0.35f)
+        concreteBatch.addBox(-1.50f, 4.15f, 36.18f, 0.48f, 10.10f, 0.36f, 0.35f)
         concreteBatch.addBox(-7.0f, 7.10f, -56.0f, 11.4f, 0.50f, 40.0f, 0.3f)
         concreteBatch.addBox(-7.0f, 7.10f, 56.0f, 11.4f, 0.50f, 40.0f, 0.3f)
         concreteBatch.addBox(-7.0f, 3.40f, -76.0f, 11.4f, 8.60f, 0.60f, 0.3f)
@@ -717,8 +770,8 @@ class WorldChunkManager(
         pipeBatch.addBox(42.55f, 1.80f, 2.25f, 0.76f, 3.60f, 0.12f, 0.5f)
         pipeBatch.addBox(42.55f, 3.65f, 0f, 0.76f, 0.14f, 4.62f, 0.5f)
 
-        // North Station Wall (z = -36.0) with North Tunnel Portal (x in [17.8, 22.2], height 3.6m)
-        tileBatch.addBox(7.75f, 4.60f, -36.18f, 18.5f, 9.20f, 0.36f, 0.35f)
+        // North Station Wall (z = -36.0) starting cleanly at x = -1.26f next to the concrete corner pier
+        tileBatch.addBox(7.87f, 4.60f, -36.18f, 18.26f, 9.20f, 0.36f, 0.35f)
         tileBatch.addBox(32.75f, 4.60f, -36.18f, 19.5f, 9.20f, 0.36f, 0.35f)
         tileBatch.addBox(20.0f, 7.00f, -36.18f, 6.0f, 4.40f, 0.36f, 0.35f)
         // North Portal concrete cheek walls (0.8m each side) + 1.2m lintel header + rusted-metal trim collar
@@ -731,33 +784,35 @@ class WorldChunkManager(
 
         // Wrapped Station North Portal Connector Corridor (x = 20.0, z = -36.0 -> (20.0, -48.0) -> (42.5, -48.0))
         // Meets Chunk(0, -1) cell (0, 3) West portal at (x = 42.5, z = -48.0) flush and clear of the track cave.
-        addTunnelSegment(
+        ChunkGeometryBuilder.addTunnelSegment(
             cx = 20.0f, cz = -40.9f, length = 9.8f, alongZ = true, halfW = 2.2f,
             floorBatch = floorBatch, concreteBatch = concreteBatch,
             tileBatch = tileBatch, pipeBatch = pipeBatch, lightBatch = fluorescentBatch,
+            waterBatch = null,
             colliders = staticWorldColliders, lights = stationLightAnchors,
             originWorldX = 0.0, originWorldZ = 0.0,
             openNorth = true, openSouth = true, openEast = false, openWest = false
         )
-        addTunnelCellNode(
-            localX = 20.0f, localZ = -48.0f, cellSize = 4.4f, halfW = 2.2f,
-            openN = false, openS = true, openW = false, openE = true,
-            floorBatch = floorBatch, concreteBatch = concreteBatch,
-            tileBatch = tileBatch, pipeBatch = pipeBatch, lightBatch = fluorescentBatch,
-            colliders = staticWorldColliders, lights = stationLightAnchors,
-            chunkOriginX = 0.0, chunkOriginZ = 0.0
-        )
-        addTunnelSegment(
+        floorBatch.addBox(20.0f, -0.15f, -48.0f, 5.1f, 0.30f, 5.1f, 0.4f)
+        concreteBatch.addBox(20.0f, 3.75f, -48.0f, 5.1f, 0.30f, 5.1f, 0.4f)
+        tileBatch.addBox(20.0f, 1.80f, -50.375f, 4.4f, 3.60f, 0.35f, 0.4f)
+        tileBatch.addBox(17.625f, 1.80f, -48.0f, 0.35f, 3.60f, 4.4f, 0.4f)
+        fluorescentBatch.addBox(20.0f, 3.55f, -48.0f, 0.8f, 0.06f, 0.8f, 1.0f)
+        stationLightAnchors.add(Triple(20.0, 3.15, -48.0))
+        staticWorldColliders.add(AabbCollider(17.8, 22.2, -50.55, -50.2, "north_corner_n"))
+        staticWorldColliders.add(AabbCollider(17.45, 17.8, -50.2, -45.8, "north_corner_w"))
+        ChunkGeometryBuilder.addTunnelSegment(
             cx = 32.35f, cz = -48.0f, length = 20.3f, alongZ = false, halfW = 2.2f,
             floorBatch = floorBatch, concreteBatch = concreteBatch,
             tileBatch = tileBatch, pipeBatch = pipeBatch, lightBatch = fluorescentBatch,
+            waterBatch = null,
             colliders = staticWorldColliders, lights = stationLightAnchors,
             originWorldX = 0.0, originWorldZ = 0.0,
             openNorth = false, openSouth = false, openEast = true, openWest = true
         )
 
-        // South Station Wall (z = 36.0)
-        tileBatch.addBox(20.5f, 4.60f, 36.18f, 44.0f, 9.20f, 0.36f, 0.35f)
+        // South Station Wall (z = 36.0) starting cleanly at x = -1.26f next to the concrete corner pier
+        tileBatch.addBox(20.62f, 4.60f, 36.18f, 43.76f, 9.20f, 0.36f, 0.35f)
 
         // 5. Monumental Concourse Pillars (widely spaced 15m across X, 12m along Z)
         val pillarZPositions = listOf(-24.0f, -12.0f, 0.0f, 12.0f, 24.0f)
@@ -772,11 +827,17 @@ class WorldChunkManager(
             }
         }
 
-        // Concourse Bench/Planter Islands (landmarks in the vast 44m x 72m hall)
+        // Concourse Bench/Planter Islands + Portal Ceiling Signage Frames
         for (bz in listOf(-18.0f, 18.0f)) {
             concreteBatch.addBox(19.5f, 0.50f, bz, 1.4f, 1.0f, 6.0f, 0.5f)
             staticWorldColliders.add(AabbCollider(18.8, 20.2, bz - 3.0, bz + 3.0, "concourse_island"))
+            ChunkGeometryBuilder.addBenchProp(18.3f, 0f, bz, alongX = false, concreteBatch = concreteBatch, metalBatch = pipeBatch)
+            ChunkGeometryBuilder.addBenchProp(20.7f, 0f, bz, alongX = false, concreteBatch = concreteBatch, metalBatch = pipeBatch)
+            staticWorldColliders.add(AabbCollider(17.95, 18.65, bz - 1.15, bz + 1.15, "station_bench"))
+            staticWorldColliders.add(AabbCollider(20.35, 21.05, bz - 1.15, bz + 1.15, "station_bench"))
         }
+        ChunkGeometryBuilder.addCeilingSignProp(40.2f, 4.30f, 0f, spanAlongZ = true, ceilingY = 9.20f, metalBatch = pipeBatch, glowBatch = fluorescentBatch)
+        ChunkGeometryBuilder.addCeilingSignProp(20.0f, 4.30f, -33.7f, spanAlongZ = false, ceilingY = 9.20f, metalBatch = pipeBatch, glowBatch = fluorescentBatch)
 
         // 6. Overhead Industrial Pipes & Conduits across the 9.2m ceiling
         pipeBatch.addCylinder(3.2f, 8.20f, 0f, 0.20f, 71.0f, Axis.Z, 10, 0.4f)
@@ -853,254 +914,24 @@ class WorldChunkManager(
         seed: Long,
         attachToScene: Boolean
     ): StagedChunkData {
-        val concreteBatch = MeshBatchBuilder()
-        val floorBatch = MeshBatchBuilder()
-        val tileBatch = MeshBatchBuilder()
-        val pipeBatch = MeshBatchBuilder()
-        val lightBatch = MeshBatchBuilder()
-
-        val colliders = ArrayList<AabbCollider>()
-        val lights = ArrayList<Triple<Double, Double, Double>>()
-
-        // Layer A: Pure-Kotlin deterministic chunk layout
         val layout = ChunkLayoutGenerator.generateChunkLayout(coord, seed)
-        val chunkOriginX = layout.chunkOriginX
-        val chunkOriginZ = layout.chunkOriginZ
-
-        // Layer B: Filament mesh & AABB collider emission strictly matching generated topology
-        for (gx in 0 until ChunkLayoutGenerator.GRID_DIM) {
-            for (gz in 0 until ChunkLayoutGenerator.GRID_DIM) {
-                val cell = layout.getCell(gx, gz)
-                if (!cell.isActive) continue
-                addTunnelCellNode(
-                    localX = cell.localCenterX.toFloat(),
-                    localZ = cell.localCenterZ.toFloat(),
-                    cellSize = ChunkLayoutGenerator.CELL_SIZE.toFloat(),
-                    halfW = ChunkLayoutGenerator.CORRIDOR_HALF_WIDTH.toFloat(),
-                    openN = cell.openN,
-                    openS = cell.openS,
-                    openW = cell.openW,
-                    openE = cell.openE,
-                    floorBatch = floorBatch,
-                    concreteBatch = concreteBatch,
-                    tileBatch = tileBatch,
-                    pipeBatch = pipeBatch,
-                    lightBatch = lightBatch,
-                    colliders = colliders,
-                    lights = lights,
-                    chunkOriginX = chunkOriginX,
-                    chunkOriginZ = chunkOriginZ
-                )
-            }
+        layout.lockedDoors.forEach { door ->
+            lockedDoorStates.putIfAbsent(door.doorId, door.isLocked)
         }
-
-        val spawned = ArrayList<WorldRenderEntity>()
-        fun emitBatch(batch: MeshBatchBuilder, mat: MaterialInstance, castShadows: Boolean) {
-            if (batch.isEmpty) return
-            val mesh = batch.build(engine)
-            val entity = createRenderable(mesh, mat, castShadows, addToScene = attachToScene)
-            spawned.add(WorldRenderEntity(entity, mesh, chunkOriginX, 0.0, chunkOriginZ, castShadows))
-        }
-
-        emitBatch(floorBatch, materials.concreteFloorInstance, false)
-        emitBatch(concreteBatch, materials.concreteInstance, true)
-        emitBatch(tileBatch, materials.tileWallInstance, true)
-        emitBatch(pipeBatch, materials.rustedMetalInstance, true)
-        emitBatch(lightBatch, materials.fluorescentInstance, false)
-
-        return StagedChunkData(spawned, colliders, lights)
-    }
-
-    private fun addTunnelSegment(
-        cx: Float,
-        cz: Float,
-        length: Float,
-        alongZ: Boolean,
-        halfW: Float,
-        floorBatch: MeshBatchBuilder,
-        concreteBatch: MeshBatchBuilder,
-        tileBatch: MeshBatchBuilder,
-        pipeBatch: MeshBatchBuilder,
-        lightBatch: MeshBatchBuilder,
-        colliders: MutableList<AabbCollider>,
-        lights: MutableList<Triple<Double, Double, Double>>,
-        originWorldX: Double,
-        originWorldZ: Double,
-        openNorth: Boolean,
-        openSouth: Boolean,
-        openEast: Boolean,
-        openWest: Boolean
-    ) {
-        val h = 3.6f
-        val wallThick = 0.35f
-        val width = halfW * 2f
-
-        if (alongZ) {
-            floorBatch.addBox(cx, -0.15f, cz, width + wallThick * 2f, 0.30f, length, 0.4f)
-            concreteBatch.addBox(cx, h + 0.15f, cz, width + wallThick * 2f, 0.30f, length, 0.4f)
-            if (!openWest) {
-                tileBatch.addBox(cx - halfW - wallThick * 0.5f, h * 0.5f, cz, wallThick, h, length, 0.4f)
-                colliders.add(
-                    AabbCollider(
-                        originWorldX + cx - halfW - wallThick,
-                        originWorldX + cx - halfW,
-                        originWorldZ + cz - length * 0.5,
-                        originWorldZ + cz + length * 0.5,
-                        "tunnel_w"
-                    )
-                )
-            }
-            if (!openEast) {
-                tileBatch.addBox(cx + halfW + wallThick * 0.5f, h * 0.5f, cz, wallThick, h, length, 0.4f)
-                colliders.add(
-                    AabbCollider(
-                        originWorldX + cx + halfW,
-                        originWorldX + cx + halfW + wallThick,
-                        originWorldZ + cz - length * 0.5,
-                        originWorldZ + cz + length * 0.5,
-                        "tunnel_e"
-                    )
-                )
-            }
-            pipeBatch.addCylinder(cx - halfW + 0.25f, h - 0.35f, cz, 0.11f, length, Axis.Z, 8, 0.5f)
-            lightBatch.addBox(cx, h - 0.05f, cz, 0.20f, 0.06f, 1.8f, 1.0f)
-            lights.add(Triple(originWorldX + cx, h - 0.45, originWorldZ + cz))
-        } else {
-            floorBatch.addBox(cx, -0.15f, cz, length, 0.30f, width + wallThick * 2f, 0.4f)
-            concreteBatch.addBox(cx, h + 0.15f, cz, length, 0.30f, width + wallThick * 2f, 0.4f)
-            if (!openNorth) {
-                tileBatch.addBox(cx, h * 0.5f, cz - halfW - wallThick * 0.5f, length, h, wallThick, 0.4f)
-                colliders.add(
-                    AabbCollider(
-                        originWorldX + cx - length * 0.5,
-                        originWorldX + cx + length * 0.5,
-                        originWorldZ + cz - halfW - wallThick,
-                        originWorldZ + cz - halfW,
-                        "tunnel_n"
-                    )
-                )
-            }
-            if (!openSouth) {
-                tileBatch.addBox(cx, h * 0.5f, cz + halfW + wallThick * 0.5f, length, h, wallThick, 0.4f)
-                colliders.add(
-                    AabbCollider(
-                        originWorldX + cx - length * 0.5,
-                        originWorldX + cx + length * 0.5,
-                        originWorldZ + cz + halfW,
-                        originWorldZ + cz + halfW + wallThick,
-                        "tunnel_s"
-                    )
-                )
-            }
-            pipeBatch.addCylinder(cx, h - 0.35f, cz - halfW + 0.25f, 0.11f, length, Axis.X, 8, 0.5f)
-            lightBatch.addBox(cx, h - 0.05f, cz, 1.8f, 0.06f, 0.20f, 1.0f)
-            lights.add(Triple(originWorldX + cx, h - 0.45, originWorldZ + cz))
-        }
-    }
-
-    private fun addTunnelCellNode(
-        localX: Float,
-        localZ: Float,
-        cellSize: Float,
-        halfW: Float,
-        openN: Boolean,
-        openS: Boolean,
-        openW: Boolean,
-        openE: Boolean,
-        floorBatch: MeshBatchBuilder,
-        concreteBatch: MeshBatchBuilder,
-        tileBatch: MeshBatchBuilder,
-        pipeBatch: MeshBatchBuilder,
-        lightBatch: MeshBatchBuilder,
-        colliders: MutableList<AabbCollider>,
-        lights: MutableList<Triple<Double, Double, Double>>,
-        chunkOriginX: Double,
-        chunkOriginZ: Double
-    ) {
-        val h = 3.6f
-        val wallThick = 0.35f
-        val armLen = (cellSize * 0.5f) - halfW
-
-        floorBatch.addBox(localX, -0.15f, localZ, halfW * 2f + 0.7f, 0.30f, halfW * 2f + 0.7f, 0.4f)
-        concreteBatch.addBox(localX, h + 0.15f, localZ, halfW * 2f + 0.7f, 0.30f, halfW * 2f + 0.7f, 0.4f)
-        lightBatch.addBox(localX, h - 0.05f, localZ, 0.8f, 0.06f, 0.8f, 1.0f)
-        lights.add(Triple(chunkOriginX + localX, h - 0.45, chunkOriginZ + localZ))
-
-        if (!openN) {
-            tileBatch.addBox(localX, h * 0.5f, localZ - halfW - wallThick * 0.5f, halfW * 2f, h, wallThick, 0.4f)
-            colliders.add(
-                AabbCollider(
-                    chunkOriginX + localX - halfW,
-                    chunkOriginX + localX + halfW,
-                    chunkOriginZ + localZ - halfW - wallThick,
-                    chunkOriginZ + localZ - halfW
-                )
-            )
-        } else {
-            addTunnelSegment(
-                localX, localZ - halfW - armLen * 0.5f, armLen, alongZ = true, halfW = halfW,
-                floorBatch, concreteBatch, tileBatch, pipeBatch, lightBatch,
-                colliders, lights, chunkOriginX, chunkOriginZ,
-                openNorth = true, openSouth = true, openEast = false, openWest = false
-            )
-        }
-
-        if (!openS) {
-            tileBatch.addBox(localX, h * 0.5f, localZ + halfW + wallThick * 0.5f, halfW * 2f, h, wallThick, 0.4f)
-            colliders.add(
-                AabbCollider(
-                    chunkOriginX + localX - halfW,
-                    chunkOriginX + localX + halfW,
-                    chunkOriginZ + localZ + halfW,
-                    chunkOriginZ + localZ + halfW + wallThick
-                )
-            )
-        } else {
-            addTunnelSegment(
-                localX, localZ + halfW + armLen * 0.5f, armLen, alongZ = true, halfW = halfW,
-                floorBatch, concreteBatch, tileBatch, pipeBatch, lightBatch,
-                colliders, lights, chunkOriginX, chunkOriginZ,
-                openNorth = true, openSouth = true, openEast = false, openWest = false
-            )
-        }
-
-        if (!openW) {
-            tileBatch.addBox(localX - halfW - wallThick * 0.5f, h * 0.5f, localZ, wallThick, h, halfW * 2f, 0.4f)
-            colliders.add(
-                AabbCollider(
-                    chunkOriginX + localX - halfW - wallThick,
-                    chunkOriginX + localX - halfW,
-                    chunkOriginZ + localZ - halfW,
-                    chunkOriginZ + localZ + halfW
-                )
-            )
-        } else {
-            addTunnelSegment(
-                localX - halfW - armLen * 0.5f, localZ, armLen, alongZ = false, halfW = halfW,
-                floorBatch, concreteBatch, tileBatch, pipeBatch, lightBatch,
-                colliders, lights, chunkOriginX, chunkOriginZ,
-                openNorth = false, openSouth = false, openEast = true, openWest = true
-            )
-        }
-
-        if (!openE) {
-            tileBatch.addBox(localX + halfW + wallThick * 0.5f, h * 0.5f, localZ, wallThick, h, halfW * 2f, 0.4f)
-            colliders.add(
-                AabbCollider(
-                    chunkOriginX + localX + halfW,
-                    chunkOriginX + localX + halfW + wallThick,
-                    chunkOriginZ + localZ - halfW,
-                    chunkOriginZ + localZ + halfW
-                )
-            )
-        } else {
-            addTunnelSegment(
-                localX + halfW + armLen * 0.5f, localZ, armLen, alongZ = false, halfW = halfW,
-                floorBatch, concreteBatch, tileBatch, pipeBatch, lightBatch,
-                colliders, lights, chunkOriginX, chunkOriginZ,
-                openNorth = false, openSouth = false, openEast = true, openWest = true
-            )
-        }
+        val built = ChunkGeometryBuilder.buildTunnelChunkGeometry(
+            engine = engine,
+            scene = scene,
+            materials = materials,
+            layout = layout,
+            lockedDoorStates = lockedDoorStates,
+            attachToScene = attachToScene
+        )
+        return StagedChunkData(
+            layout = layout,
+            entities = built.entities,
+            colliders = built.colliders,
+            lightAnchors = built.lightAnchors
+        )
     }
 
     private fun addStaticBatch(

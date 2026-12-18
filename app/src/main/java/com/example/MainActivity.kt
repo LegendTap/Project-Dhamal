@@ -146,6 +146,8 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private val hudLocalCoords = mutableStateOf("0.00, 0.00, 0.00")
     private val hudCompletedTransits = mutableIntStateOf(0)
     private val hudTopologyStatus = mutableStateOf("EDGE ...")
+    private val hudDistrictLabel = mutableStateOf("ABANDONED METRO")
+    private val hudArchetypeLabel = mutableStateOf("STATION CONCOURSE")
     private val hudJoystickInput = mutableStateOf(Offset.Zero)
     private val hudJoystickOrigin = mutableStateOf<Offset?>(null)
     private val hudTimeSec = mutableFloatStateOf(0f)
@@ -301,6 +303,8 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         localCoords = hudLocalCoords.value,
                         completedTransits = hudCompletedTransits.intValue,
                         topologyStatus = hudTopologyStatus.value,
+                        districtLabel = hudDistrictLabel.value,
+                        archetypeLabel = hudArchetypeLabel.value,
                         activePreset = activePreset,
                         backendPref = backendPref,
                         backendLabel = backendLabel,
@@ -489,6 +493,9 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             playerController.trainLocalZ
         )
         hudCompletedTransits.intValue = worldChunkManager.progressionState.completedTransits
+        val (locDistrict, locArch) = worldChunkManager.getPlayerLocationInfo(playerController)
+        hudDistrictLabel.value = locDistrict.hudLabel
+        hudArchetypeLabel.value = locArch
         hudAnomalyProximity.floatValue = playerController.anomalyProximity
 
         // 4. Render Filament Frame
@@ -525,6 +532,8 @@ private fun GameHudOverlay(
     localCoords: String,
     completedTransits: Int,
     topologyStatus: String,
+    districtLabel: String,
+    archetypeLabel: String,
     activePreset: com.example.graphics.QualityPreset,
     backendPref: RendererBackendPref,
     backendLabel: String,
@@ -695,46 +704,54 @@ private fun GameHudOverlay(
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
-            // Top-Left Bodycam Telemetry
+            // Top-Left Bodycam Telemetry with dark translucent scrim so bright surfaces never wash out text
             Column(
                 modifier = Modifier.align(Alignment.TopStart),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    val recAlpha = if (((elapsedTime * 2f).toInt() % 2) == 0) 1f else 0.25f
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .background(Color(0xFFD9383A).copy(alpha = recAlpha), CircleShape)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.hud_rec_label),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "$fps FPS [$backendLabel]",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
+                Column(
+                    modifier = Modifier
+                        .background(Color(0x8807090C), RoundedCornerShape(6.dp))
+                        .border(1.dp, Color(0x4427313A), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val recAlpha = if (((elapsedTime * 2f).toInt() % 2) == 0) 1f else 0.25f
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .background(Color(0xFFD9383A).copy(alpha = recAlpha), CircleShape)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.hud_rec_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "$fps FPS [$backendLabel]",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
 
-                val zoneTitle = when (zone) {
-                    WorldZone.TRAIN_HQ -> stringResource(R.string.hud_zone_train)
-                    WorldZone.TRAIN_TRANSIT -> stringResource(R.string.hud_zone_transit)
-                    WorldZone.METRO_STATION -> stringResource(R.string.hud_zone_station)
-                    WorldZone.PROCEDURAL_TUNNEL -> stringResource(R.string.hud_zone_tunnel)
+                    val zoneTitle = when (zone) {
+                        WorldZone.TRAIN_HQ -> stringResource(R.string.hud_zone_train)
+                        WorldZone.TRAIN_TRANSIT -> stringResource(R.string.hud_zone_transit)
+                        WorldZone.METRO_STATION -> stringResource(R.string.hud_zone_station)
+                        WorldZone.PROCEDURAL_TUNNEL -> stringResource(R.string.hud_zone_tunnel)
+                    }
+                    Text(
+                        text = "$zoneTitle  |  ${stringResource(R.string.hud_seed_prefix)} 0x${
+                            java.lang.Long.toHexString(worldSeed).uppercase().take(8)
+                        }",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFFD6DEE2)
+                    )
                 }
-                Text(
-                    text = "$zoneTitle  |  ${stringResource(R.string.hud_seed_prefix)} 0x${
-                        java.lang.Long.toHexString(worldSeed).uppercase().take(8)
-                    }",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
 
                 if (showDebugCoords) {
                     Column(
@@ -766,6 +783,12 @@ private fun GameHudOverlay(
                                 style = MaterialTheme.typography.labelMedium
                             )
                         }
+                        Text(
+                            text = "DIST: $districtLabel  |  $archetypeLabel",
+                            fontSize = 10.sp,
+                            color = Color(0xFF9AC5DB),
+                            style = MaterialTheme.typography.labelMedium
+                        )
                         Text(
                             text = topologyStatus,
                             fontSize = 10.sp,

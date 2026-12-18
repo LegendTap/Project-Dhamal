@@ -1,6 +1,8 @@
 package com.example.graphics
 
 import com.example.player.FirstPersonController
+import com.example.world.ChunkLayoutGenerator
+import com.example.world.DistrictType
 import com.example.world.WorldChunkManager
 import com.google.android.filament.ColorGrading
 import com.google.android.filament.Engine
@@ -30,15 +32,22 @@ class LightingRig(
     private val lightFlickerSeeds = FloatArray(POOL_SIZE) { idx -> (idx + 1) * 1.73f }
     private val assignedAnchors = arrayOfNulls<LightCandidate>(POOL_SIZE)
 
+    // Smooth ~2.0s district blend weights: [0]=ABANDONED_METRO, [1]=FLOODED_MAINTENANCE, [2]=DEEP_BUNKER
+    private val districtWeights = floatArrayOf(1f, 0f, 0f)
+    private val blendedFogColor = floatArrayOf(0.011f, 0.014f, 0.016f)
+
     private data class LightCandidate(
         val x: Double,
         val y: Double,
         val z: Double,
         val isTrainInterior: Boolean,
+        val district: DistrictType,
         val distSq: Double = 0.0
     ) {
         fun samePosition(other: LightCandidate): Boolean =
-            abs(x - other.x) < 0.15 && abs(z - other.z) < 0.15 && isTrainInterior == other.isTrainInterior
+            abs(x - other.x) < 0.15 &&
+                abs(z - other.z) < 0.15 &&
+                isTrainInterior == other.isTrainInterior
     }
 
     private val smoothFlashDir = floatArrayOf(1f, 0f, 0f)
@@ -50,7 +59,6 @@ class LightingRig(
     private var lastAppliedExposure: Float = -999f
 
     init {
-        // Cold underground spherical harmonics irradiance calibrated for standard EV100=15.0 exposure
         val irradianceBands = floatArrayOf(
             0.20f, 0.24f, 0.27f,
             0.0f, 0.0f, 0.0f,
@@ -68,7 +76,6 @@ class LightingRig(
             .build(engine)
         scene.indirectLight = indirectLight
 
-        // Subtle overhead/platform-side directional bounce so brutalist pillars, concrete puddles & 2-car train read clearly
         ambientBounceEntity = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
             .color(0.58f, 0.72f, 0.78f)
@@ -78,7 +85,6 @@ class LightingRig(
             .build(engine, ambientBounceEntity)
         scene.addEntity(ambientBounceEntity)
 
-        // Handheld bodycam / tactical flashlight (FOCUSED_SPOT calibrated for EV100=15.0)
         flashlightEntity = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.FOCUSED_SPOT)
             .color(1.0f, 0.94f, 0.85f)
@@ -100,7 +106,6 @@ class LightingRig(
             .build(engine, flashlightEntity)
         scene.addEntity(flashlightEntity)
 
-        // Pooled flickering overhead station & tunnel POINT lights
         for (i in 0 until POOL_SIZE) {
             val entity = EntityManager.get().create()
             LightManager.Builder(LightManager.Type.POINT)
@@ -131,6 +136,38 @@ class LightingRig(
     ) {
         elapsedTime += dt
         val lm = engine.lightManager
+
+        // 0. Smooth ~2.0s District Atmosphere Blending (Fog tint, ambient bounce, light color temp)
+        val activeDistrict = worldManager.getDistrictAtWorldPos(controller.worldX, controller.worldZ)
+        val targetWeights = when (activeDistrict) {
+            DistrictType.ABANDONED_METRO -> floatArrayOf(1f, 0f, 0f)
+            DistrictType.FLOODED_MAINTENANCE -> floatArrayOf(0f, 1f, 0f)
+            DistrictType.DEEP_BUNKER -> floatArrayOf(0f, 0f, 1f)
+        }
+        val blendAlpha = (dt / DISTRICT_BLEND_SECONDS).coerceIn(0f, 1f)
+        for (k in 0..2) {
+            districtWeights[k] += (targetWeights[k] - districtWeights[k]) * blendAlpha
+        }
+        val wSum = (districtWeights[0] + districtWeights[1] + districtWeights[2]).coerceAtLeast(1e-4f)
+        val wM = districtWeights[0] / wSum
+        val wF = districtWeights[1] / wSum
+        val wB = districtWeights[2] / wSum
+
+        blendedFogColor[0] = wM * 0.011f + wF * 0.008f + wB * 0.018f
+        blendedFogColor[1] = wM * 0.014f + wF * 0.016f + wB * 0.009f
+        blendedFogColor[2] = wM * 0.016f + wF * 0.019f + wB * 0.009f
+        val fogDensityScale = wM * 1.0f + wF * 1.08f + wB * 1.12f
+
+        val bounceInst = lm.getInstance(ambientBounceEntity)
+        if (bounceInst != 0) {
+            lm.setColor(
+                bounceInst,
+                wM * 0.58f + wF * 0.44f + wB * 0.74f,
+                wM * 0.72f + wF * 0.68f + wB * 0.44f,
+                wM * 0.78f + wF * 0.72f + wB * 0.38f
+            )
+            lm.setIntensity(bounceInst, wM * 20_000f + wF * 17_000f + wB * 16_500f)
+        }
 
         // 1. Smoothed Flashlight Lag + Anomaly Flicker
         controller.getForwardDirection(targetFwd)
@@ -167,7 +204,7 @@ class LightingRig(
             lm.setIntensity(flashInst, beamIntensity)
         }
 
-        // 2. Gather closest fluorescent/emergency light anchors with distance-fade & 2.5m hysteresis
+        // 2. Gather closest fluorescent/emergency light anchors with 19m->26m fade & 2.5m hysteresis
         val activePoolCap = settingsManager.currentConfig.maxPooledLights.coerceIn(1, POOL_SIZE)
         val candidates = ArrayList<LightCandidate>(64)
         val px = controller.worldX
@@ -175,40 +212,38 @@ class LightingRig(
         val pz = controller.worldZ
 
         val trainPose = worldManager.currentTrainPose
-        fun addAnchor(ax: Double, ay: Double, az: Double, isTrain: Boolean) {
+        fun addAnchor(ax: Double, ay: Double, az: Double, isTrain: Boolean, district: DistrictType) {
             val ddx = ax - px
             val ddz = az - pz
             val dSq = ddx * ddx + ddz * ddz
             if (dSq <= CUTOFF_DIST_SQ) {
-                candidates.add(LightCandidate(ax, ay, az, isTrain, dSq))
+                candidates.add(LightCandidate(ax, ay, az, isTrain, district, dSq))
             }
         }
 
-        // Warm interior carriage lights inside the enlarged 39.4m train moving with TrainPose
         val interiorLightY = trainPose.originY + trainPose.floorOffsetY + 2.75
-        for (dz in listOf(-13.5, 0.0, 13.5)) {
-            addAnchor(trainPose.originX, interiorLightY, trainPose.originZ + dz, isTrain = true)
+        for (dzOff in listOf(-13.5, 0.0, 13.5)) {
+            addAnchor(trainPose.originX, interiorLightY, trainPose.originZ + dzOff, isTrain = true, district = DistrictType.ABANDONED_METRO)
         }
 
         if (!worldManager.isTransitMode) {
             worldManager.stationLightAnchors.forEach { anchor ->
-                addAnchor(anchor.first, anchor.second, anchor.third, isTrain = false)
+                addAnchor(anchor.first, anchor.second, anchor.third, isTrain = false, district = DistrictType.ABANDONED_METRO)
             }
-            worldManager.tunnelLightAnchors.values.forEach { list ->
+            worldManager.tunnelLightAnchors.forEach { (coord, list) ->
+                val chunkDistrict = ChunkLayoutGenerator.getDistrictForChunk(worldManager.worldSeed, coord.cx, coord.cz)
                 list.forEach { anchor ->
-                    addAnchor(anchor.first, anchor.second, anchor.third, isTrain = false)
+                    addAnchor(anchor.first, anchor.second, anchor.third, isTrain = false, district = chunkDistrict)
                 }
             }
         }
 
         candidates.sortBy { it.distSq }
 
-        // Park slots beyond current preset cap
         for (i in activePoolCap until POOL_SIZE) {
             assignedAnchors[i] = null
         }
 
-        // Retain currently assigned anchors within cutoff to prevent rapid popping/swapping
         val candidateTaken = BooleanArray(candidates.size)
         for (slot in 0 until activePoolCap) {
             val prev = assignedAnchors[slot] ?: continue
@@ -227,7 +262,6 @@ class LightingRig(
             }
         }
 
-        // Fill free slots with closest unassigned candidates
         for (slot in 0 until activePoolCap) {
             if (assignedAnchors[slot] != null) continue
             val nextIdx = candidateTaken.indexOfFirst { !it }
@@ -237,7 +271,6 @@ class LightingRig(
             }
         }
 
-        // Swap only if an unassigned candidate is meaningfully closer (> 2.5m hysteresis advantage)
         for (cIdx in candidates.indices) {
             if (candidateTaken[cIdx]) continue
             val cand = candidates[cIdx]
@@ -259,6 +292,10 @@ class LightingRig(
                 break
             }
         }
+
+        val blendedLightR = wM * 0.76f + wF * 0.62f + wB * 0.95f
+        val blendedLightG = wM * 0.94f + wF * 0.88f + wB * 0.54f
+        val blendedLightB = wM * 0.89f + wF * 0.85f + wB * 0.34f
 
         var avgTubeFlicker = 0f
         var activeCount = 0
@@ -296,8 +333,19 @@ class LightingRig(
                     lm.setColor(inst, 0.98f, 0.56f, 0.34f)
                     lm.setIntensity(inst, 920_000.0f * flickerFactor * distanceFade)
                 } else {
-                    lm.setColor(inst, 0.76f, 0.94f, 0.89f)
-                    lm.setIntensity(inst, 3_200_000.0f * flickerFactor * distanceFade)
+                    // Mix anchor district temperature with player's smoothed district atmosphere for gentle transitions
+                    val (ar, ag, ab, scale) = when (anchor.district) {
+                        DistrictType.ABANDONED_METRO -> Quad(0.76f, 0.94f, 0.89f, 1.00f)
+                        DistrictType.FLOODED_MAINTENANCE -> Quad(0.62f, 0.88f, 0.85f, 0.88f)
+                        DistrictType.DEEP_BUNKER -> Quad(0.95f, 0.54f, 0.34f, 0.86f)
+                    }
+                    lm.setColor(
+                        inst,
+                        ar * 0.55f + blendedLightR * 0.45f,
+                        ag * 0.55f + blendedLightG * 0.45f,
+                        ab * 0.55f + blendedLightB * 0.45f
+                    )
+                    lm.setIntensity(inst, 3_200_000.0f * scale * flickerFactor * distanceFade)
                 }
             } else {
                 lm.setIntensity(inst, 0f)
@@ -337,9 +385,13 @@ class LightingRig(
             engine = engine,
             flashlightEntity = flashlightEntity,
             anomalyBloomBoost = anomaly * 0.22f,
-            anomalyFogBoost = anomaly * 0.04f
+            anomalyFogBoost = anomaly * 0.04f,
+            fogColor = blendedFogColor,
+            fogDensityScale = fogDensityScale
         )
     }
+
+    private data class Quad(val r: Float, val g: Float, val b: Float, val intensityScale: Float)
 
     private fun updateColorGrading(exposure: Float, contrast: Float, saturation: Float) {
         val next = ColorGrading.Builder()
@@ -383,5 +435,6 @@ class LightingRig(
         private const val CUTOFF_DIST_M = 26.0
         private const val CUTOFF_DIST_SQ = CUTOFF_DIST_M * CUTOFF_DIST_M
         private const val HYSTERESIS_ADVANTAGE_M = 2.5
+        private const val DISTRICT_BLEND_SECONDS = 2.0f
     }
 }

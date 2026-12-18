@@ -241,7 +241,9 @@ class GraphicsSettingsManager(context: Context) {
         engine: Engine,
         flashlightEntity: Int,
         anomalyBloomBoost: Float = 0f,
-        anomalyFogBoost: Float = 0f
+        anomalyFogBoost: Float = 0f,
+        fogColor: FloatArray = floatArrayOf(0.011f, 0.014f, 0.016f),
+        fogDensityScale: Float = 1.0f
     ) {
         val config = currentConfig
 
@@ -273,14 +275,14 @@ class GraphicsSettingsManager(context: Context) {
         view.fogOptions = View.FogOptions().apply {
             enabled = config.fogEnabled
             distance = config.fogDistance
-            density = (config.fogDensity + anomalyFogBoost).coerceIn(0.015f, 0.16f)
+            density = (config.fogDensity * fogDensityScale + anomalyFogBoost).coerceIn(0.015f, 0.16f)
             height = 0.0f
             heightFalloff = 0.0f
             cutOffDistance = 120.0f
             inScatteringStart = config.fogInScatteringStart
             inScatteringSize = config.fogInScatteringSize
             fogColorFromIbl = false
-            color = floatArrayOf(0.010f, 0.013f, 0.016f)
+            color = fogColor
         }
 
         view.antiAliasing = config.antiAliasing
