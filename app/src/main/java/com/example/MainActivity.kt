@@ -145,6 +145,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private val hudWorldCoords = mutableStateOf("1.20, 0.00, 3.90")
     private val hudLocalCoords = mutableStateOf("0.00, 0.00, 0.00")
     private val hudCompletedTransits = mutableIntStateOf(0)
+    private val hudTopologyStatus = mutableStateOf("EDGE ...")
     private val hudJoystickInput = mutableStateOf(Offset.Zero)
     private val hudJoystickOrigin = mutableStateOf<Offset?>(null)
     private val hudTimeSec = mutableFloatStateOf(0f)
@@ -228,6 +229,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         remotePlayerRenderer = RemotePlayerRenderer(engine, scene, materialFactory)
 
         hudSeed.longValue = worldChunkManager.worldSeed
+        hudTopologyStatus.value = worldChunkManager.topologyAuditReport.toHudLine()
         settingsManager.applyToFilamentView(
             view = filamentView,
             engine = engine,
@@ -298,6 +300,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         worldCoords = hudWorldCoords.value,
                         localCoords = hudLocalCoords.value,
                         completedTransits = hudCompletedTransits.intValue,
+                        topologyStatus = hudTopologyStatus.value,
                         activePreset = activePreset,
                         backendPref = backendPref,
                         backendLabel = backendLabel,
@@ -449,6 +452,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         )
         if (seedSwapped) {
             hudSeed.longValue = worldChunkManager.worldSeed
+            hudTopologyStatus.value = worldChunkManager.topologyAuditReport.toHudLine()
         }
 
         // 3. Apply Camera, Lighting, Audio & Remote Player Pool
@@ -520,6 +524,7 @@ private fun GameHudOverlay(
     worldCoords: String,
     localCoords: String,
     completedTransits: Int,
+    topologyStatus: String,
     activePreset: com.example.graphics.QualityPreset,
     backendPref: RendererBackendPref,
     backendLabel: String,
@@ -761,6 +766,12 @@ private fun GameHudOverlay(
                                 style = MaterialTheme.typography.labelMedium
                             )
                         }
+                        Text(
+                            text = topologyStatus,
+                            fontSize = 10.sp,
+                            color = if (topologyStatus.startsWith("EDGE OK")) Color(0xFF7BE0AD) else Color(0xFFFF6B6B),
+                            style = MaterialTheme.typography.labelMedium
+                        )
                     }
                 }
             }

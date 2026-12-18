@@ -85,16 +85,16 @@ class MaterialFactory(private val engine: Engine) {
                     vec2 formGrid = fract(uv * vec2(1.0, 2.0));
                     float seam = smoothstep(0.0, 0.025, formGrid.x) * smoothstep(0.0, 0.025, formGrid.y);
 
-                    vec3 dryBase = mix(vec3(0.11, 0.12, 0.125), vec3(0.24, 0.25, 0.255), grain);
-                    dryBase *= mix(0.62, 1.05, stains);
-                    dryBase *= mix(0.75, 1.0, seam);
+                    vec3 dryBase = mix(vec3(0.16, 0.17, 0.175), vec3(0.32, 0.33, 0.34), grain);
+                    dryBase *= mix(0.68, 1.05, stains);
+                    dryBase *= mix(0.78, 1.0, seam);
                     dryBase *= materialParams.tintColor;
 
-                    vec3 wetBase = dryBase * 0.38;
-                    material.baseColor = vec4(clamp(mix(dryBase, wetBase, puddleMask), 0.01, 0.95), 1.0);
+                    vec3 wetBase = dryBase * 0.48;
+                    material.baseColor = vec4(clamp(mix(dryBase, wetBase, puddleMask), 0.02, 0.48), 1.0);
                     material.metallic = 0.0;
-                    material.roughness = clamp(mix(0.88 - grain * 0.15, 0.16, puddleMask), 0.08, 0.98);
-                    material.reflectance = clamp(mix(0.35, 0.55, puddleMask), 0.05, 0.95);
+                    material.roughness = clamp(mix(0.86 - grain * 0.14, 0.15, puddleMask), 0.08, 0.98);
+                    material.reflectance = clamp(mix(0.35, 0.58, puddleMask), 0.05, 0.95);
                     material.ambientOcclusion = clamp(mix(0.65, 1.0, seam * stains), 0.1, 1.0);
                 }
             """.trimIndent()
@@ -245,11 +245,11 @@ class MaterialFactory(private val engine: Engine) {
 
         concreteInstance = brutalistConcreteMaterial.createInstance("ConcreteWalls").apply {
             setParameter("puddleCoverage", 0.22f)
-            setParameter("tintColor", 0.85f, 0.88f, 0.90f)
+            setParameter("tintColor", 0.90f, 0.93f, 0.95f)
         }
         concreteFloorInstance = brutalistConcreteMaterial.createInstance("ConcreteFloor").apply {
-            setParameter("puddleCoverage", 0.56f)
-            setParameter("tintColor", 0.78f, 0.82f, 0.84f)
+            setParameter("puddleCoverage", 0.50f)
+            setParameter("tintColor", 0.84f, 0.88f, 0.90f)
         }
         tileWallInstance = metroTilesMaterial.createInstance("MetroTiles").apply {
             setParameter("tileTint", 0.44f, 0.48f, 0.45f)

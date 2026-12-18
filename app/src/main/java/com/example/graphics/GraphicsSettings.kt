@@ -80,6 +80,7 @@ data class GraphicsConfig(
     val shadowMapSize: Int,
     val antiAliasing: View.AntiAliasing,
     val dithering: View.Dithering,
+    val maxPooledLights: Int,
     val targetFps: Int
 )
 
@@ -108,6 +109,7 @@ object GraphicsPresets {
             shadowMapSize = 0,
             antiAliasing = View.AntiAliasing.NONE,
             dithering = View.Dithering.NONE,
+            maxPooledLights = 6,
             targetFps = 30
         )
 
@@ -131,9 +133,10 @@ object GraphicsPresets {
             fogInScatteringStart = 0.0f,
             fogInScatteringSize = 0.0f,
             flashlightShadowsEnabled = true,
-            shadowMapSize = 512,
+            shadowMapSize = 1024,
             antiAliasing = View.AntiAliasing.FXAA,
             dithering = View.Dithering.TEMPORAL,
+            maxPooledLights = 8,
             targetFps = 60
         )
 
@@ -160,6 +163,7 @@ object GraphicsPresets {
             shadowMapSize = 1024,
             antiAliasing = View.AntiAliasing.FXAA,
             dithering = View.Dithering.TEMPORAL,
+            maxPooledLights = 12,
             targetFps = 60
         )
 
@@ -186,6 +190,7 @@ object GraphicsPresets {
             shadowMapSize = 2048,
             antiAliasing = View.AntiAliasing.FXAA,
             dithering = View.Dithering.TEMPORAL,
+            maxPooledLights = 14,
             targetFps = 90
         )
     }
@@ -292,9 +297,9 @@ class GraphicsSettingsManager(context: Context) {
                         instance,
                         LightManager.ShadowOptions().apply {
                             mapSize = config.shadowMapSize
-                            normalBias = 1.2f
-                            constantBias = 0.0012f
-                            shadowNearHint = 0.15f
+                            normalBias = 2.6f
+                            constantBias = 0.0045f
+                            shadowNearHint = 0.65f
                             shadowFarHint = 42.0f
                         }
                     )
