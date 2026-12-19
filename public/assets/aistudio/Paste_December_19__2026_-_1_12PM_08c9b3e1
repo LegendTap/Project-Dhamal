@@ -1,0 +1,285 @@
+# PROJECT UNKNOWN | UNI 4v
+# PURE-KOTLIN UNIVERSE CORE, STREAMING DECOMPOSITION AND TRANSIT OVERHAUL
+
+Lines marked **[+]** are additions or corrections to the original UNI 4v prompt. Everything unmarked is the original requirement, kept intact.
+
+## EXECUTION AUTHORIZATION
+
+The UNI 3v geographical atlas is the approved design baseline. Begin implementation immediately. This is an implementation milestone, not a documentation iteration.
+
+Priority: correctness, deterministic parity, architectural integrity, performance, visual expansion (in that order).
+
+---
+
+## 0. NON-NEGOTIABLE EXECUTION RULES
+
+### 0.1 Inspect the repository first
+Read and reconcile `README.md`, `WORLD_ARCHITECTURE.md`, `docs/MASTER_GEOGRAPHICAL_ATLAS.md`, `docs/GEOLOGY_AND_DEPTH.md`, `docs/LANDMARK_REGISTRY.md`, `docs/RAILWAY_NETWORK.md`, `docs/WORLD_HISTORY.md`, `tools/validate_atlas.py`, the full source tree and the tests. Do not trust old line numbers; the minimalist FPP update changed gameplay and rendering files. Establish the real package structure, signatures, call graph, state ownership and lifecycle before editing. No git commands.
+
+**[+] Reconciliation report first.** Before writing code, print a short report that lists every number in this prompt (region counts, 39.087 km, 12.864 km, cycle ranks, 3.90% grade, 21 landmarks, 38 nodes, and so on) next to the value found in `docs/` and `validate_atlas.py`. **The docs and the Python atlas outrank this prompt.** If they disagree, report it, follow the docs, and continue; stop only if the disagreement changes the architecture.
+
+**[+] Baseline snapshots.** Copy every file you may modify into `build/uni4v_baseline/` and record SHA-256 of all protected files before any edit. Use `diff -u` against those copies to produce the final change report (this replaces git).
+
+**[+] Progress ledger.** Maintain `docs/UNI4v_PROGRESS.md` with sub-gate status, files done, test results and the next step, so any `CONTINUE` message resumes exactly where work stopped.
+
+### 0.2 Protected baseline (byte-for-byte unless authorized below)
+
+| File | SHA-256 |
+|---|---|
+| `subway_car.glb` | `1379dff304236bbb73691238414e76e742a566ca61f94cd29fabc142d14d15d1` |
+| `GoldenMasterBaselineTest.kt` | `adb91f828f0f179d2be3f47f85a86a562ee0ab0eaab6156925219cab363ca63a` |
+| `SectorMapOverlay.kt` | `040ad9ed229487c8ddc3e49079dd680312ea5bdf5e4ee3ae70d5de842143cd1e` |
+| `strings.xml` | `f6c6bc33ea7b847c2082b2053a2f4b12dd2932d1bc464a44b62bcf11360c93cd` |
+| `GameplaySystemsTest.kt` | `8b9ad14dc086f7dd25974cdf7478baa8d9acb990e7ea937458e3163746f645d2` |
+
+Also preserve: `app/build.gradle.kts` configuration, Java 11 compatibility, minSdk 26, targetSdk 34, compileSdk 37, Filament 1.82.0, all three historical golden hashes, `StalkerEntity.kt`, `StalkerRenderer.kt`.
+
+**[+]** If any protected hash already differs at the start, report it immediately and treat the current file as the baseline.
+
+**[+] `strings.xml` is protected, so do not add resource strings to it.** Diagnostics for POS DBG use debug-only literals or a new resource file (for example `values/strings_world_debug.xml`).
+
+Explicitly authorized changes: `SaveGameRepository.kt`, `GameSessionManager.kt` (only for authoritative transit integration), `MainActivity.kt` (only for integration and diagnostics), `FirstPersonController.kt` (only controller integration), `ChunkLayoutGenerator.kt`, `WorldChunkManager.kt`.
+
+**[+] Minimal-diff rule.** For `MainActivity`, `GameSessionManager` and `FirstPersonController`, list every hunk in the final report and justify it. No reformatting, no incidental renames.
+
+Do not create a competing map overlay, save system, world-state authority or transit implementation.
+
+### 0.3 Normal FPP and minimalist HUD lock
+Never reintroduce: bodycam labels or recording UI, radial vignette, scanlines or glitch bands, camera tremor or anomaly roll, exposure-flicker strobing, stamina or exhaustion. Sprinting stays unlimited. Keep the minimalist icon-only HUD, accessible touch targets and `showDebugCoords = false` by default. `SpatialDeceptionHook` manipulates diegetic world state only (no camera effects, no HUD spam).
+
+### 0.4 Asset and portability constraints
+- No new GLB/GLTF, no image textures, no bundled precompiled Filament materials.
+- No `android.*` or Filament imports in `world/blueprint/`, `world/state/`, `world/infra/`, `world/query/`, `world/topology/`.
+- No floating-point trig, square root or hypot in deterministic topology paths.
+- Java 11-compatible APIs only; no `Math.multiplyHigh`; nothing above minSdk 26 without desugaring. Use checked integer arithmetic with documented overflow behaviour.
+
+**[+] Determinism hygiene** (applies to the five packages and any new pure package):
+- No reliance on `HashMap`/`HashSet` iteration order. Use sorted or insertion-ordered structures, and sort before hashing or exporting.
+- No `kotlin.random.Random`, `Math.random`, `System.nanoTime`, wall clocks or locale in generation. Use SplitMix64 streams derived as `hash(persistentWorldSeed, domainTag, address)` so adding a feature never shifts old output.
+- Text exports use `Locale.ROOT` and `\n` line endings so atlas hashes match on every OS.
+- Every tie-break (A*, graph search, polygon edge cases) has an explicit documented rule.
+
+### 0.5 Zero fake implementation
+No stubs, placeholder successes, empty implementations, silent fallbacks or `TODO` in new systems. Every advertised operation has real behaviour and tests. If a subsystem depends on later rendering or networking, provide a typed interface with a documented lifecycle boundary and do not pretend it is functional. **[+]** Every fallback that does exist is logged, counted and shown in POS DBG.
+
+---
+
+## 1. PHASE 2: PURE-KOTLIN UNIVERSE CORE
+
+Implement the complete UNI 3v blueprint in `world/blueprint/`, `world/state/`, `world/infra/`, `world/query/`. Models are immutable wherever practical. The persistent world seed is authoritative and immutable; expedition randomness is independently reproducible.
+
+**[+] Sub-gates (mandatory, to prevent truncation).** Each sub-gate must compile and pass its tests before the next starts, with the ledger updated:
+- **2.1** `FixedQ16`, `GeologyCatalog`, `RegionCatalog`, `StratumSystem`
+- **2.2** `LandmarkCatalog`, `RouteGraph`, `ReservationRaster`, `WorldBlueprint` plus atlas export
+- **2.3** `WorldStateStore`, `SaveGameRepository` facade, `NetworkDeltaProtocol`
+- **2.4** `InfrastructureGraph`, `WorldQueryService`, `SpatialDeceptionHook`
+
+**[+] Independent parity oracle.** Do not trust a hand transcription of the Python data. Add `tools/export_atlas_parity.py` (new file; it imports or re-reads the data and never edits `validate_atlas.py`) to write `app/src/test/resources/atlas_parity.json` containing: region per chunk (4,096 entries), region counts, geology list, landmark list, node and edge lists, route lengths, cycle ranks and sheet IDs. Kotlin tests compare against this fixture. Also compare a SHA-256 over the row-major region-ID byte array (`cz` outer, `cx` inner), computed identically in both languages.
+
+### 1A. Fixed-point geometry: `FixedQ16.kt`
+Implement chunk-unit Q16.16 coordinates (one chunk = 65,536 units, valid range at least ±1,024 chunks), checked deterministic arithmetic, overflow-safe multiply and square, explicitly typed Q32 squared distances, integer-only domain warp, point-in-polygon, segment intersection, and world-to-map-kilometre transforms in both directions. Never silently mix Q16 coordinates, Q32 squared distances and metres. Use distinct value classes or types.
+
+Validate negative and boundary coordinates, overflow, extreme warp and reproducibility.
+
+**[+] Correction to the round-trip requirement.** One chunk is 64 m, so one Q16 unit is exactly 64/65,536 = 1/1024 m (about 0.977 mm). Therefore:
+- Q16 to metres to Q16 must be **exactly** lossless.
+- Metres to Q16 to metres is only accurate to half a unit (about 0.488 mm) for values that are not multiples of 1/1024 m (for example -3.90 m or 27.5 cm). The original "below 1e-6 m" cannot hold for those inputs.
+- Test both properties, document the rounding rule (for example round-half-away-from-zero), and keep pinned dyadic constants such as the origin 42.5 and -40.0 exact.
+
+**[+] Overflow budget, documented in code.** At ±1,024 chunks a coordinate is 2^26; a squared difference is 2^52 and the sum of two is 2^53, well inside `Long`. State the same budget for weights and extreme warp, and test at the limits.
+
+**[+] Polygon boundary rule.** Define the exact sample point per chunk (chunk centre or corner, as the Python atlas does) and a deterministic edge-inclusion rule (for example top-left). Zero gaps and zero overlaps depend on this, and Kotlin must match the Python choice exactly.
+
+### 1B. Geology: `GeologyCatalog.kt`
+Implement all eight formations exactly as documented: exact polygon vertices, lithology, depth envelopes, water-table fields, fault stress, stability classes, overlap precedence. `sampleGeology(cx, cz, depthM)` returns real seepage, lining type and bracing density. Overlap resolution is deterministic.
+
+### 1C. Regions: `RegionCatalog.kt`
+Implement the six irregular polygons and these exact counts:
+
+| Region | Chunks |
+|---|---|
+| CENTRAL_METRO_CORE | 6 |
+| INDUSTRIAL_NETWORK | 895 |
+| FLOODED_INFRASTRUCTURE | 865 |
+| DEEP_BUNKER | 790 |
+| BURIED_CITY | 770 |
+| ABANDONED_METRO | 770 |
+
+Total 4,096, zero gaps, zero overlaps (sum verified: 4,096). Implement `sheetIdFor(cx, cz)` (A1-H8), region lookup, SubMoodBiome compatibility, corridor cross-section IDs, acoustic ambience IDs, and ERA_0 to ERA_5 tagging. Do not invent replacement geometry.
+
+### 1D. Strata: `StratumSystem.kt`
+Implement the five RenderTier envelopes T0-T4, `ChunkAddress(tier, cx, cz)`, and all seven vertical connections (six active, one collapsed stub), validating entry and exit pads, tier, coordinates and power-bus reference. Keep `physicalY`, `geologicalDepthM` and `narrativeDepthM` strictly separate.
+
+### 1E. Landmarks: `LandmarkCatalog.kt`
+Implement all 21 landmarks (9 `TIER_1_HERO`, 12 `TIER_2_MAJOR`) with exact IDs, footprints, bounds, heights, coordinates, tier spans, regions, districts, eras, silhouettes, portal slots, discovery bounds, dock flags and power buses. Use real AABB edge-to-edge clearance, not centre distance. Validate every same-tier collision and preserve documented cross-tier overlaps.
+
+**[+]** Store the intentional cross-tier overlaps as an explicit named allow-list in the test, so a new accidental overlap fails instead of being absorbed.
+
+### 1F. Railway: `RouteGraph.kt`
+Implement 38 nodes, 39 horizontal routes, 7 vertical links, 4 perimeter portals, 4 geographic barriers and 6 dockable major stations, with the exact data in `docs/RAILWAY_NETWORK.md`.
+
+Required invariants: horizontal length 39.087 km; METRO_MAIN 12.864 km; horizontal cycle rank 7; multi-tier cycle rank 8; maximum grade 3.90%; six major stations connected after removing restricted and collapsed routes; each major station meets the 48 m straight-rail docking requirement. Preserve the West track-pit strip (x in [-12.500, -6.025], 6.475 m), the West underpass clearance (5.22 m above the rail bed), the North and East portals, and the documented South and West expansion points.
+
+Hardening: compute real bridges and articulation points, report every critical passenger station that depends on a single edge, and validate alternatives under every single-edge removal.
+
+**[+] Cycle-rank bookkeeping.** The cycle rank is `E - V + P`, where P is the **actual** number of connected components. With 39 edges and 38 nodes, a horizontal rank of 7 implies the horizontal graph has 6 components. With six active vertical links added (E = 45, V = 38) a rank of 8 implies one component. Compute P from the data, assert both ranks with P stated, and print the derivation in the report. If the numbers do not reconcile, report it, because it would indicate a data transcription error.
+
+**[+] Consequence to test explicitly.** Joining 6 components needs at least 5 links, and there are only 6 active vertical links. So **at least five vertical connections are graph bridges** (single points of failure). Report exactly which, and feed that list into the soft-lock audit in 3A.
+
+### 1G. Reservation raster: `ReservationRaster.kt`
+Pre-maze reservations for all five tiers: forced directional masks, route type, landmark, station, region-border gates, vertical-link pads, dock clearance, barrier IDs, era tags and geological stability. Random maze generation must never overwrite reserved infrastructure. Avoid per-cell objects; use compact arrays. Measure initialization time and memory on the JVM.
+
+**[+] Budget to design against.** 5 tiers x 4,096 chunks x 16 cells = 327,680 cells. At 8 bytes per cell that is about 2.6 MB; at 16 bytes per cell about 5.2 MB. Choose a packed layout, state bytes per cell, and report the measured total. Consider building per-tier lazily if the total is a mobile concern.
+
+### 1H. Blueprint: `WorldBlueprint.kt`, `WorldBlueprintGenerator.kt`
+One immutable deterministic blueprint rooted in `persistentWorldSeed`, exposing regions, geology, landmarks, railway, strata and reservations. Generate an ASCII atlas report (five tier maps, legends, region histograms, landmark registry, railway topology, cycle rank, barriers, geology summary, power-bus summary) from the **actual generated data**.
+
+**[+] Versioning and fingerprint.** Add `worldGenVersion` and a blueprint fingerprint (SHA-256 over canonical serialised blueprint data). Expose the first 16 hex characters in POS DBG. The same fingerprint on a phone and in the JVM test proves ARM64 parity without needing a lab.
+
+---
+
+## 2. PHASE 2: WORLD STATE AND PERSISTENCE
+
+### 2A. `WorldStateStore.kt`
+One authoritative persistent state system. Binary format: magic `PUNK`, schema version, CRC32, monotonic revision, explicitly versioned payload.
+
+Persist: persistent seed, expedition seed, unlocked doors, activated breakers, floodgate states, unlocked stations, discovered landmarks, unlocked portals, unlocked barriers, last docked station, last active tier, last player pose, completed transits, discovered era logs.
+
+**Fog of war**
+- Global: exactly 2,560 bytes (5 x 64 x 64 = 20,480 bits, one bit per chunk address).
+- Local sheet fog: 128 bytes per visited A1-H8 sheet (8 x 8 chunks x 4 x 4 cells = 1,024 bits). Serialise only allocated sheets.
+
+**[+] Verified sizes.** There are 64 sheets per tier, so 320 sheets across five tiers. Worst case sparse fog is 320 x 128 = 40,960 bytes (equal to 16 m resolution everywhere). Test the worst case, and assert that the serialised file stays under a stated ceiling.
+
+**Reliability.** `WorldStateIO` abstraction, `InMemoryWorldStateIO`, `AtomicFileWorldStateIO` using JVM file primitives (explicit flush, descriptor sync, temp-file write, atomic move, backup preservation and recovery). No Android storage classes in the pure package. Test CRC corruption, truncation, invalid schema, backup recovery and revision monotonicity.
+
+**[+] Crash consistency.** Add a fault-injecting IO wrapper and test a simulated failure at each step (after temp write, after sync, after move, during backup rotation). After every injected failure the loader must return either the previous or the new complete state, never a partial one.
+
+**[+] Migration safety.** Check in a binary v1 fixture file and a test that loads it, so a future schema bump cannot silently break old saves.
+
+**[+] Threading.** Single writer, immutable snapshots with a monotonic revision, and writes performed off the main thread with coalescing (many rapid mutations produce one write). Test coalescing and the no-lost-update guarantee.
+
+**`SaveGameRepository` integration.** Make `SaveGameRepository.kt` a thin facade over `WorldStateStore`. Exactly one authoritative save implementation. **[+]** Before refactoring, add a new characterisation test that pins the facade's current public behaviour, so compatibility is proven rather than assumed (`GameplaySystemsTest` is protected and cannot be edited).
+
+### 2B. `NetworkDeltaProtocol.kt`
+Binary big-endian codec with magic, version, sequence number, packet type, payload length and CRC32. Packets: WorldHandshake, DoorDelta, BreakerDelta, FloodgateDelta, BarrierDelta, TransitCommit, TierShift, Discovery, FogBatch, DeceptionState. Validate lengths, unsupported versions, corrupt payloads, invalid enums, duplicate and out-of-order sequences, and oversized input. This is a codec foundation, not a claim that multiplayer is connected.
+
+**[+]** Define maximum packet and batch sizes as constants. State that CRC32 detects corruption only; it is not authentication, and no security is claimed. Add a **fuzz test**: mutate valid packets at random positions with a fixed seed and truncate them; the decoder must always return a typed error and never throw an unchecked exception or allocate unbounded memory.
+
+---
+
+## 3. PHASE 2: INFRASTRUCTURE AND QUERY
+
+### 3A. `InfrastructureGraph.kt`
+All 11 buses: BUS_HUB_CORE, BUS_IND_GEN, BUS_FLOOD_NORTH, BUS_FLOOD_EAST, BUS_FLOOD_DAM, BUS_SPIRE_SPINE, BUS_BUNKER_MAIN, BUS_BUNKER_LAB, BUS_BUNKER_RIFT, BUS_ABN_SOUTH, BUS_CITY_CORE. Node types: SUBSTATION, BREAKER, BLAST_DOOR_INTERLOCK, FLOODGATE_PUMP, LIGHT_BANK, ELEVATOR_DRIVE, SIGNAL_ARRAY. States: POWERED, EMERGENCY, DARK, FLOODED_OVERLOAD. Deterministic propagation with real dependency resolution.
+
+**[+] Solver semantics.** Define the state ordering and transition rules in a comment and in tests. Power graphs may contain cycles (two substations feeding one bus), so the solver must converge to a single deterministic fixed point regardless of node or edge order, and a test must shuffle the order to prove it. State how FLOODED_OVERLOAD interacts with EMERGENCY.
+
+**Vertical soft-lock audit.** `verifyNoVerticalSoftLock()`: for each active vertical bridge that connects otherwise separate horizontal components, establish at least one of: (1) a usable unpowered manual bypass, (2) an emergency-operable bridge, (3) a reachable breaker or recovery mechanism on the trapped side. Produce a redundancy report for all six bridges. A player must never be permanently trapped because a bridge loses normal power.
+
+**[+]** Run the audit under every single-bus failure and every single-breaker failure, not only the nominal state, and report any case that fails.
+
+### 3B. `WorldQueryService.kt`
+Operations: `regionAt`, `subMoodAt`, `geologyAt`, `eraAt`, `landmarkAt`, `corridorProfileAt`, `isWalkable`, `lineOfSightClear`, `sampleNoiseAttenuation`, `findPathAStar`, `nearestSafeZone`, `activeEntityAnchors`, `boardingVolumeCheck`. Pathfinding understands 16 m cells, chunk seams, chambers, landmark portals, closed doors, barriers, vertical connections and traversal restrictions. Noise attenuation considers geometry, materials, water, chambers and closed doors. No arbitrary placeholder costs. Adapters stay ready for existing AI without modifying `StalkerEntity.kt`.
+
+**[+] Hierarchical pathfinding.** A 4 km path across 16 m cells would explore tens of thousands of nodes. Plan long routes on `RouteGraph` first, then run cell-level A* only inside corridor windows along that route. Use an integer admissible heuristic, an explicit tie-break (by cell index), a hard expansion cap, and a typed "no path / budget exceeded" result. Test determinism and optimality on small maps against a brute-force Dijkstra.
+
+**[+] Noise.** Implement attenuation as a bounded-cost propagation (cost per wall, closed door, water and chamber type) with a fixed budget, rather than a single ray. Test that opening a door changes the result.
+
+### 3C. `SpatialDeceptionHook.kt`
+Deterministic, expedition-seed-driven. Types: LOOP_CORRIDOR_SWAP, SIGNAGE_TEXT_GLITCH, PHANTOM_BULKHEAD_SHUTTER, WRONG_KM_MARKER, CONTROLLED_LAMP_DIM. Reproducible IDs, reversible transitions, collision-safe rollback, no mutation of `persistentWorldSeed`, no camera, bodycam or HUD effects.
+
+**[+]** Test that applying then rolling back any set of deceptions yields a world byte-identical to the original (compare query results and a blueprint fingerprint before and after), and that a deception can never make a mandatory route impassable (re-run the soft-lock and reachability checks with all deceptions active).
+
+---
+
+## 4. PHASE 3: DECOMPOSITION, STREAMING, TRANSIT
+
+Do not begin Phase 3 until Phase 2 compiles, passes tests and packages a debug APK.
+
+### 4A. Decompose `ChunkLayoutGenerator`
+Reduce it to an orchestrator of about 500 lines or fewer by extracting `CanonicalEdgeResolver.kt`, `ChunkTopologyModels.kt`, `EnvironmentalPass.kt`. Preserve canonical SplitMix64 behaviour. Two modes:
+
+- **Legacy** (`blueprint = null`): must reproduce all three historical golden hashes byte-for-byte.
+- **Blueprint** (`blueprint != null`, tier 0-4): reservation raster, canonical edge resolution, deterministic side maze, chambers and room archetypes, BFS connectivity repair, environmental pass, final topology audit.
+
+The environmental pass uses geology, region, route and era. Props (pumps, valves, turnstiles, buffer stops, intercoms, kilometre markers, breaker cabinets) are placed only where the blueprint gives them infrastructure meaning.
+
+**[+]** Run the legacy golden test after extracting each file, so any drift is traced to the exact extraction step. The final topology audit must fail loudly (not repair silently) if a reserved route is severed.
+
+### 4B. `SubwayCarAssetCache`
+Process-lifetime cache of the raw 19,878,656-byte GLB buffer, read once. Validate exact size and hash. Never cache a `FilamentAsset` across Engine destruction or backend switching. On Engine recreation, rebuild the Filament asset from the cached bytes and dispose old Engine-owned objects correctly. No stale GPU handles, no duplicate reads during transit.
+
+**[+] Memory policy.** A permanent 19.9 MB heap array is a real cost on 3-4 GB phones. Hold it in a direct `ByteBuffer` (outside the Java heap). On `onTrimMemory` at a severe level while backgrounded, release it and re-read **once** on resume, logging the event and counting it in POS DBG. Report measured peak heap before and after.
+
+### 4C. `WorldChunkStreamer`
+Quality-adaptive rings. Ring 0 (3x3): full geometry, colliders, required lighting; topology on `Dispatchers.Default`; at most one heavy chunk upload per frame. Ring 1 (5x5): lightweight occlusion shells and route beacons, no props or colliders, disabled on LOW. Ring 2 (7x7): pure-Kotlin topology prefetch only, no GPU allocation. Lifecycle ownership, cancellation, stale-job protection, deterministic chunk identity. Counters: allocated vertex buffers, allocated index buffers, active entities, disposed resources, net leaked resources, exposed through POS DBG without changing the default HUD.
+
+**[+] Testable planner.** Put the scheduling logic in a pure-Kotlin `StreamingPlanner` (new package `world/streaming/`, added to the portability gate). It computes ring membership, priority and eviction from a player position and velocity, with:
+- **Hysteresis**: load at one margin, unload at a larger one, so crossing a chunk seam repeatedly cannot thrash.
+- **Generation epoch**: every transit or tier shift increments an epoch; results from older epochs are discarded, so a late background job can never attach to the new world.
+- **Heading bias**: prioritise chunks ahead of the player and landmark portals.
+- **Bounded cache**: an LRU of computed layouts with a stated byte cap, regenerating deterministically on a miss.
+- **Adaptive degrade**: if the upload budget is exceeded for several consecutive frames, shrink Ring 1 first, then defer Ring 0 uploads, and log the step.
+
+JVM tests: no thrash on a back-and-forth path, no stale application after an epoch bump, ring sets for scripted walks, cap respected.
+
+### 4D. `TransitController`
+One authoritative controller. Permanently remove `worldSeed xor System.nanoTime()`, transit-triggered destruction of persistent door state, competing completion callbacks and premature sector-state updates. The persistent seed never changes in transit. Travel uses real unlocked MAJOR_STATION destinations along METRO_MAIN. The physical train nose stays at `z < -75.70`. Tier transitions use active vertical connections and `InfrastructureGraph` power state. Off-frame staging and atomic world replacement. Emit exactly one callback, `onTransitCommitted(stationId, tier, persistentSeed, expeditionSeed, completedTransits)`, only after a successful commit. No duplicate state authority in `MainActivity` or `GameSessionManager`.
+
+**[+] Explicit state machine** with an injectable clock: `IDLE -> VALIDATING -> DEPARTING -> CRUISE -> STAGING -> ARRIVING -> COMMITTED`, with `ABORTED` reachable from any state before COMMITTED. Preserve the existing transit duration and door-lock behaviour unless the audited code shows otherwise.
+
+**[+] Failure behaviour, all tested with a fake clock and fault injection:**
+- Staging fails: abort, train stays docked at the origin, doors remain correct, nothing persisted.
+- Process death mid-transit: persist `lastDockedStationId` only at commit, so a restart resumes at the last committed station with persistent state intact.
+- Duplicate or late commit signal: the callback fires exactly once (idempotency token).
+- Power loss on the destination elevator drive: the tier shift refuses with a typed reason.
+
+### 4E. `WorldChunkManager` facade
+About 550 lines or fewer. Replace per-frame collider-list allocation with a dirty-flagged, cached, read-only snapshot invalidated on any relevant chunk, door, barrier, train or collision change. Never return mutable internal collections. Correct the stale doorway documentation: outer bay 1.80 m, inner bay 1.79 m, inner ranges -4.86 to -3.07 m and 3.07 to 4.86 m.
+
+**[+]** Test that the same snapshot instance is returned when nothing changed and a new one after each kind of invalidation, and that a snapshot held by one thread is never mutated later. Use the real measured train constants (`TRAIN_ORIGIN_X = -3.90`, `TRAIN_ORIGIN_Y = -0.56`, `CAR_FLOOR_OFFSET_Y = 0.5483`, length 39.405 m).
+
+---
+
+## 5. MANDATORY TESTING
+
+Keep all existing tests and add the following. Benchmarks report measured numbers (warm up, run N times, report the median); assertions use generous thresholds so CI does not flake. Never invent expected performance.
+
+- **5A `PortabilityGateTest`**: scan the five packages plus `world/streaming/` for Android and Filament imports, forbidden trig and square-root calls, post-Java-11 APIs, HashMap-order dependence in deterministic paths, and bodycam or stamina strings in protected FPP files.
+- **5B `FixedQ16Test`**: bounds, overflow at the limits, Q32 typing, warp determinism, polygon inclusion including boundary points, segment intersection, and both round-trip properties from 1A.
+- **5C `WorldBlueprintTest`**: sweep all 20,480 tier/chunk addresses; exact parity with `atlas_parity.json` (regions, counts, geology, 21 landmarks, 38 nodes, 39 routes, 39.087 km, 7 vertical links, 4 barriers, 6 majors, grade, both cycle ranks with P), restricted-route connectivity, West strip, West underpass clearance, landmark AABB clearance with the allow-list. Do not count each tier as a new horizontal partition. Pin two new blueprint hashes inside this test file. Never edit the historical golden-master test. Generate `build/reports/world_atlas.txt`. **[+]** Also test that two runs, and a run on shuffled thread order, give an identical fingerprint.
+- **5D `WorldStateStoreTest`**: exact fog sizes, sparse allocation and worst case, round trip, CRC corruption, truncation, backup recovery, fault-injection crash cases, v1 fixture load, facade delegation, transit persistence, protocol round trips, invalid and oversized packets, fuzz test.
+- **5E `InfrastructureGraphTest`**: all 11 buses, propagation, emergency states, floodgate and pump dependencies, door interlocks, elevator gating, order-independence, the six soft-lock checks under single-failure injection.
+- **5F `WorldQueryServiceTest`**: corridor, chamber and landmark paths, tier transitions, line of sight, noise, boarding volumes, deception rollback, determinism, and A* versus Dijkstra on small maps. Benchmark blueprint init, 100-chunk generation and the 20,480-address sweep.
+- **[+] 5G `StreamingPlannerTest`, `TransitControllerTest`, `ColliderSnapshotTest`**: as described in 4C, 4D, 4E.
+
+---
+
+## 6. BUILD GATES
+
+**Phase 2 gate:** `./gradlew :app:testDebugUnitTest`, `./gradlew assembleDebug`, and `python3 tools/validate_atlas.py` (unchanged, zero errors). All must exit 0. **[+]** If Python is unavailable, say so and rely on the parity fixture; do not claim the script ran.
+
+**Phase 3 gate:** repeat both Gradle commands and verify the legacy golden hashes, asset checksum, protected checksums and all new tests.
+
+If limits prevent finishing Phase 3, stop at a clean verified Phase 2 boundary. Never truncate a file or ship an incomplete subsystem.
+
+---
+
+## 7. FINAL REPORT
+
+A. **File manifest**: path, NEW/MODIFIED/UNTOUCHED, lines before and after, purpose, plus SHA-256 verification of protected files. **[+]** Include the `diff -u` summary for every modified existing file.
+
+B. **Atlas parity**: Python vs Kotlin for regions, geology, landmarks, nodes and edges, route kilometres, both cycle ranks (with P), barriers, vertical connections, landmark clearances, soft-lock results. **[+]** Include the bridge list and the single-edge dependency list from 1F.
+
+C. **Build and tests**: every test class with counts, historical golden hashes, new blueprint hashes, blueprint fingerprint, Gradle exit codes, APK path and size. **[+]** Include measured JVM timings and memory (raster bytes, cache bytes).
+
+D. **Implementation vs future work**, in four buckets: verified on the JVM; verified by APK packaging; verified on physical hardware (**[+]** only the fingerprint comparison, if the user supplies the phone's value); pending UNI 5v. UNI 5v keeps `LandmarkBuilder`, `RegionBorderBuilder`, `TrackCaveDetailBuilder`, `ProceduralSignageBuilder`, five corridor cross-sections, `RegionMaterialProfile`, `MaterialFactory` shader caching, `LightingRig` region caching, water-film fixes, five-region audio, material footsteps, the `SectorMapOverlay` dual-scale upgrade and the destination selector UI. Do not claim Vulkan/GLES stability, frame rate, thermals or GPU memory without device testing.
+
+E. **Final status**, exactly one of: `CONTINUE UNI 4v PHASE 3`, `PROCEED TO UNI 5v`, `HOLD: SPECIFIC BLOCKERS`, with the exact next command.
+
+---
+
+## FINAL PRINCIPLE
+
+One coherent, persistent underground civilization. Not five levels, not random corridors, not a pile of unconnected systems. Every landmark, railway, formation, power bus, vertical connection, region and event belongs to the same deterministic world. Implement the actual architecture, preserve the established game, prove the results.

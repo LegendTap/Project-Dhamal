@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.audio.AudioEngine
 import com.example.game.ActiveInteractionPrompt
@@ -95,6 +96,7 @@ import com.example.graphics.GraphicsSettingsManager
 import com.example.graphics.GraphicsSettingsModal
 import com.example.graphics.LightingRig
 import com.example.graphics.MaterialFactory
+import com.example.graphics.QualityPreset
 import com.example.graphics.RendererBackendPref
 import com.example.net.CoordinateFrame
 import com.example.net.OfflineMultiplayerHook
@@ -102,8 +104,12 @@ import com.example.net.PlayerTransformPacket
 import com.example.net.RemotePlayerRenderer
 import com.example.player.FirstPersonController
 import com.example.ui.theme.ProjectUnknownTheme
+import com.example.world.SubwayCarAssetCache
+import com.example.world.TransitCommitEvent
 import com.example.world.WorldChunkManager
 import com.example.world.WorldZone
+import com.example.world.state.PlayerPoseSnapshot
+import com.example.world.streaming.StreamingQuality
 import com.google.android.filament.Camera
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
@@ -175,6 +181,9 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private val hudLocalCoords = mutableStateOf("0.00, 0.00, 0.00")
     private val hudCompletedTransits = mutableIntStateOf(0)
     private val hudTopologyStatus = mutableStateOf("EDGE ...")
+    private val hudBlueprintFingerprint = mutableStateOf("...")
+    private val hudStreamerStatus = mutableStateOf("STR ...")
+    private val hudAssetCacheStatus = mutableStateOf("GLB ...")
     private val hudDistrictLabel = mutableStateOf("ABANDONED METRO")
     private val hudArchetypeLabel = mutableStateOf("STATION CONCOURSE")
     private val hudSession = mutableStateOf(SessionHudSnapshot())
@@ -290,7 +299,9 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             assetManager = assets,
             initialSeed = bootSeed,
             initialCompletedTransits = bootTransits,
-            initialDoorStates = bootDoorStates
+            initialDoorStates = bootDoorStates,
+            initialQuality = presetToStreamingQuality(settingsManager.activePreset.value),
+            onTransitCommitted = ::handleTransitCommitted
         )
         lightingRig = LightingRig(engine, scene, filamentView)
         stalkerRenderer = StalkerRenderer(engine, scene, materialFactory)
@@ -298,6 +309,9 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
 
         hudSeed.longValue = worldChunkManager.worldSeed
         hudTopologyStatus.value = worldChunkManager.topologyAuditReport.toHudLine()
+        hudBlueprintFingerprint.value = worldChunkManager.blueprintShortFingerprint
+        hudStreamerStatus.value = worldChunkManager.streamerTelemetry().toDebugLine()
+        hudAssetCacheStatus.value = worldChunkManager.assetCacheSummary()
         settingsManager.applyToFilamentView(
             view = filamentView,
             engine = engine,
@@ -376,6 +390,9 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         localCoords = hudLocalCoords.value,
                         completedTransits = hudCompletedTransits.intValue,
                         topologyStatus = hudTopologyStatus.value,
+                        blueprintFingerprint = hudBlueprintFingerprint.value,
+                        streamerStatus = hudStreamerStatus.value,
+                        assetCacheStatus = hudAssetCacheStatus.value,
                         districtLabel = hudDistrictLabel.value,
                         archetypeLabel = hudArchetypeLabel.value,
                         session = hudSession.value,
@@ -422,6 +439,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         onCloseSettings = { hudShowSettings.value = false },
                         onSelectPreset = { preset ->
                             settingsManager.setPreset(preset)
+                            worldChunkManager.setStreamingQuality(presetToStreamingQuality(preset))
                             settingsManager.applyToFilamentView(
                                 view = filamentView,
                                 engine = engine,
@@ -438,14 +456,10 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         },
                         onOutcomePrimary = {
                             if (hudSession.value.phase == SessionPhase.SECTOR_CLEARED) {
-                                // Trigger actual transit loop into the next sector
-                                worldChunkManager.toggleTransitMode(playerController)
-                                hudTransitActive.value = true
-                                sessionManager.startNewSector(
-                                    seed = worldChunkManager.worldSeed,
-                                    completedTransits = worldChunkManager.progressionState.completedTransits + 1
-                                )
-                                persistCurrentState()
+                                // Commit happens exclusively inside handleTransitCommitted after staging validates.
+                                if (worldChunkManager.toggleTransitMode(playerController)) {
+                                    hudTransitActive.value = true
+                                }
                             } else {
                                 // Redeploy back to Central Metro Train HQ sanctuary
                                 playerController.respawnAtStation()
@@ -521,6 +535,12 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         audioEngine.stop()
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        val isBackgrounded = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        SubwayCarAssetCache.onTrimMemory(level, isBackgrounded)
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         persistCurrentState()
@@ -571,6 +591,8 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         fpsFrameCount++
         if (fpsAccumTime >= 0.5f) {
             hudFps.intValue = (fpsFrameCount / fpsAccumTime).toInt()
+            hudStreamerStatus.value = worldChunkManager.streamerTelemetry().toDebugLine()
+            hudAssetCacheStatus.value = worldChunkManager.assetCacheSummary()
             fpsAccumTime = 0f
             fpsFrameCount = 0
         }
@@ -614,25 +636,12 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         }
 
         // 2. Update World Chunks & Camera-Relative Double->Float Transforms
-        val seedSwapped = worldChunkManager.update(
+        worldChunkManager.update(
             dt = dt,
             playerWorldX = playerController.worldX,
             playerWorldY = playerController.worldY,
             playerWorldZ = playerController.worldZ
         )
-        if (seedSwapped) {
-            hudSeed.longValue = worldChunkManager.worldSeed
-            hudTopologyStatus.value = worldChunkManager.topologyAuditReport.toHudLine()
-            sessionManager.startNewSector(
-                seed = worldChunkManager.worldSeed,
-                completedTransits = worldChunkManager.progressionState.completedTransits
-            )
-            stalker.resetForSeed(
-                worldChunkManager.worldSeed,
-                difficulty = worldChunkManager.progressionState.completedTransits
-            )
-            persistCurrentState()
-        }
 
         // 3. Update Stalker AI & Survival-Horror Threat Feedback
         val stalkerTick = if (!inputBlocked) {
@@ -816,13 +825,47 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         }
     }
 
+    private fun handleTransitCommitted(event: TransitCommitEvent) {
+        hudSeed.longValue = event.expeditionSeed
+        hudTopologyStatus.value = worldChunkManager.topologyAuditReport.toHudLine()
+        sessionManager.startNewSector(
+            seed = event.expeditionSeed,
+            completedTransits = event.completedTransits
+        )
+        stalker.resetForSeed(
+            event.expeditionSeed,
+            difficulty = event.completedTransits
+        )
+        saveRepo.saveTransitCommit(
+            stationId = event.stationId,
+            tierIndex = event.tier.index,
+            persistentSeed = event.persistentSeed,
+            expeditionSeed = event.expeditionSeed,
+            completedTransits = event.completedTransits,
+            pose = PlayerPoseSnapshot(
+                worldX = playerController.worldX,
+                worldY = playerController.worldY,
+                worldZ = playerController.worldZ,
+                yawRad = playerController.yawRad,
+                pitchRad = playerController.pitchRad,
+                inTrainFrame = playerController.currentFrame == CoordinateFrame.TRAIN
+            )
+        )
+    }
+
+    private fun presetToStreamingQuality(preset: QualityPreset): StreamingQuality = when (preset) {
+        QualityPreset.LOW -> StreamingQuality.LOW
+        QualityPreset.MEDIUM -> StreamingQuality.MEDIUM
+        QualityPreset.HIGH, QualityPreset.ULTRA -> StreamingQuality.HIGH
+    }
+
     private fun persistCurrentState() {
         if (!::saveRepo.isInitialized || !::worldChunkManager.isInitialized || !::sessionManager.isInitialized) {
             return
         }
         saveRepo.save(
             SavedExpeditionState(
-                worldSeed = worldChunkManager.worldSeed,
+                worldSeed = worldChunkManager.persistentWorldSeed,
                 completedTransits = worldChunkManager.progressionState.completedTransits,
                 bestSector = sessionManager.bestSector,
                 totalBreakersRestored = sessionManager.totalRestoredCareer,
@@ -863,6 +906,9 @@ private fun GameHudOverlay(
     localCoords: String,
     completedTransits: Int,
     topologyStatus: String,
+    blueprintFingerprint: String,
+    streamerStatus: String,
+    assetCacheStatus: String,
     districtLabel: String,
     archetypeLabel: String,
     session: SessionHudSnapshot,
@@ -1103,6 +1149,16 @@ private fun GameHudOverlay(
                             text = topologyStatus,
                             fontSize = 10.sp,
                             color = if (topologyStatus.startsWith("EDGE OK")) Color(0xFF7BE0AD) else Color(0xFFFF6B6B)
+                        )
+                        Text(
+                            text = "BP $blueprintFingerprint | $assetCacheStatus",
+                            fontSize = 10.sp,
+                            color = Color(0xFFCBD5E1)
+                        )
+                        Text(
+                            text = streamerStatus,
+                            fontSize = 10.sp,
+                            color = Color(0xFFCBD5E1)
                         )
                     }
                 }

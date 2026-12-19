@@ -6,6 +6,11 @@ import com.example.graphics.MaterialFactory
 import com.example.net.CoordinateFrame
 import com.example.net.WorldProgressionState
 import com.example.player.FirstPersonController
+import com.example.world.blueprint.RenderTier
+import com.example.world.blueprint.RouteGraph
+import com.example.world.blueprint.WorldBlueprint
+import com.example.world.blueprint.WorldBlueprintGenerator
+import com.example.world.streaming.StreamingQuality
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
 import com.google.android.filament.MaterialInstance
@@ -15,11 +20,8 @@ import com.google.android.filament.gltfio.AssetLoader
 import com.google.android.filament.gltfio.FilamentAsset
 import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
-import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.cos
-import kotlin.math.floor
-import kotlin.math.min
 import kotlin.math.sin
 
 data class AabbCollider(
@@ -64,13 +66,14 @@ data class TrainAttachedEntity(
     var localZ: Double
 )
 
-private data class StagedChunkData(
-    val layout: ChunkLayout,
-    val entities: List<WorldRenderEntity>,
-    val colliders: List<AabbCollider>,
-    val lightAnchors: List<Triple<Double, Double, Double>>
-)
-
+/**
+ * Slim orchestration facade (UNI 4v 4E) delegating:
+ * - Static station & fallback train HQ geometry to [StationGeometryBuilder]
+ * - Raw subway_car.glb byte caching to [SubwayCarAssetCache] (direct ByteBuffer; never FilamentAsset)
+ * - Ring 0/1/2 async streaming & GPU lifecycle to [WorldChunkStreamer]
+ * - Authoritative transit state machine & deterministic expedition seed to [TransitController]
+ * - Immutable cached collider snapshots to [ColliderSnapshotCache]
+ */
 class WorldChunkManager(
     private val engine: Engine,
     private val scene: Scene,
@@ -78,9 +81,23 @@ class WorldChunkManager(
     private val assetManager: AssetManager,
     initialSeed: Long = 0x554E4B4EL,
     initialCompletedTransits: Int = 0,
-    initialDoorStates: Map<String, Boolean> = emptyMap()
+    initialDoorStates: Map<String, Boolean> = emptyMap(),
+    initialStationId: String = "CENTRAL_METRO_STATION",
+    initialTier: RenderTier = RenderTier.T1,
+    initialQuality: StreamingQuality = StreamingQuality.MEDIUM,
+    private val onTransitCommitted: ((TransitCommitEvent) -> Unit)? = null
 ) {
-    var worldSeed: Long = initialSeed
+    val persistentWorldSeed: Long = initialSeed
+
+    val worldBlueprint: WorldBlueprint = WorldBlueprintGenerator.generate(
+        persistentWorldSeed = persistentWorldSeed,
+        eagerRasterAllTiers = false
+    )
+
+    val blueprintShortFingerprint: String
+        get() = worldBlueprint.fingerprintSha256.take(16)
+
+    var worldSeed: Long = TransitController.initialExpeditionSeed(persistentWorldSeed, initialCompletedTransits)
         private set
 
     var progressionState: WorldProgressionState = WorldProgressionState(
@@ -88,39 +105,70 @@ class WorldChunkManager(
     )
         private set
 
-    var isTransitMode: Boolean = false
-        private set
+    val lockedDoorStates = LinkedHashMap<String, Boolean>()
+    val stationLightAnchors = ArrayList<Triple<Double, Double, Double>>()
 
-    var doorsLocked: Boolean = false
-        private set
-
-    private var doorClosedFraction: Float = 0f
-    private var transitTimer: Float = 0f
-    private val transitDurationSeconds = 5.6f
-    private var pendingSeed: Long = initialSeed
-
-    // World-space colliders (station + streamed tunnels + optional closed platform door barrier)
     private val staticWorldColliders = ArrayList<AabbCollider>()
     private val dockedPlatformBarrierColliders = ArrayList<AabbCollider>()
-    private val chunkColliders = LinkedHashMap<ChunkCoord, List<AabbCollider>>()
-    private val chunkLayouts = LinkedHashMap<ChunkCoord, ChunkLayout>()
-    val lockedDoorStates = LinkedHashMap<String, Boolean>()
-
-    // Train-local colliders (car walls, end bulkheads, seats, gangway, Car 1 console, animated doors)
     private val trainStaticColliders = ArrayList<AabbCollider>()
     private val trainDoorColliders = ArrayList<AabbCollider>()
 
+    private val worldColliderCache = ColliderSnapshotCache()
+    private val trainColliderCache = ColliderSnapshotCache()
+
     private val staticEntities = ArrayList<WorldRenderEntity>()
-    private val chunkEntities = LinkedHashMap<ChunkCoord, List<WorldRenderEntity>>()
-
-    // Staggered off-scene chunk staging during Transit
-    private val stagedBuildQueue = ArrayDeque<ChunkCoord>()
-    private val stagedChunks = LinkedHashMap<ChunkCoord, StagedChunkData>()
-    private var stagedCommitted: Boolean = false
-
     private val trainAttachedStatics = ArrayList<TrainAttachedEntity>()
     private val trainSlidingDoors = ArrayList<Pair<TrainAttachedEntity, Double>>()
     private val passingTunnelLights = ArrayList<WorldRenderEntity>()
+
+    val streamer = WorldChunkStreamer(
+        engine = engine,
+        scene = scene,
+        materials = materials,
+        lockedDoorStates = lockedDoorStates,
+        onGeometryChanged = { worldColliderCache.invalidate() }
+    )
+
+    val tunnelLightAnchors: LinkedHashMap<ChunkCoord, List<Triple<Double, Double, Double>>>
+        get() = streamer.tunnelLightAnchors
+
+    private var activeQuality: StreamingQuality = initialQuality
+    private var lastDoorsLocked: Boolean = false
+    private var transitElapsedLights: Float = 0f
+
+    // Staggered off-frame staging queue during Transit
+    private val stagedBuildQueue = ArrayDeque<ChunkCoord>()
+    private val stagedChunks = LinkedHashMap<ChunkCoord, Triple<ChunkLayout, ChunkBuildOutput, Long>>()
+    private var stagingFailed: Boolean = false
+
+    val transitController: TransitController = TransitController(
+        persistentWorldSeed = persistentWorldSeed,
+        initialStationId = initialStationId,
+        initialTier = initialTier,
+        initialCompletedTransits = initialCompletedTransits,
+        onTransitCommitted = { event -> handleTransitCommitted(event) }
+    )
+
+    val isTransitMode: Boolean
+        get() = transitController.isTransitActive
+
+    val doorsLocked: Boolean
+        get() = transitController.doorsLocked
+
+    val currentStationId: String
+        get() = transitController.currentStationId
+
+    val currentTier: RenderTier
+        get() = transitController.currentTier
+
+    val currentExpeditionSeed: Long
+        get() = transitController.currentExpeditionSeed
+
+    val trainSwayOffsetX: Float
+        get() = transitController.swayOffsetX
+
+    val trainSwayRollRad: Float
+        get() = transitController.swayRollRad
 
     private var materialProvider: UbershaderProvider? = null
     private var assetLoader: AssetLoader? = null
@@ -131,48 +179,58 @@ class WorldChunkManager(
     private var trainGlbCenterZ: Float = 0f
     private var trainGlbRotY: Float = 0f
     private var trainGlbScale: Float = 1f
-    private var trainTransitOffsetZ: Double = 0.0
-
-    val stationLightAnchors = ArrayList<Triple<Double, Double, Double>>()
-    val tunnelLightAnchors = LinkedHashMap<ChunkCoord, List<Triple<Double, Double, Double>>>()
-
-    var trainSwayOffsetX: Float = 0f
-        private set
-    var trainSwayRollRad: Float = 0f
-        private set
 
     val currentTrainPose: TrainPose
         get() = TrainPose(
             originX = TRAIN_ORIGIN_X,
             originY = if (trainGlbAsset != null) TRAIN_ORIGIN_Y else 0.0,
-            originZ = trainTransitOffsetZ,
+            originZ = transitController.trainOffsetZ,
             yawRad = 0f,
             floorOffsetY = if (trainGlbAsset != null) CAR_FLOOR_OFFSET_Y else 0.0,
-            swayOffsetX = trainSwayOffsetX,
-            swayRollRad = trainSwayRollRad
+            swayOffsetX = transitController.swayOffsetX,
+            swayRollRad = transitController.swayRollRad
         )
 
-    private var lastStreamChunkX: Int = Int.MIN_VALUE
-    private var lastStreamChunkZ: Int = Int.MIN_VALUE
-
-    var topologyAuditReport: TopologyAuditReport = ChunkLayoutGenerator.verifyNeighborhood()
+    var topologyAuditReport: TopologyAuditReport = ChunkLayoutGenerator.verifyNeighborhood(
+        seeds = listOf(worldSeed, worldSeed xor 0x9E3779B97F4A7C15UL.toLong(), 0x13572468L)
+    )
         private set
 
     init {
         lockedDoorStates.putAll(initialDoorStates)
         logTopologyAudit(topologyAuditReport)
         if (!loadTrainGlbModel()) {
-            buildFallbackTrainHq()
+            StationGeometryBuilder.buildFallbackTrainHq(engine, scene, materials, staticEntities)
+            buildTrainInteriorPropsAndColliders()
         }
-        buildCentralMetroStation()
+        StationGeometryBuilder.buildCentralMetroStation(
+            engine = engine,
+            scene = scene,
+            materials = materials,
+            doorwayBaysZ = DOORWAY_BAYS_Z,
+            outStatics = staticEntities,
+            outStaticColliders = staticWorldColliders,
+            outDockedBarrierColliders = dockedPlatformBarrierColliders,
+            outLightAnchors = stationLightAnchors
+        )
         buildTransitPassingLights()
-        updateChunkStreaming(0.0, 0.0, forceRebuild = true)
+        worldColliderCache.invalidate()
+        trainColliderCache.invalidate()
+        streamer.tick(
+            playerX = 0.0,
+            playerZ = 0.0,
+            worldSeed = worldSeed,
+            blueprint = worldBlueprint,
+            tier = currentTier,
+            quality = activeQuality,
+            forceImmediateRing0 = true
+        )
     }
 
     private fun logTopologyAudit(report: TopologyAuditReport) {
         Log.i(
             TAG,
-            "TopologyAudit(7x7, ${report.seedsTested} seeds): " +
+            "TopologyAudit(7x7, ${report.seedsTested} seeds, bp=$blueprintShortFingerprint): " +
                 "edgeMismatches=${report.edgeMismatches}, " +
                 "stationWallIntrusions=${report.stationWallIntrusions}, " +
                 "eastPortalConnected=${report.eastPortalConnected}, " +
@@ -182,55 +240,61 @@ class WorldChunkManager(
         )
     }
 
-    fun getWorldColliders(): List<AabbCollider> {
+    fun setStreamingQuality(quality: StreamingQuality) {
+        activeQuality = quality
+    }
+
+    fun streamerTelemetry(): StreamerTelemetry = streamer.telemetry()
+
+    fun assetCacheSummary(): String = SubwayCarAssetCache.debugSummary()
+
+    fun getWorldColliders(): List<AabbCollider> = worldColliderCache.getOrBuild {
         val all = ArrayList<AabbCollider>(staticWorldColliders.size + 64)
         all.addAll(staticWorldColliders)
         if (doorsLocked) {
             all.addAll(dockedPlatformBarrierColliders)
         }
-        chunkColliders.values.forEach { list ->
+        streamer.chunkColliders.values.forEach { list ->
             for (c in list) {
                 if (c.tag.startsWith("door_") && lockedDoorStates[c.tag] == false) continue
                 all.add(c)
             }
         }
-        return all
+        all
+    }
+
+    fun getTrainLocalColliders(): List<AabbCollider> = trainColliderCache.getOrBuild {
+        val all = ArrayList<AabbCollider>(trainStaticColliders.size + trainDoorColliders.size)
+        all.addAll(trainStaticColliders)
+        if (doorsLocked) {
+            all.addAll(trainDoorColliders)
+        }
+        all
     }
 
     fun setDoorLocked(doorId: String, locked: Boolean) {
-        lockedDoorStates[doorId] = locked
+        if (lockedDoorStates[doorId] != locked) {
+            lockedDoorStates[doorId] = locked
+            worldColliderCache.invalidate()
+        }
     }
 
     fun getLoadedDoors(): List<LockedDoorPlacement> {
         val out = ArrayList<LockedDoorPlacement>(8)
-        chunkLayouts.values.forEach { layout -> out.addAll(layout.lockedDoors) }
+        streamer.chunkLayouts.values.forEach { layout -> out.addAll(layout.lockedDoors) }
         return out
     }
 
     fun toggleDoorLocked(doorId: String): Boolean? {
-        val targetEntry = chunkLayouts.entries.firstOrNull { (_, layout) ->
+        val targetEntry = streamer.chunkLayouts.entries.firstOrNull { (_, layout) ->
             layout.lockedDoors.any { it.doorId == doorId }
         } ?: return null
         val coord = targetEntry.key
-        val layout = targetEntry.value
-        val door = layout.lockedDoors.first { it.doorId == doorId }
-        val current = lockedDoorStates[doorId] ?: door.isLocked
-        val next = !current
+        val door = targetEntry.value.lockedDoors.first { it.doorId == doorId }
+        val next = !(lockedDoorStates[doorId] ?: door.isLocked)
         lockedDoorStates[doorId] = next
-
-        // Rebuild just this chunk so the steel blast door leaf and red/green status lamp update immediately
-        chunkEntities.remove(coord)?.let { destroyRenderEntities(it) }
-        val rebuilt = ChunkGeometryBuilder.buildTunnelChunkGeometry(
-            engine = engine,
-            scene = scene,
-            materials = materials,
-            layout = layout,
-            lockedDoorStates = lockedDoorStates,
-            attachToScene = true
-        )
-        chunkEntities[coord] = rebuilt.entities
-        chunkColliders[coord] = rebuilt.colliders
-        tunnelLightAnchors[coord] = rebuilt.lightAnchors
+        streamer.rebuildSingleChunk(coord)
+        worldColliderCache.invalidate()
         return next
     }
 
@@ -238,15 +302,26 @@ class WorldChunkManager(
         worldSeed = newSeed
         progressionState = WorldProgressionState()
         lockedDoorStates.clear()
+        clearStagedChunks()
         topologyAuditReport = ChunkLayoutGenerator.verifyNeighborhood(
             seeds = listOf(worldSeed, worldSeed xor 0x9E3779B97F4A7C15UL.toLong(), 0x13572468L)
         )
         logTopologyAudit(topologyAuditReport)
-        updateChunkStreaming(0.0, 0.0, forceRebuild = true)
+        streamer.bumpEpochAndClearGpu(clearLayoutsOnly = false)
+        worldColliderCache.invalidate()
+        streamer.tick(
+            playerX = 0.0,
+            playerZ = 0.0,
+            worldSeed = worldSeed,
+            blueprint = worldBlueprint,
+            tier = currentTier,
+            quality = activeQuality,
+            forceImmediateRing0 = true
+        )
     }
 
     fun getDistrictAtChunk(cx: Int, cz: Int): DistrictType =
-        chunkLayouts[ChunkCoord(cx, cz)]?.district
+        streamer.chunkLayouts[ChunkCoord(cx, cz)]?.district
             ?: ChunkLayoutGenerator.getDistrictForChunk(worldSeed, cx, cz)
 
     fun getDistrictAtWorldPos(worldX: Double, worldZ: Double): DistrictType {
@@ -255,7 +330,7 @@ class WorldChunkManager(
             return DistrictType.ABANDONED_METRO
         }
         val coord = ChunkLayoutGenerator.chunkCoordForWorldPos(worldX, worldZ)
-        return chunkLayouts[coord]?.district
+        return streamer.chunkLayouts[coord]?.district
             ?: ChunkLayoutGenerator.getDistrictForChunk(worldSeed, coord.cx, coord.cz)
     }
 
@@ -275,21 +350,15 @@ class WorldChunkManager(
             return DistrictType.ABANDONED_METRO to "NORTH CONNECTOR"
         }
         val coord = ChunkLayoutGenerator.chunkCoordForWorldPos(wx, wz)
-        val layout = chunkLayouts[coord] ?: ChunkLayoutGenerator.generateChunkLayout(coord, worldSeed)
-        val gx = ((wx - layout.chunkOriginX) / ChunkLayoutGenerator.CELL_SIZE).toInt().coerceIn(0, ChunkLayoutGenerator.GRID_DIM - 1)
-        val gz = ((wz - layout.chunkOriginZ) / ChunkLayoutGenerator.CELL_SIZE).toInt().coerceIn(0, ChunkLayoutGenerator.GRID_DIM - 1)
+        val layout = streamer.chunkLayouts[coord]
+            ?: ChunkLayoutGenerator.generateChunkLayout(coord, worldSeed, worldBlueprint, currentTier)
+        val gx = ((wx - layout.chunkOriginX) / ChunkLayoutGenerator.CELL_SIZE).toInt()
+            .coerceIn(0, ChunkLayoutGenerator.GRID_DIM - 1)
+        val gz = ((wz - layout.chunkOriginZ) / ChunkLayoutGenerator.CELL_SIZE).toInt()
+            .coerceIn(0, ChunkLayoutGenerator.GRID_DIM - 1)
         val cell = layout.getCell(gx, gz)
         val archLabel = if (cell.isActive) cell.archetype.name else "CORRIDOR"
         return layout.district to archLabel
-    }
-
-    fun getTrainLocalColliders(): List<AabbCollider> {
-        val all = ArrayList<AabbCollider>(trainStaticColliders.size + trainDoorColliders.size)
-        all.addAll(trainStaticColliders)
-        if (doorsLocked) {
-            all.addAll(trainDoorColliders)
-        }
-        return all
     }
 
     fun canBoardOrExitTrain(): Boolean = !doorsLocked && !isTransitMode
@@ -299,7 +368,7 @@ class WorldChunkManager(
 
     fun sampleFloorHeight(worldX: Double, worldZ: Double): Double {
         if (trainGlbAsset == null) return 0.0
-        val relZ = worldZ - trainTransitOffsetZ
+        val relZ = worldZ - transitController.trainOffsetZ
         if (worldX in (TRAIN_ORIGIN_X - 1.95)..(TRAIN_ORIGIN_X + 2.08) && relZ in -19.2..19.2) {
             return TRAIN_ORIGIN_Y + CAR_FLOOR_OFFSET_Y
         }
@@ -319,154 +388,187 @@ class WorldChunkManager(
         if (controller.currentFrame == CoordinateFrame.TRAIN) {
             return controller.trainLocalZ <= -5.2
         }
-        // Allow triggering right inside Car 1 doorway threshold so ensureSafeAboardForTransit can pull them in
         val lx = controller.worldX - TRAIN_ORIGIN_X
-        val lz = controller.worldZ - trainTransitOffsetZ
+        val lz = controller.worldZ - transitController.trainOffsetZ
         return lx in 1.60..2.55 && lz in -17.0..-14.8
     }
 
-    fun toggleTransitMode(controller: FirstPersonController): Boolean {
-        if (isTransitMode) return false
-        if (!isInCar1ConsoleRange(controller)) return false
-
+    fun toggleTransitMode(
+        controller: FirstPersonController,
+        destinationStationId: String = nextMetroMainStation(currentStationId),
+        targetTier: RenderTier = currentTier
+    ): Boolean {
+        if (isTransitMode || !isInCar1ConsoleRange(controller)) return false
         controller.ensureSafeAboardForTransit(currentTrainPose)
-        isTransitMode = true
-        doorsLocked = true
-        transitTimer = 0f
-        pendingSeed = (worldSeed * 6364136223846793005L + 1442695040888963407L) xor System.nanoTime()
 
-        // Queue all 9 chunks around Central Metro for staggered off-frame staging
+        val reason = transitController.startTransit(
+            TransitRequest(
+                destinationStationId = destinationStationId,
+                targetTier = targetTier
+            )
+        )
+        if (reason != TransitFailureReason.NONE) {
+            Log.w(TAG, "Transit start rejected: $reason (dest=$destinationStationId, tier=$targetTier)")
+            return false
+        }
+
+        transitElapsedLights = 0f
+        stagingFailed = false
         clearStagedChunks()
-        stagedCommitted = false
         for (dx in -1..1) {
             for (dz in -1..1) {
                 stagedBuildQueue.addLast(ChunkCoord(dx, dz))
             }
         }
+        syncDoorLockInvalidation()
         return true
     }
 
     fun update(dt: Float, playerWorldX: Double, playerWorldY: Double, playerWorldZ: Double): Boolean {
-        var seedSwapped = false
+        val prevCommitted = transitController.completedTransits
+        val frame = transitController.update(dt)
+        syncDoorLockInvalidation()
 
-        if (isTransitMode) {
-            transitTimer += dt
-            val progress = (transitTimer / transitDurationSeconds).coerceIn(0f, 1f)
-
-            // 1. Animate sliding doors shut cleanly during first 0.65s
-            doorClosedFraction = (transitTimer / 0.65f).coerceIn(0f, 1f)
-
-            // 2. Smooth acceleration/deceleration North down the enclosed track tunnel & train sway,
-            // strictly clamped inside the z = -76.0 track cave end wall (~56.0m clear headroom from docked nose -19.70m)
-            val speedFactor = sin(progress * PI).toFloat().coerceIn(0f, 1f)
-            trainSwayOffsetX = sin(transitTimer * 10.5f) * (0.011f * speedFactor + 0.002f)
-            trainSwayRollRad = sin(transitTimer * 4.4f) * (0.009f * speedFactor)
-            val safeMaxNorthDisp = min(
-                MAX_TRANSIT_NORTH_DISPLACEMENT,
-                (-TRACK_CAVE_NORTH_INNER_Z) - TRAIN_HALF_LENGTH_Z - TRANSIT_NOSE_SAFETY_MARGIN
-            ).coerceAtLeast(0.0)
-            trainTransitOffsetZ = -((speedFactor * speedFactor).toDouble() * safeMaxNorthDisp)
-
-            // Animate passing emergency tunnel lights streaking past the train windows
+        if (frame.isActive) {
+            transitElapsedLights += dt
             val loopSpan = 60.0
             passingTunnelLights.forEachIndexed { idx, lightMesh ->
                 val baseZ = -24.0 + idx * 12.0
-                val shiftedZ = ((baseZ + transitTimer * 30.0) % loopSpan) - 30.0
-                lightMesh.worldZ = trainTransitOffsetZ + shiftedZ
+                val shiftedZ = ((baseZ + transitElapsedLights * 30.0) % loopSpan) - 30.0
+                lightMesh.worldZ = frame.trainOffsetZ + shiftedZ
             }
 
-            // 3. Staggered chunk staging: build 1 destination chunk per frame while enclosed in transit
-            if (stagedBuildQueue.isNotEmpty() && transitTimer > 0.55f) {
-                val nextCoord = stagedBuildQueue.removeFirst()
-                stagedChunks[nextCoord] = buildProceduralTunnelChunkData(nextCoord, pendingSeed, attachToScene = false)
-            }
-
-            // 4. Validate and atomically commit destination world once all 9 chunks are ready
-            if (stagedBuildQueue.isEmpty() && !stagedCommitted && progress >= 0.68f) {
-                if (validateStagedChunks()) {
-                    commitStagedWorld()
-                    stagedCommitted = true
-                    seedSwapped = true
+            if (transitController.shouldStageNow() && !stagingFailed) {
+                if (stagedBuildQueue.isNotEmpty()) {
+                    val nextCoord = stagedBuildQueue.removeFirst()
+                    val built = buildProceduralTunnelChunkForStaging(
+                        coord = nextCoord,
+                        seed = frame.pendingExpeditionSeed,
+                        tier = transitController.pendingTargetTier
+                    )
+                    if (built == null) {
+                        stagingFailed = true
+                        clearStagedChunks()
+                        transitController.reportStagingResult(false)
+                        passingTunnelLights.forEach { it.worldZ = 220.0 }
+                    } else {
+                        stagedChunks[nextCoord] = built
+                    }
+                } else {
+                    val valid = validateStagedChunks()
+                    if (!valid) {
+                        stagingFailed = true
+                        clearStagedChunks()
+                        transitController.reportStagingResult(false)
+                        passingTunnelLights.forEach { it.worldZ = 220.0 }
+                    } else {
+                        // Install staged chunks atomically WITHOUT wiping persistent lockedDoorStates
+                        streamer.installStagedChunks(stagedChunks)
+                        stagedChunks.clear()
+                        worldColliderCache.invalidate()
+                        transitController.reportStagingResult(true)
+                    }
                 }
             }
-
-            // 5. Complete transit ONLY after destination chunks are validated and committed
-            if (transitTimer >= transitDurationSeconds && stagedCommitted) {
-                isTransitMode = false
-                doorsLocked = false
-                trainSwayOffsetX = 0f
-                trainSwayRollRad = 0f
-                trainTransitOffsetZ = 0.0
-                passingTunnelLights.forEach { it.worldZ = 220.0 }
-                progressionState = progressionState.copy(
-                    completedTransits = progressionState.completedTransits + 1,
-                    visitedChunkCount = progressionState.visitedChunkCount + chunkEntities.size
-                )
-            }
         } else {
-            // Smoothly slide doors back open once docked and unlocked
-            if (doorClosedFraction > 0f) {
-                doorClosedFraction = (doorClosedFraction - dt / 0.65f).coerceIn(0f, 1f)
-            }
-            updateChunkStreaming(playerWorldX, playerWorldZ, forceRebuild = false)
+            passingTunnelLights.forEach { it.worldZ = 220.0 }
+            streamer.tick(
+                playerX = playerWorldX,
+                playerZ = playerWorldZ,
+                worldSeed = worldSeed,
+                blueprint = worldBlueprint,
+                tier = currentTier,
+                quality = activeQuality,
+                forceImmediateRing0 = false
+            )
         }
 
-        // Update animated procedural sliding door positions
         trainSlidingDoors.forEach { (doorItem, closedCenterZ) ->
-            // Slide smoothly out into adjacent wall pocket (+1.92m) when open
-            doorItem.localZ = closedCenterZ + (1.0f - doorClosedFraction) * 1.92
+            doorItem.localZ = closedCenterZ + (1.0f - frame.doorClosedFraction) * 1.92
         }
 
         applyCameraRelativeTransforms(playerWorldX, playerWorldY, playerWorldZ)
-        return seedSwapped
+        return transitController.completedTransits > prevCommitted
+    }
+
+    private fun handleTransitCommitted(event: TransitCommitEvent) {
+        worldSeed = event.expeditionSeed
+        progressionState = progressionState.copy(
+            completedTransits = event.completedTransits,
+            visitedChunkCount = progressionState.visitedChunkCount + streamer.chunkEntities.size
+        )
+        topologyAuditReport = ChunkLayoutGenerator.verifyNeighborhood(
+            seeds = listOf(worldSeed, worldSeed xor 0x9E3779B97F4A7C15UL.toLong(), 0x13572468L)
+        )
+        logTopologyAudit(topologyAuditReport)
+        passingTunnelLights.forEach { it.worldZ = 220.0 }
+        worldColliderCache.invalidate()
+        trainColliderCache.invalidate()
+        onTransitCommitted?.invoke(event)
+    }
+
+    private fun syncDoorLockInvalidation() {
+        val nowLocked = doorsLocked
+        if (nowLocked != lastDoorsLocked) {
+            lastDoorsLocked = nowLocked
+            worldColliderCache.invalidate()
+            trainColliderCache.invalidate()
+        }
+    }
+
+    private fun nextMetroMainStation(currentId: String): String {
+        val mainStations = RouteGraph.majorStations.map { it.id }
+        val idx = mainStations.indexOf(currentId)
+        return if (idx < 0 || mainStations.isEmpty()) {
+            "CENTRAL_METRO_STATION"
+        } else {
+            mainStations[(idx + 1) % mainStations.size]
+        }
+    }
+
+    private fun buildProceduralTunnelChunkForStaging(
+        coord: ChunkCoord,
+        seed: Long,
+        tier: RenderTier
+    ): Triple<ChunkLayout, ChunkBuildOutput, Long>? = runCatching {
+        val layout = ChunkLayoutGenerator.generateChunkLayout(coord, seed, worldBlueprint, tier)
+        layout.lockedDoors.forEach { door ->
+            lockedDoorStates.putIfAbsent(door.doorId, door.isLocked)
+        }
+        val built = ChunkGeometryBuilder.buildTunnelChunkGeometry(
+            engine = engine,
+            scene = scene,
+            materials = materials,
+            layout = layout,
+            lockedDoorStates = lockedDoorStates,
+            attachToScene = false
+        )
+        Triple(layout, built, seed)
+    }.getOrElse { err ->
+        Log.e(TAG, "Staging failed for chunk $coord: ${err.message}", err)
+        null
     }
 
     private fun validateStagedChunks(): Boolean {
         if (stagedChunks.size < 9) return false
-        val chunk00 = stagedChunks[ChunkCoord(0, 0)] ?: return false
-        val chunk0M1 = stagedChunks[ChunkCoord(0, -1)] ?: return false
-        if (chunk00.entities.isEmpty() || chunk00.colliders.isEmpty()) return false
-        if (chunk0M1.entities.isEmpty() || chunk0M1.colliders.isEmpty()) return false
-        return stagedChunks.entries.all { (coord, data) ->
+        val c00 = stagedChunks[ChunkCoord(0, 0)]?.second ?: return false
+        val c0M1 = stagedChunks[ChunkCoord(0, -1)]?.second ?: return false
+        if (c00.entities.isEmpty() || c00.colliders.isEmpty()) return false
+        if (c0M1.entities.isEmpty() || c0M1.colliders.isEmpty()) return false
+        return stagedChunks.entries.all { (coord, triple) ->
             val allExcluded = (0 until ChunkLayoutGenerator.GRID_DIM).all { gx ->
                 (0 until ChunkLayoutGenerator.GRID_DIM).all { gz ->
                     ChunkLayoutGenerator.isCellExcluded(coord.cx, coord.cz, gx, gz)
                 }
             }
-            allExcluded || (data.entities.isNotEmpty() && data.colliders.isNotEmpty())
+            allExcluded || (triple.second.entities.isNotEmpty() && triple.second.colliders.isNotEmpty())
         }
-    }
-
-    private fun commitStagedWorld() {
-        chunkEntities.values.forEach { destroyRenderEntities(it) }
-        chunkEntities.clear()
-        chunkColliders.clear()
-        chunkLayouts.clear()
-        lockedDoorStates.clear()
-        tunnelLightAnchors.clear()
-
-        worldSeed = pendingSeed
-        topologyAuditReport = ChunkLayoutGenerator.verifyNeighborhood(
-            seeds = listOf(worldSeed, worldSeed xor 0x9E3779B97F4A7C15UL.toLong(), 0x13572468L)
-        )
-        logTopologyAudit(topologyAuditReport)
-
-        stagedChunks.forEach { (coord, data) ->
-            data.entities.forEach { scene.addEntity(it.entity) }
-            chunkEntities[coord] = data.entities
-            chunkColliders[coord] = data.colliders
-            chunkLayouts[coord] = data.layout
-            tunnelLightAnchors[coord] = data.lightAnchors
-        }
-        stagedChunks.clear()
-        lastStreamChunkX = 0
-        lastStreamChunkZ = 0
     }
 
     private fun clearStagedChunks() {
         stagedBuildQueue.clear()
-        stagedChunks.values.forEach { data ->
-            data.entities.forEach { item ->
+        stagedChunks.values.forEach { (_, built, _) ->
+            built.entities.forEach { item ->
                 engine.destroyEntity(item.entity)
                 EntityManager.get().destroy(item.entity)
                 item.mesh.destroy(engine)
@@ -477,11 +579,7 @@ class WorldChunkManager(
 
     private fun loadTrainGlbModel(): Boolean {
         return runCatching {
-            val bytes = assetManager.open("models/subway_car.glb").use { it.readBytes() }
-            val buffer = ByteBuffer.allocateDirect(bytes.size).apply {
-                put(bytes)
-                flip()
-            }
+            val buffer = SubwayCarAssetCache.getOrLoad(assetManager) ?: return false
             val provider = UbershaderProvider(engine)
             val loader = AssetLoader(engine, provider, EntityManager.get())
             val resLoader = ResourceLoader(engine)
@@ -496,8 +594,6 @@ class WorldChunkManager(
             asset.releaseSourceData()
             scene.addEntities(asset.entities)
 
-            // Object_7 is the merged SubwayCar_Door_Main doors; Object_6 is coplanar normal-less doorway sill quads.
-            // Detach both cleanly so doorways are open and animated procedural steel doors handle transit lock.
             val mergedDoorEntities = asset.getEntitiesByName("Object_7")
             if (mergedDoorEntities.isNotEmpty()) {
                 scene.removeEntities(mergedDoorEntities)
@@ -508,8 +604,6 @@ class WorldChunkManager(
                 scene.removeEntities(doorSillEntities)
             }
 
-            // Disable self-shadow casting on thin double-sided glTF shells to eliminate diagonal spot-shadow acne;
-            // world pillars and animated doors still cast shadows onto the train.
             val rm = engine.renderableManager
             for (entity in asset.entities) {
                 val rInst = rm.getInstance(entity)
@@ -534,13 +628,8 @@ class WorldChunkManager(
                 trainGlbRotY = 0f
                 rawWidth = rawSizeX
             }
-
             val widthScale = TRAIN_TARGET_WIDTH / rawWidth
-            trainGlbScale = if (rawSizeY * widthScale > 7.5f) {
-                7.2f / rawSizeY
-            } else {
-                widthScale
-            }
+            trainGlbScale = if (rawSizeY * widthScale > 7.5f) 7.2f / rawSizeY else widthScale
             trainGlbCenterX = center[0]
             trainGlbMinY = center[1] - half[1]
             trainGlbCenterZ = center[2]
@@ -550,35 +639,24 @@ class WorldChunkManager(
             resourceLoader = resLoader
             trainGlbAsset = asset
 
-            val scaledHeight = rawSizeY * trainGlbScale
-            val scaledLength = (if (rawSizeX > rawSizeZ) rawSizeX else rawSizeZ) * trainGlbScale
-            val trainMaxY = TRAIN_ORIGIN_Y + scaledHeight
-            val carFloorY = TRAIN_ORIGIN_Y + CAR_FLOOR_OFFSET_Y
-            Log.i(
-                TAG,
-                "subway_car.glb audit: raw=(${rawSizeX}x${rawSizeY}x${rawSizeZ}), " +
-                    "scaled=($TRAIN_TARGET_WIDTH x $scaledHeight x $scaledLength), carFloorY=$carFloorY, " +
-                    "trainMaxY=$trainMaxY, ceilingClearance=${9.20 - trainMaxY}"
-            )
-
+            Log.i(TAG, "Loaded train GLB from cache: ${SubwayCarAssetCache.debugSummary()}")
             buildTrainInteriorPropsAndColliders()
             true
         }.getOrElse { err ->
-            Log.e(TAG, "Failed to load models/subway_car.glb, falling back to procedural car", err)
+            Log.e(TAG, "Failed to create FilamentAsset for subway_car.glb, using fallback", err)
             false
         }
     }
 
     private fun buildTrainInteriorPropsAndColliders() {
-        // 1. Procedural animated sliding doors (+X platform side) + fixed closed steel doors (-X wall side)
-        // Positioned inside the wall cavity (lx = ±1.98, 6cm thick) so pocketed doors never Z-fight inner walls (1.87..1.92)
+        // Outer doorway bays (-16.83..-15.03, 15.03..16.83) = 1.80 m;
+        // Inner doorway bays (-4.86..-3.07, 3.07..4.86) = 1.79 m.
         DOORWAY_BAYS_Z.forEach { (zMin, zMax) ->
             val centerZ = (zMin + zMax) * 0.5
             val bayWidth = (zMax - zMin).toFloat() + 0.14f
             val platformDoorMesh = MeshGenerator.buildSingleBox(engine, 0.06f, 2.48f, bayWidth, 0.45f)
             val platformDoorEnt = createRenderable(platformDoorMesh, materials.railMetalInstance, castShadows = false)
-            val attached = TrainAttachedEntity(platformDoorEnt, platformDoorMesh, 1.98, 1.78, centerZ + 1.92)
-            trainSlidingDoors.add(attached to centerZ)
+            trainSlidingDoors.add(TrainAttachedEntity(platformDoorEnt, platformDoorMesh, 1.98, 1.78, centerZ + 1.92) to centerZ)
 
             val offSideDoorMesh = MeshGenerator.buildSingleBox(engine, 0.06f, 2.48f, bayWidth, 0.45f)
             val offSideDoorEnt = createRenderable(offSideDoorMesh, materials.railMetalInstance, castShadows = false)
@@ -587,7 +665,6 @@ class WorldChunkManager(
             trainDoorColliders.add(AabbCollider(1.66, 2.08, zMin - 0.06, zMax + 0.06, "train_door_bay"))
         }
 
-        // 2. Car 1 Transit Control Console at North bulkhead (localZ = -18.0)
         val consoleBodyMesh = MeshGenerator.buildSingleBox(engine, 1.90f, 1.08f, 0.72f, 0.6f)
         val consoleBodyEnt = createRenderable(consoleBodyMesh, materials.railMetalInstance, castShadows = true)
         trainAttachedStatics.add(TrainAttachedEntity(consoleBodyEnt, consoleBodyMesh, 0.0, 1.08, -18.0))
@@ -596,8 +673,6 @@ class WorldChunkManager(
         val consoleScreenEnt = createRenderable(consoleScreenMesh, materials.fluorescentInstance, castShadows = false)
         trainAttachedStatics.add(TrainAttachedEntity(consoleScreenEnt, consoleScreenMesh, 0.0, 1.54, -17.62))
 
-        // 3. Train-local collision boundaries aligned to 4.25m x 39.4m subway_car.glb (interior width ~3.74m)
-        // Left (-X) continuous carriage wall & Right (+X) wall segments around the 4 open 1.80m doorways
         trainStaticColliders.add(AabbCollider(-2.10, -1.75, -19.20, 19.20, "train_west_wall"))
         trainStaticColliders.add(AabbCollider(1.75, 2.10, -19.20, -16.87, "train_east_seg1"))
         trainStaticColliders.add(AabbCollider(1.75, 2.10, -14.99, -4.90, "train_east_seg2"))
@@ -605,352 +680,17 @@ class WorldChunkManager(
         trainStaticColliders.add(AabbCollider(1.75, 2.10, 4.90, 14.99, "train_east_seg4"))
         trainStaticColliders.add(AabbCollider(1.75, 2.10, 16.87, 19.20, "train_east_seg5"))
 
-        // North Car 1 bulkhead + Transit Console & South Car 2 bulkhead
         trainStaticColliders.add(AabbCollider(-1.85, 1.85, -19.20, -17.55, "train_car1_console"))
         trainStaticColliders.add(AabbCollider(-1.85, 1.85, 18.45, 19.20, "train_car2_bulkhead"))
 
-        // Longitudinal passenger seats (leaving spacious 2.16m-wide center aisle for 8 players)
         trainStaticColliders.add(AabbCollider(-1.76, -1.08, -14.70, -5.20, "train_seat_w_n"))
         trainStaticColliders.add(AabbCollider(1.08, 1.76, -14.70, -5.20, "train_seat_e_n"))
         trainStaticColliders.add(AabbCollider(-1.76, -1.08, 5.20, 14.70, "train_seat_w_s"))
         trainStaticColliders.add(AabbCollider(1.08, 1.76, 5.20, 14.70, "train_seat_e_s"))
 
-        // Center accordion gangway narrowing (z in [-1.10, 1.10], 1.92m clear walkway)
         trainStaticColliders.add(AabbCollider(-1.80, -0.96, -1.10, 1.10, "train_gangway_w"))
         trainStaticColliders.add(AabbCollider(0.96, 1.80, -1.10, 1.10, "train_gangway_e"))
-    }
-
-    private fun applyCameraRelativeTransforms(camX: Double, camY: Double, camZ: Double) {
-        val tm = engine.transformManager
-        val matrix = FloatArray(16)
-        val pose = currentTrainPose
-
-        fun updateWorldEntity(item: WorldRenderEntity) {
-            val inst = tm.getInstance(item.entity)
-            if (inst == 0) return
-            val relX = (item.worldX - camX).toFloat()
-            val relY = (item.worldY - camY).toFloat()
-            val relZ = (item.worldZ - camZ).toFloat()
-            setTranslationMatrix(matrix, relX, relY, relZ)
-            tm.setTransform(inst, matrix)
-        }
-
-        fun updateTrainAttached(item: TrainAttachedEntity) {
-            val inst = tm.getInstance(item.entity)
-            if (inst == 0) return
-            val c = cos(pose.yawRad.toDouble())
-            val s = sin(pose.yawRad.toDouble())
-            val wx = pose.originX + c * item.localX + s * item.localZ
-            val wz = pose.originZ - s * item.localX + c * item.localZ
-            val relX = (wx - camX).toFloat() + pose.swayOffsetX
-            val relY = (pose.originY + item.localY - camY).toFloat()
-            val relZ = (wz - camZ).toFloat()
-            setYawTranslationMatrix(matrix, relX, relY, relZ, pose.yawRad)
-            tm.setTransform(inst, matrix)
-        }
-
-        trainGlbAsset?.let { asset ->
-            val rootInst = tm.getInstance(asset.root)
-            if (rootInst != 0) {
-                val tx = (pose.originX - camX).toFloat() + pose.swayOffsetX
-                val ty = (pose.originY - camY).toFloat()
-                val tz = (pose.originZ - camZ).toFloat()
-                setTrainTransformMatrix(
-                    out = matrix,
-                    tx = tx,
-                    ty = ty,
-                    tz = tz,
-                    rotY = trainGlbRotY + pose.yawRad,
-                    scale = trainGlbScale,
-                    pivotX = -trainGlbCenterX,
-                    pivotY = -trainGlbMinY,
-                    pivotZ = -trainGlbCenterZ
-                )
-                tm.setTransform(rootInst, matrix)
-            }
-        }
-
-        staticEntities.forEach { updateWorldEntity(it) }
-        trainAttachedStatics.forEach { updateTrainAttached(it) }
-        trainSlidingDoors.forEach { (doorItem, _) -> updateTrainAttached(doorItem) }
-        passingTunnelLights.forEach { updateWorldEntity(it) }
-        chunkEntities.values.forEach { list ->
-            list.forEach { updateWorldEntity(it) }
-        }
-    }
-
-    private fun updateChunkStreaming(playerX: Double, playerZ: Double, forceRebuild: Boolean) {
-        val currentCx = floor((playerX - TUNNEL_ORIGIN_X) / CHUNK_SIZE).toInt()
-        val currentCz = floor((playerZ - TUNNEL_ORIGIN_Z) / CHUNK_SIZE).toInt()
-
-        if (!forceRebuild && currentCx == lastStreamChunkX && currentCz == lastStreamChunkZ) {
-            return
-        }
-        lastStreamChunkX = currentCx
-        lastStreamChunkZ = currentCz
-
-        val desiredChunks = HashSet<ChunkCoord>()
-        for (dx in -1..1) {
-            for (dz in -1..1) {
-                desiredChunks.add(ChunkCoord(currentCx + dx, currentCz + dz))
-            }
-        }
-
-        val iterator = chunkEntities.entries.iterator()
-        while (iterator.hasNext()) {
-            val entry = iterator.next()
-            if (forceRebuild || entry.key !in desiredChunks) {
-                destroyRenderEntities(entry.value)
-                chunkColliders.remove(entry.key)
-                chunkLayouts.remove(entry.key)
-                tunnelLightAnchors.remove(entry.key)
-                iterator.remove()
-            }
-        }
-
-        for (coord in desiredChunks) {
-            if (coord !in chunkEntities) {
-                val data = buildProceduralTunnelChunkData(coord, worldSeed, attachToScene = true)
-                chunkEntities[coord] = data.entities
-                chunkColliders[coord] = data.colliders
-                chunkLayouts[coord] = data.layout
-                tunnelLightAnchors[coord] = data.lightAnchors
-            }
-        }
-    }
-
-    private fun buildFallbackTrainHq() {
-        val metalBatch = MeshBatchBuilder()
-        val floorBatch = MeshBatchBuilder()
-        val lightBatch = MeshBatchBuilder()
-
-        floorBatch.addBox(-3.90f, -0.10f, 0f, 4.25f, 0.20f, 38.0f, 0.45f)
-        metalBatch.addBox(-3.90f, 3.65f, 0f, 4.25f, 0.20f, 38.0f, 0.45f)
-        metalBatch.addBox(-3.90f, 1.78f, 19.0f, 4.25f, 3.55f, 0.22f, 0.5f)
-        metalBatch.addBox(-3.90f, 1.78f, -19.0f, 4.25f, 3.55f, 0.22f, 0.5f)
-        metalBatch.addBox(-6.02f, 1.78f, 0f, 0.20f, 3.55f, 38.0f, 0.5f)
-        lightBatch.addBox(-3.90f, 3.52f, -12.0f, 0.28f, 0.06f, 2.6f, 1.0f)
-        lightBatch.addBox(-3.90f, 3.52f, 0.0f, 0.28f, 0.06f, 2.6f, 1.0f)
-        lightBatch.addBox(-3.90f, 3.52f, 12.0f, 0.28f, 0.06f, 2.6f, 1.0f)
-
-        addStaticBatch(metalBatch, materials.rustedMetalInstance, castShadows = true)
-        addStaticBatch(floorBatch, materials.concreteFloorInstance, castShadows = false)
-        addStaticBatch(lightBatch, materials.emergencyLightInstance, castShadows = false)
-        buildTrainInteriorPropsAndColliders()
-    }
-
-    private fun buildCentralMetroStation() {
-        val concreteBatch = MeshBatchBuilder()
-        val floorBatch = MeshBatchBuilder()
-        val tileBatch = MeshBatchBuilder()
-        val pipeBatch = MeshBatchBuilder()
-        val railBatch = MeshBatchBuilder()
-        val fluorescentBatch = MeshBatchBuilder()
-        val emergencyBatch = MeshBatchBuilder()
-
-        // 1. VAST Multi-Player Station Concourse Floor: x in [-1.5, 42.5] (44m wide), z in [-36.0, 36.0] (72m long), top y = 0.0
-        floorBatch.addBox(20.5f, -0.15f, 0f, 44.0f, 0.30f, 72.0f, 0.32f)
-
-        // Recessed platform concrete overhang wall at x = -1.50, leaving a true 27.5cm gap to train side (x = -1.775)
-        concreteBatch.addBox(-1.62f, -0.39f, 0f, 0.24f, 0.78f, 72.0f, 0.5f)
-        railBatch.addBox(-1.46f, 0.005f, 0f, 0.10f, 0.02f, 72.0f, 0.8f)
-
-        // 2. Cavernous Subterranean Track Pit & Ribbed Cave Tunnel Structure (x in [-12.5, -1.5], z in [-76.0, 76.0])
-        // Track bed floor (y_top = -0.78) & heavy outer cave retaining wall (x = -12.5)
-        concreteBatch.addBox(-7.0f, -0.93f, 0f, 11.2f, 0.30f, 152.0f, 0.32f)
-        concreteBatch.addBox(-12.5f, 4.20f, 0f, 0.60f, 10.60f, 152.0f, 0.28f)
-
-        // North & South Track Tunnel Cave Enclosures (trimmed cleanly at z = +-36.36 so corner concrete piers eliminate Z-fighting)
-        concreteBatch.addBox(-1.50f, 3.40f, -56.18f, 0.45f, 8.60f, 39.64f, 0.3f)
-        concreteBatch.addBox(-1.50f, 3.40f, 56.18f, 0.45f, 8.60f, 39.64f, 0.3f)
-        concreteBatch.addBox(-1.50f, 4.15f, -36.18f, 0.48f, 10.10f, 0.36f, 0.35f)
-        concreteBatch.addBox(-1.50f, 4.15f, 36.18f, 0.48f, 10.10f, 0.36f, 0.35f)
-        concreteBatch.addBox(-7.0f, 7.10f, -56.0f, 11.4f, 0.50f, 40.0f, 0.3f)
-        concreteBatch.addBox(-7.0f, 7.10f, 56.0f, 11.4f, 0.50f, 40.0f, 0.3f)
-        concreteBatch.addBox(-7.0f, 3.40f, -76.0f, 11.4f, 8.60f, 0.60f, 0.3f)
-        concreteBatch.addBox(-7.0f, 3.40f, 76.0f, 11.4f, 8.60f, 0.60f, 0.3f)
-
-        // Ribbed Tunnel Cave Arches, Buttresses & Signal Lights along the entire 144m track cavern (both North/Right & South/Left)
-        for (rz in -72..72 step 6) {
-            val fz = rz.toFloat()
-            // Heavy vertical cave rib column & sloped upper haunch on -X cave wall
-            concreteBatch.addBox(-11.7f, 4.20f, fz, 1.10f, 9.80f, 0.85f, 0.4f)
-            concreteBatch.addBox(-10.4f, 7.90f, fz, 2.20f, 1.60f, 0.85f, 0.4f)
-            concreteBatch.addBox(-11.4f, 0.45f, fz, 1.60f, 2.40f, 1.05f, 0.4f)
-
-            // Overhead ribbed cave arch beam spanning across the track shaft
-            val beamY = if (rz < -36 || rz > 36) 6.55f else 8.65f
-            concreteBatch.addBox(-7.0f, beamY, fz, 11.0f, 0.75f, 0.75f, 0.4f)
-
-            // Deep tunnel bore portal columns & emergency red/amber signals beyond platform ends
-            if (rz < -36 || rz > 36) {
-                concreteBatch.addBox(-1.95f, 3.40f, fz, 0.65f, 7.20f, 0.80f, 0.4f)
-                if (rz % 12 == 0) {
-                    emergencyBatch.addBox(-11.05f, 2.60f, fz, 0.14f, 0.42f, 0.24f, 1.0f)
-                }
-            }
-        }
-
-        // Trackside heavy conduits running full 148m along -X cave wall & ceiling
-        pipeBatch.addCylinder(-11.05f, 5.20f, 0f, 0.22f, 148.0f, Axis.Z, 10, 0.4f)
-        pipeBatch.addCylinder(-11.05f, 4.55f, 0f, 0.14f, 148.0f, Axis.Z, 8, 0.4f)
-        pipeBatch.addCylinder(-7.0f, 6.05f, -56.0f, 0.16f, 40.0f, Axis.Z, 8, 0.4f)
-        pipeBatch.addCylinder(-7.0f, 6.05f, 56.0f, 0.16f, 40.0f, Axis.Z, 8, 0.4f)
-
-        // Steel railway tracks centered beneath TRAIN_ORIGIN_X = -3.90 (top at y = -0.56)
-        railBatch.addBox(-4.84f, -0.67f, 0f, 0.12f, 0.22f, 148.0f, 1.0f)
-        railBatch.addBox(-2.96f, -0.67f, 0f, 0.12f, 0.22f, 148.0f, 1.0f)
-        for (zTie in -72..72 step 2) {
-            concreteBatch.addBox(-3.90f, -0.73f, zTie.toFloat(), 3.0f, 0.10f, 0.30f, 0.8f)
-        }
-
-        // 3. Vaulted Concourse Roof Slab (9.20m ceiling!) & Transverse Structural Roof Girders
-        concreteBatch.addBox(15.0f, 9.45f, 0f, 56.0f, 0.50f, 72.0f, 0.25f)
-        for (gz in -36..36 step 12) {
-            concreteBatch.addBox(20.5f, 8.75f, gz.toFloat(), 44.0f, 0.90f, 0.85f, 0.35f)
-        }
-
-        // 4. Vast Outer Tiled Concourse Walls (9.20m tall) with Bulkhead Collars (6.0 x 4.8m -> 4.4 x 3.6m)
-        // East Station Tiled Wall (x = 42.5) with East Tunnel Portal (z in [-2.2, 2.2], height 3.6m)
-        tileBatch.addBox(42.68f, 4.60f, -19.5f, 0.36f, 9.20f, 33.0f, 0.35f)
-        tileBatch.addBox(42.68f, 4.60f, 19.5f, 0.36f, 9.20f, 33.0f, 0.35f)
-        tileBatch.addBox(42.68f, 7.00f, 0f, 0.36f, 4.40f, 6.0f, 0.35f)
-        // East Portal concrete cheek walls (0.8m each side) + 1.2m lintel header + rusted-metal trim collar
-        concreteBatch.addBox(42.55f, 4.20f, 0f, 0.70f, 1.20f, 6.0f, 0.4f)
-        concreteBatch.addBox(42.55f, 1.80f, -2.60f, 0.70f, 3.60f, 0.80f, 0.4f)
-        concreteBatch.addBox(42.55f, 1.80f, 2.60f, 0.70f, 3.60f, 0.80f, 0.4f)
-        pipeBatch.addBox(42.55f, 1.80f, -2.25f, 0.76f, 3.60f, 0.12f, 0.5f)
-        pipeBatch.addBox(42.55f, 1.80f, 2.25f, 0.76f, 3.60f, 0.12f, 0.5f)
-        pipeBatch.addBox(42.55f, 3.65f, 0f, 0.76f, 0.14f, 4.62f, 0.5f)
-
-        // North Station Wall (z = -36.0) starting cleanly at x = -1.26f next to the concrete corner pier
-        tileBatch.addBox(7.87f, 4.60f, -36.18f, 18.26f, 9.20f, 0.36f, 0.35f)
-        tileBatch.addBox(32.75f, 4.60f, -36.18f, 19.5f, 9.20f, 0.36f, 0.35f)
-        tileBatch.addBox(20.0f, 7.00f, -36.18f, 6.0f, 4.40f, 0.36f, 0.35f)
-        // North Portal concrete cheek walls (0.8m each side) + 1.2m lintel header + rusted-metal trim collar
-        concreteBatch.addBox(20.0f, 4.20f, -36.05f, 6.0f, 1.20f, 0.70f, 0.4f)
-        concreteBatch.addBox(17.40f, 1.80f, -36.05f, 0.80f, 3.60f, 0.70f, 0.4f)
-        concreteBatch.addBox(22.60f, 1.80f, -36.05f, 0.80f, 3.60f, 0.70f, 0.4f)
-        pipeBatch.addBox(17.75f, 1.80f, -36.05f, 0.12f, 3.60f, 0.76f, 0.5f)
-        pipeBatch.addBox(22.25f, 1.80f, -36.05f, 0.12f, 3.60f, 0.76f, 0.5f)
-        pipeBatch.addBox(20.0f, 3.65f, -36.05f, 4.62f, 0.14f, 0.76f, 0.5f)
-
-        // Wrapped Station North Portal Connector Corridor (x = 20.0, z = -36.0 -> (20.0, -48.0) -> (42.5, -48.0))
-        // Meets Chunk(0, -1) cell (0, 3) West portal at (x = 42.5, z = -48.0) flush and clear of the track cave.
-        ChunkGeometryBuilder.addTunnelSegment(
-            cx = 20.0f, cz = -40.9f, length = 9.8f, alongZ = true, halfW = 2.2f,
-            floorBatch = floorBatch, concreteBatch = concreteBatch,
-            tileBatch = tileBatch, pipeBatch = pipeBatch, lightBatch = fluorescentBatch,
-            waterBatch = null,
-            colliders = staticWorldColliders, lights = stationLightAnchors,
-            originWorldX = 0.0, originWorldZ = 0.0,
-            openNorth = true, openSouth = true, openEast = false, openWest = false
-        )
-        floorBatch.addBox(20.0f, -0.15f, -48.0f, 5.1f, 0.30f, 5.1f, 0.4f)
-        concreteBatch.addBox(20.0f, 3.75f, -48.0f, 5.1f, 0.30f, 5.1f, 0.4f)
-        tileBatch.addBox(20.0f, 1.80f, -50.375f, 4.4f, 3.60f, 0.35f, 0.4f)
-        tileBatch.addBox(17.625f, 1.80f, -48.0f, 0.35f, 3.60f, 4.4f, 0.4f)
-        fluorescentBatch.addBox(20.0f, 3.55f, -48.0f, 0.8f, 0.06f, 0.8f, 1.0f)
-        stationLightAnchors.add(Triple(20.0, 3.15, -48.0))
-        staticWorldColliders.add(AabbCollider(17.8, 22.2, -50.55, -50.2, "north_corner_n"))
-        staticWorldColliders.add(AabbCollider(17.45, 17.8, -50.2, -45.8, "north_corner_w"))
-        ChunkGeometryBuilder.addTunnelSegment(
-            cx = 32.35f, cz = -48.0f, length = 20.3f, alongZ = false, halfW = 2.2f,
-            floorBatch = floorBatch, concreteBatch = concreteBatch,
-            tileBatch = tileBatch, pipeBatch = pipeBatch, lightBatch = fluorescentBatch,
-            waterBatch = null,
-            colliders = staticWorldColliders, lights = stationLightAnchors,
-            originWorldX = 0.0, originWorldZ = 0.0,
-            openNorth = false, openSouth = false, openEast = true, openWest = true
-        )
-
-        // South Station Wall (z = 36.0) starting cleanly at x = -1.26f next to the concrete corner pier
-        tileBatch.addBox(20.62f, 4.60f, 36.18f, 43.76f, 9.20f, 0.36f, 0.35f)
-
-        // 5. Monumental Concourse Pillars (widely spaced 15m across X, 12m along Z)
-        val pillarZPositions = listOf(-24.0f, -12.0f, 0.0f, 12.0f, 24.0f)
-        for (pz in pillarZPositions) {
-            for (px in listOf(11.5f, 27.5f)) {
-                concreteBatch.addBox(px, 4.60f, pz, 1.15f, 9.20f, 1.15f, 0.45f)
-                concreteBatch.addBox(px, 0.35f, pz, 1.45f, 0.70f, 1.45f, 0.45f)
-                concreteBatch.addBox(px, 8.70f, pz, 1.55f, 0.70f, 1.55f, 0.45f)
-                staticWorldColliders.add(
-                    AabbCollider(px - 0.72, px + 0.72, pz - 0.72, pz + 0.72, "pillar")
-                )
-            }
-        }
-
-        // Concourse Bench/Planter Islands + Portal Ceiling Signage Frames
-        for (bz in listOf(-18.0f, 18.0f)) {
-            concreteBatch.addBox(19.5f, 0.50f, bz, 1.4f, 1.0f, 6.0f, 0.5f)
-            staticWorldColliders.add(AabbCollider(18.8, 20.2, bz - 3.0, bz + 3.0, "concourse_island"))
-            ChunkGeometryBuilder.addBenchProp(18.3f, 0f, bz, alongX = false, concreteBatch = concreteBatch, metalBatch = pipeBatch)
-            ChunkGeometryBuilder.addBenchProp(20.7f, 0f, bz, alongX = false, concreteBatch = concreteBatch, metalBatch = pipeBatch)
-            staticWorldColliders.add(AabbCollider(17.95, 18.65, bz - 1.15, bz + 1.15, "station_bench"))
-            staticWorldColliders.add(AabbCollider(20.35, 21.05, bz - 1.15, bz + 1.15, "station_bench"))
-        }
-        ChunkGeometryBuilder.addCeilingSignProp(40.2f, 4.30f, 0f, spanAlongZ = true, ceilingY = 9.20f, metalBatch = pipeBatch, glowBatch = fluorescentBatch)
-        ChunkGeometryBuilder.addCeilingSignProp(20.0f, 4.30f, -33.7f, spanAlongZ = false, ceilingY = 9.20f, metalBatch = pipeBatch, glowBatch = fluorescentBatch)
-
-        // 6. Overhead Industrial Pipes & Conduits across the 9.2m ceiling
-        pipeBatch.addCylinder(3.2f, 8.20f, 0f, 0.20f, 71.0f, Axis.Z, 10, 0.4f)
-        pipeBatch.addCylinder(3.9f, 8.38f, 0f, 0.13f, 71.0f, Axis.Z, 8, 0.4f)
-        pipeBatch.addCylinder(39.8f, 8.10f, 0f, 0.22f, 71.0f, Axis.Z, 10, 0.4f)
-        pipeBatch.addCylinder(20.5f, 8.45f, -24.0f, 0.16f, 43.0f, Axis.X, 8, 0.4f)
-        pipeBatch.addCylinder(20.5f, 8.45f, 24.0f, 0.16f, 43.0f, Axis.X, 8, 0.4f)
-
-        // 7. Overhead Fluorescent Tube Fixtures + Light Anchors distributed across the vast hall & track apron
-        val lightPositions = listOf(
-            Triple(5.0, 8.55, -24.0),
-            Triple(5.0, 8.55, -8.0),
-            Triple(5.0, 8.55, 8.0),
-            Triple(5.0, 8.55, 24.0),
-            Triple(19.5, 8.55, -24.0),
-            Triple(19.5, 8.55, -8.0),
-            Triple(19.5, 8.55, 8.0),
-            Triple(19.5, 8.55, 24.0),
-            Triple(35.0, 8.55, -16.0),
-            Triple(35.0, 8.55, 0.0),
-            Triple(35.0, 8.55, 16.0),
-            Triple(-1.5, 6.20, -16.0),
-            Triple(-1.5, 6.20, 0.0),
-            Triple(-1.5, 6.20, 16.0)
-        )
-        lightPositions.forEach { (lx, ly, lz) ->
-            fluorescentBatch.addBox(lx.toFloat(), ly.toFloat(), lz.toFloat(), 0.28f, 0.10f, 3.2f, 1.0f)
-            pipeBatch.addBox(lx.toFloat(), (ly + 0.10).toFloat(), lz.toFloat(), 0.42f, 0.10f, 3.4f, 0.8f)
-            val anchorY = if (lx < 0.0) ly - 1.2 else ly - 1.8
-            stationLightAnchors.add(Triple(lx, anchorY, lz))
-        }
-
-        addStaticBatch(concreteBatch, materials.concreteInstance, castShadows = true)
-        addStaticBatch(floorBatch, materials.concreteFloorInstance, castShadows = false)
-        addStaticBatch(tileBatch, materials.tileWallInstance, castShadows = true)
-        addStaticBatch(pipeBatch, materials.rustedMetalInstance, castShadows = true)
-        addStaticBatch(railBatch, materials.railMetalInstance, castShadows = false)
-        addStaticBatch(fluorescentBatch, materials.fluorescentInstance, castShadows = false)
-        addStaticBatch(emergencyBatch, materials.emergencyLightInstance, castShadows = false)
-
-        // Segmented Platform-Edge Colliders at x = -1.50 leaving 4 wide 1.80m doorway gaps
-        staticWorldColliders.add(AabbCollider(-1.82, -1.48, -36.20, -16.87, "platform_edge_1"))
-        staticWorldColliders.add(AabbCollider(-1.82, -1.48, -14.99, -4.90, "platform_edge_2"))
-        staticWorldColliders.add(AabbCollider(-1.82, -1.48, -3.03, 3.03, "platform_edge_3"))
-        staticWorldColliders.add(AabbCollider(-1.82, -1.48, 4.90, 14.99, "platform_edge_4"))
-        staticWorldColliders.add(AabbCollider(-1.82, -1.48, 16.87, 36.20, "platform_edge_5"))
-
-        // Platform doorway barriers active only when Transit doors are locked
-        DOORWAY_BAYS_Z.forEach { (zMin, zMax) ->
-            dockedPlatformBarrierColliders.add(AabbCollider(-1.82, -1.48, zMin - 0.06, zMax + 0.06, "platform_door_lock"))
-        }
-
-        // East wall around East Tunnel Portal (z in -2.2..2.2) + cheek wall colliders
-        staticWorldColliders.add(AabbCollider(42.20, 42.90, -36.20, -2.20, "station_east_n"))
-        staticWorldColliders.add(AabbCollider(42.20, 42.90, 2.20, 36.20, "station_east_s"))
-        // North wall around North Tunnel Portal (x in 17.8..22.2) + cheek wall colliders
-        staticWorldColliders.add(AabbCollider(-1.80, 17.80, -36.40, -35.70, "station_north_w"))
-        staticWorldColliders.add(AabbCollider(22.20, 42.90, -36.40, -35.70, "station_north_e"))
-        // South wall
-        staticWorldColliders.add(AabbCollider(-1.80, 42.90, 35.80, 36.40, "station_south"))
+        trainColliderCache.invalidate()
     }
 
     private fun buildTransitPassingLights() {
@@ -962,48 +702,61 @@ class WorldChunkManager(
         }
     }
 
-    private fun buildProceduralTunnelChunkData(
-        coord: ChunkCoord,
-        seed: Long,
-        attachToScene: Boolean
-    ): StagedChunkData {
-        val layout = ChunkLayoutGenerator.generateChunkLayout(coord, seed)
-        layout.lockedDoors.forEach { door ->
-            lockedDoorStates.putIfAbsent(door.doorId, door.isLocked)
+    private fun applyCameraRelativeTransforms(camX: Double, camY: Double, camZ: Double) {
+        val tm = engine.transformManager
+        val matrix = FloatArray(16)
+        val pose = currentTrainPose
+
+        fun updateWorldEntity(item: WorldRenderEntity) {
+            val inst = tm.getInstance(item.entity)
+            if (inst == 0) return
+            setTranslationMatrix(matrix, (item.worldX - camX).toFloat(), (item.worldY - camY).toFloat(), (item.worldZ - camZ).toFloat())
+            tm.setTransform(inst, matrix)
         }
-        val built = ChunkGeometryBuilder.buildTunnelChunkGeometry(
-            engine = engine,
-            scene = scene,
-            materials = materials,
-            layout = layout,
-            lockedDoorStates = lockedDoorStates,
-            attachToScene = attachToScene
-        )
-        return StagedChunkData(
-            layout = layout,
-            entities = built.entities,
-            colliders = built.colliders,
-            lightAnchors = built.lightAnchors
-        )
+
+        fun updateTrainAttached(item: TrainAttachedEntity) {
+            val inst = tm.getInstance(item.entity)
+            if (inst == 0) return
+            val c = cos(pose.yawRad.toDouble())
+            val s = sin(pose.yawRad.toDouble())
+            val wx = pose.originX + c * item.localX + s * item.localZ
+            val wz = pose.originZ - s * item.localX + c * item.localZ
+            setYawTranslationMatrix(
+                matrix,
+                (wx - camX).toFloat() + pose.swayOffsetX,
+                (pose.originY + item.localY - camY).toFloat(),
+                (wz - camZ).toFloat(),
+                pose.yawRad
+            )
+            tm.setTransform(inst, matrix)
+        }
+
+        trainGlbAsset?.let { asset ->
+            val rootInst = tm.getInstance(asset.root)
+            if (rootInst != 0) {
+                setTrainTransformMatrix(
+                    matrix,
+                    (pose.originX - camX).toFloat() + pose.swayOffsetX,
+                    (pose.originY - camY).toFloat(),
+                    (pose.originZ - camZ).toFloat(),
+                    trainGlbRotY + pose.yawRad,
+                    trainGlbScale,
+                    -trainGlbCenterX,
+                    -trainGlbMinY,
+                    -trainGlbCenterZ
+                )
+                tm.setTransform(rootInst, matrix)
+            }
+        }
+
+        staticEntities.forEach(::updateWorldEntity)
+        trainAttachedStatics.forEach(::updateTrainAttached)
+        trainSlidingDoors.forEach { (doorItem, _) -> updateTrainAttached(doorItem) }
+        passingTunnelLights.forEach(::updateWorldEntity)
+        streamer.forEachRenderEntity(::updateWorldEntity)
     }
 
-    private fun addStaticBatch(
-        batch: MeshBatchBuilder,
-        material: MaterialInstance,
-        castShadows: Boolean
-    ) {
-        if (batch.isEmpty) return
-        val mesh = batch.build(engine)
-        val entity = createRenderable(mesh, material, castShadows)
-        staticEntities.add(WorldRenderEntity(entity, mesh, 0.0, 0.0, 0.0, castShadows))
-    }
-
-    private fun createRenderable(
-        mesh: GeneratedMesh,
-        material: MaterialInstance,
-        castShadows: Boolean,
-        addToScene: Boolean = true
-    ): Int {
+    private fun createRenderable(mesh: GeneratedMesh, material: MaterialInstance, castShadows: Boolean): Int {
         val entity = EntityManager.get().create()
         RenderableManager.Builder(1)
             .boundingBox(mesh.boundingBox)
@@ -1012,9 +765,7 @@ class WorldChunkManager(
             .castShadows(castShadows)
             .receiveShadows(true)
             .build(engine, entity)
-        if (addToScene) {
-            scene.addEntity(entity)
-        }
+        scene.addEntity(entity)
         return entity
     }
 
@@ -1035,8 +786,7 @@ class WorldChunkManager(
     }
 
     private fun setYawTranslationMatrix(out: FloatArray, x: Float, y: Float, z: Float, yawRad: Float) {
-        val c = cos(yawRad)
-        val s = sin(yawRad)
+        val c = cos(yawRad); val s = sin(yawRad)
         out[0] = c; out[1] = 0f; out[2] = -s; out[3] = 0f
         out[4] = 0f; out[5] = 1f; out[6] = 0f; out[7] = 0f
         out[8] = s; out[9] = 0f; out[10] = c; out[11] = 0f
@@ -1044,18 +794,10 @@ class WorldChunkManager(
     }
 
     private fun setTrainTransformMatrix(
-        out: FloatArray,
-        tx: Float,
-        ty: Float,
-        tz: Float,
-        rotY: Float,
-        scale: Float,
-        pivotX: Float,
-        pivotY: Float,
-        pivotZ: Float
+        out: FloatArray, tx: Float, ty: Float, tz: Float, rotY: Float, scale: Float,
+        pivotX: Float, pivotY: Float, pivotZ: Float
     ) {
-        val cs = cos(rotY) * scale
-        val sn = sin(rotY) * scale
+        val cs = cos(rotY) * scale; val sn = sin(rotY) * scale
         out[0] = cs; out[1] = 0f; out[2] = -sn; out[3] = 0f
         out[4] = 0f; out[5] = scale; out[6] = 0f; out[7] = 0f
         out[8] = sn; out[9] = 0f; out[10] = cs; out[11] = 0f
@@ -1067,20 +809,17 @@ class WorldChunkManager(
 
     fun destroy() {
         clearStagedChunks()
+        streamer.destroy()
         trainGlbAsset?.let { asset ->
             scene.removeEntities(asset.entities)
             assetLoader?.destroyAsset(asset)
         }
         trainGlbAsset = null
-        resourceLoader?.destroy()
-        resourceLoader = null
-        assetLoader?.destroy()
-        assetLoader = null
-        materialProvider?.destroy()
-        materialProvider = null
+        resourceLoader?.destroy(); resourceLoader = null
+        assetLoader?.destroy(); assetLoader = null
+        materialProvider?.destroy(); materialProvider = null
 
-        destroyRenderEntities(staticEntities)
-        staticEntities.clear()
+        destroyRenderEntities(staticEntities); staticEntities.clear()
         trainAttachedStatics.forEach { item ->
             scene.remove(item.entity)
             engine.destroyEntity(item.entity)
@@ -1095,13 +834,7 @@ class WorldChunkManager(
             item.mesh.destroy(engine)
         }
         trainSlidingDoors.clear()
-
-        destroyRenderEntities(passingTunnelLights)
-        passingTunnelLights.clear()
-        chunkEntities.values.forEach { destroyRenderEntities(it) }
-        chunkEntities.clear()
-        chunkColliders.clear()
-        tunnelLightAnchors.clear()
+        destroyRenderEntities(passingTunnelLights); passingTunnelLights.clear()
     }
 
     companion object {
@@ -1119,6 +852,7 @@ class WorldChunkManager(
         const val TRANSIT_NOSE_SAFETY_MARGIN = 2.0
         const val MAX_TRANSIT_NORTH_DISPLACEMENT = 32.0
 
+        /** Measured doorway bays: outer 1.80 m (-16.83..-15.03, 15.03..16.83), inner 1.79 m (-4.86..-3.07, 3.07..4.86). */
         val DOORWAY_BAYS_Z = listOf(
             -16.83 to -15.03,
             -4.86 to -3.07,

@@ -1,8 +1,13 @@
 package com.example.game
 
 import android.content.Context
+import com.example.world.state.AtomicFileWorldStateIO
+import com.example.world.state.PlayerPoseSnapshot
+import com.example.world.state.WorldStateSnapshot
+import com.example.world.state.WorldStateStore
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 data class SavedExpeditionState(
     val worldSeed: Long = 0x554E4B4EL,
@@ -79,22 +84,93 @@ object SaveStateCodec {
     }
 }
 
-class SaveGameRepository(context: Context) {
+/**
+ * Thin compatibility facade delegating all authoritative persistence to [WorldStateStore].
+ * Migrates any pre-existing SharedPreferences JSON save once on first load.
+ */
+class SaveGameRepository(
+    context: Context,
+    val worldStateStore: WorldStateStore = WorldStateStore(
+        AtomicFileWorldStateIO(File(context.filesDir, STORE_FILENAME))
+    )
+) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun load(): SavedExpeditionState? =
-        SaveStateCodec.decode(prefs.getString(KEY_EXPEDITION_JSON, null))
+    fun load(): SavedExpeditionState? {
+        val loaded = worldStateStore.load()
+        if (loaded.revision > 0L) {
+            return loaded.toLegacyExpeditionState()
+        }
+        // One-time migration from legacy JSON SharedPreferences if present
+        val legacy = SaveStateCodec.decode(prefs.getString(KEY_EXPEDITION_JSON, null))
+        if (legacy != null) {
+            save(legacy)
+            return legacy
+        }
+        return null
+    }
 
     fun save(state: SavedExpeditionState) {
-        prefs.edit().putString(KEY_EXPEDITION_JSON, SaveStateCodec.encode(state)).apply()
+        worldStateStore.update { cur ->
+            cur.copy(
+                persistentWorldSeed = state.worldSeed,
+                expeditionSeed = state.worldSeed,
+                completedTransits = state.completedTransits,
+                bestSector = state.bestSector,
+                totalBreakersRestored = state.totalBreakersRestored,
+                totalExtractions = state.totalExtractions,
+                totalDeaths = state.totalDeaths,
+                discoveredLegacyChunkKeys = LinkedHashSet(state.discoveredChunks),
+                activatedBreakerIds = LinkedHashSet(state.restoredBreakerIds),
+                doorStates = LinkedHashMap(state.lockedDoorStates)
+            )
+        }
+        worldStateStore.saveSync()
+    }
+
+    fun saveTransitCommit(
+        stationId: String,
+        tierIndex: Int,
+        persistentSeed: Long,
+        expeditionSeed: Long,
+        completedTransits: Int,
+        pose: PlayerPoseSnapshot? = null
+    ) {
+        worldStateStore.update { cur ->
+            cur.copy(
+                persistentWorldSeed = persistentSeed,
+                expeditionSeed = expeditionSeed,
+                completedTransits = completedTransits,
+                lastDockedStationId = stationId,
+                lastActiveTierIndex = tierIndex,
+                lastPlayerPose = pose ?: cur.lastPlayerPose,
+                unlockedStationIds = cur.unlockedStationIds + stationId
+            )
+        }
+        worldStateStore.scheduleSaveAsync()
     }
 
     fun clear() {
         prefs.edit().remove(KEY_EXPEDITION_JSON).apply()
+        worldStateStore.clear()
     }
+
+    private fun WorldStateSnapshot.toLegacyExpeditionState(): SavedExpeditionState =
+        SavedExpeditionState(
+            worldSeed = persistentWorldSeed,
+            completedTransits = completedTransits,
+            bestSector = bestSector,
+            totalBreakersRestored = totalBreakersRestored,
+            totalExtractions = totalExtractions,
+            totalDeaths = totalDeaths,
+            discoveredChunks = LinkedHashSet(discoveredLegacyChunkKeys),
+            restoredBreakerIds = LinkedHashSet(activatedBreakerIds),
+            lockedDoorStates = LinkedHashMap(doorStates)
+        )
 
     companion object {
         private const val PREFS_NAME = "project_unknown_save_v1"
         private const val KEY_EXPEDITION_JSON = "expedition_state_json"
+        private const val STORE_FILENAME = "world_state_v1.punk"
     }
 }
