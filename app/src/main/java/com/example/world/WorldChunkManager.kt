@@ -124,6 +124,7 @@ class WorldChunkManager(
     private val trainSlidingDoors = ArrayList<Pair<TrainAttachedEntity, Double>>()
     private val passingTunnelLights = ArrayList<WorldRenderEntity>()
     private val metroKitRenderer = MetroKitRenderer(engine, scene, assetManager)
+    val testModularPreview = com.example.world.render.TestModularPreviewRenderer(engine, scene, assetManager)
     val wrapTelemetry = TransitWrapTelemetry()
     private var stationHiddenForCruise: Boolean = false
     private var stagingSwapStarted: Boolean = false
@@ -815,6 +816,8 @@ class WorldChunkManager(
 
         if (!stationHiddenForCruise) staticEntities.forEach(::updateWorldEntity)
         if (!stationHiddenForCruise) metroKitRenderer.updateTransforms(camX, camY, camZ)
+        testModularPreview.setTemporarilyHidden(stationHiddenForCruise)
+        if (!stationHiddenForCruise) testModularPreview.updateTransforms(camX, camY, camZ)
         if (stationHiddenForCruise) transitCaveModules.forEach(::updateWorldEntity)
         trainAttachedStatics.forEach(::updateTrainAttached)
         trainSlidingDoors.forEach { (doorItem, _) -> updateTrainAttached(doorItem) }
@@ -841,6 +844,7 @@ class WorldChunkManager(
 
     fun destroy() {
         clearStagedChunks()
+        testModularPreview.destroy()
         metroKitRenderer.destroy()
         streamer.destroy()
         trainGlbAsset?.let { scene.removeEntities(it.entities); assetLoader?.destroyAsset(it) }

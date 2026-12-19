@@ -40,6 +40,10 @@ class PortabilityGateTest {
             Regex("""\bMetroAssetCache\b"""),
             Regex("""\bMetroKit\b"""),
             Regex("""Metro\.glb\b"""),
+            Regex("""test_modular\.glb\b"""),
+            Regex("""\bTestModularAssetCache\b"""),
+            Regex("""\bTestModularLayout\b"""),
+            Regex("""\bTestModularPreviewRenderer\b"""),
             Regex("""world\.render\b"""),
             Regex("""\bASSET_ALLOWLIST\b""")
         )

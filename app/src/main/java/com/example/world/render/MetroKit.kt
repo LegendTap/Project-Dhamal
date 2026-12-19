@@ -90,6 +90,26 @@ enum class MetroKitPart(
         hasCollider = false,
         allowedLowQuality = true,
         allowedDistricts = setOf(DistrictType.ABANDONED_METRO)
+    ),
+    /** Phase 5B regional signage decal (positive scale, omitted on LOW due to 2.13 MiB Posters sheet). */
+    POSTER_SIGN(
+        nodeNames = listOf("Poster_01"),
+        triangles = 20,
+        sizeX = 0.95f, sizeY = 1.37f, sizeZ = 0.05f,
+        pivotOffsetX = 0.0f, pivotOffsetY = 0.0f, pivotOffsetZ = 0.0f,
+        hasCollider = false,
+        allowedLowQuality = false,
+        allowedDistricts = setOf(DistrictType.ABANDONED_METRO, DistrictType.FLOODED_MAINTENANCE, DistrictType.DEEP_BUNKER)
+    ),
+    /** Phase 5B maintenance/service doorway prop (hinge-edge pivot ctr.x=+0.57 m; omitted on LOW). */
+    SERVICE_DOOR(
+        nodeNames = listOf("Door_A"),
+        triangles = 48,
+        sizeX = 1.15f, sizeY = 2.70f, sizeZ = 0.24f,
+        pivotOffsetX = 0.57f, pivotOffsetY = 0.0f, pivotOffsetZ = 0.0f,
+        hasCollider = false,
+        allowedLowQuality = false,
+        allowedDistricts = setOf(DistrictType.ABANDONED_METRO, DistrictType.FLOODED_MAINTENANCE, DistrictType.DEEP_BUNKER)
     );
 
     /** Local base-seated Y offset so a prop placed at floor Y=0 rests cleanly on the ground. */
@@ -143,11 +163,15 @@ object MetroKit {
             if (out.size >= budget) break
             val part = when (ip.kind) {
                 InfraPropKind.TURNSTILE -> MetroKitPart.TICKET_GATE
-                InfraPropKind.KM_MARKER -> if (layout.district == DistrictType.ABANDONED_METRO) MetroKitPart.METRO_MAP else null
+                InfraPropKind.KM_MARKER -> if (layout.district == DistrictType.ABANDONED_METRO) MetroKitPart.METRO_MAP else MetroKitPart.POSTER_SIGN
+                InfraPropKind.INTERCOM -> MetroKitPart.POSTER_SIGN
                 else -> null
             } ?: continue
             if (!isAllowed(part, layout.district, allowHeavy)) continue
-            val y = if (part == MetroKitPart.METRO_MAP) ip.worldY else ip.worldY + part.seatedCenterY
+            val y = when (part) {
+                MetroKitPart.METRO_MAP, MetroKitPart.POSTER_SIGN -> ip.worldY
+                else -> ip.worldY + part.seatedCenterY
+            }
             val coll = if (part.hasCollider) part.colliderAt(ip.worldX, ip.worldZ, "mk_${ip.kind.name.lowercase()}") else null
             if (coll != null && TransitController.overlapsTrainSweptVolume(coll)) continue
             out.add(MetroKitInstanceSpec(ip.entityKey, part, ip.worldX, y, ip.worldZ, ip.yawRad, collider = coll))

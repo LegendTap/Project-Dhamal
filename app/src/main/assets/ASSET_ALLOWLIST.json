@@ -22,6 +22,17 @@
       "filamentNotes": "glTF 2.0, KHR_materials_specular + emissive_strength supported by UbershaderProvider; Glass uses KHR_materials_transmission (unverified at runtime, skipped). 25 neg-scale shell nodes skipped. See docs/METRO_GLB_AUDIT.md."
     },
     {
+      "path": "models/test_modular.glb",
+      "status": "ACTIVE",
+      "owner": "world-modular-preview",
+      "expectedBytes": 1086368,
+      "expectedSha256": "0fb5ef51ca033864b8a7d44c3b136bff2f908a2eb1511c7705f0e58403fb1876",
+      "budgetBytes": 2000000,
+      "sizeBudgetBytes": 2000000,
+      "purpose": "Debug-only (POS DBG) modular tile preview (floor, track bed, tunnel track, wall, ceiling) derived from CC-BY-4.0 R46 scene; NOT used in normal gameplay.",
+      "filamentNotes": "glTF 2.0 (glTF-Transform v4.5.1), 5 nodes/5 meshes/164 tris, 12x 1024x1024 JPEG (1.02 MiB compressed, ~64 MiB decoded RGBA8+mips). KHR_materials_specular used on 2 mats (supported); KHR_materials_emissive_strength declared but unused (supported). See docs/TEST_MODULAR_AUDIT.md."
+    },
+    {
       "path": "models/ghost_creature.glb",
       "status": "PENDING",
       "owner": "entities-stalker",

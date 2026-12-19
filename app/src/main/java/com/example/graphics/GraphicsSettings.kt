@@ -328,6 +328,7 @@ fun GraphicsSettingsModal(
     onDismiss: () -> Unit
 ) {
     val config = GraphicsPresets.forPreset(activePreset)
+    val showCredits = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -505,8 +506,22 @@ fun GraphicsSettingsModal(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    OutlinedButton(
+                        onClick = { showCredits.value = true },
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("open_credits_button"),
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    ) {
+                        Text(
+                            text = "CREDITS",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 12.sp
+                        )
+                    }
                     Button(
                         onClick = onDismiss,
                         modifier = Modifier
@@ -518,6 +533,9 @@ fun GraphicsSettingsModal(
                     }
                 }
             }
+        }
+        if (showCredits.value) {
+            CreditsModal(onDismiss = { showCredits.value = false })
         }
     }
 }

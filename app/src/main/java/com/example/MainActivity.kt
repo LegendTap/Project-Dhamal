@@ -175,6 +175,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private val hudShowSettings = mutableStateOf(false)
     private val hudShowSectorMap = mutableStateOf(false)
     private val hudShowDebugCoords = mutableStateOf(false)
+    private val hudModularPreview = mutableStateOf(com.example.world.render.TestModularDebugSnapshot())
     private val hudFrameLabel = mutableStateOf("WORLD")
     private val hudCarSection = mutableStateOf("--")
     private val hudWorldCoords = mutableStateOf("1.20, 0.00, 3.90")
@@ -386,6 +387,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         showSettings = hudShowSettings.value,
                         showSectorMap = showMap,
                         showDebugCoords = hudShowDebugCoords.value,
+                        modularPreview = hudModularPreview.value,
                         frameLabel = hudFrameLabel.value,
                         carSection = hudCarSection.value,
                         worldCoords = hudWorldCoords.value,
@@ -430,7 +432,27 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                             playerController.triggerAnomalyPulse()
                         },
                         onToggleDebugCoords = {
-                            hudShowDebugCoords.value = !hudShowDebugCoords.value
+                            val next = !hudShowDebugCoords.value
+                            hudShowDebugCoords.value = next
+                            if (!next) {
+                                worldChunkManager.testModularPreview.setPreviewEnabled(false)
+                                hudModularPreview.value = worldChunkManager.testModularPreview.snapshot
+                            }
+                        },
+                        onToggleModularPreview = {
+                            val preview = worldChunkManager.testModularPreview
+                            if (!preview.snapshot.visible) {
+                                preview.setPreviewEnabled(true)
+                                preview.retryLoadIfFailed()
+                            } else {
+                                preview.setPreviewEnabled(false)
+                            }
+                            hudModularPreview.value = preview.snapshot
+                        },
+                        onSelectModularScale = { scale ->
+                            val preview = worldChunkManager.testModularPreview
+                            preview.setScale(scale)
+                            hudModularPreview.value = preview.snapshot
                         },
                         onToggleSectorMap = {
                             hudShowSectorMap.value = !hudShowSectorMap.value
@@ -543,6 +565,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         val isBackgrounded = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         SubwayCarAssetCache.onTrimMemory(level, isBackgrounded)
         com.example.world.render.MetroAssetCache.onTrimMemory(level, isBackgrounded)
+        com.example.world.render.TestModularAssetCache.onTrimMemory(level, isBackgrounded)
     }
 
     override fun onDestroy() {
@@ -905,6 +928,7 @@ private fun GameHudOverlay(
     showSettings: Boolean,
     showSectorMap: Boolean,
     showDebugCoords: Boolean,
+    modularPreview: com.example.world.render.TestModularDebugSnapshot,
     frameLabel: String,
     carSection: String,
     worldCoords: String,
@@ -930,6 +954,8 @@ private fun GameHudOverlay(
     onInteract: () -> Unit,
     onTriggerAnomaly: () -> Unit,
     onToggleDebugCoords: () -> Unit,
+    onToggleModularPreview: () -> Unit,
+    onSelectModularScale: (Float) -> Unit,
     onToggleSectorMap: () -> Unit,
     onOpenSettings: () -> Unit,
     onCloseSettings: () -> Unit,
@@ -1166,6 +1192,69 @@ private fun GameHudOverlay(
                             fontSize = 10.sp,
                             color = Color(0xFFCBD5E1)
                         )
+                        val modColor = when (modularPreview.status) {
+                            "OK" -> Color(0xFF7BE0AD)
+                            "FAILED" -> Color(0xFFFF6B6B)
+                            else -> Color(0xFFCBD5E1)
+                        }
+                        val diskMb = String.format(Locale.US, "%.2f", modularPreview.diskBytes / 1_048_576.0)
+                        val gpuMb = String.format(Locale.US, "%.0f", modularPreview.estimatedGpuMipsBytes / 1_048_576.0)
+                        val stepStr = String.format(Locale.US, "%.2f", modularPreview.tileStepZ)
+                        val modLine = if (modularPreview.status == "FAILED") {
+                            "MOD FAILED: ${modularPreview.error ?: "error"}"
+                        } else {
+                            "MOD ${modularPreview.status} | ${modularPreview.loadTimeMs}ms | ${diskMb}MB/${gpuMb}MB GPU | ${modularPreview.tiledTriangles}t (${modularPreview.uniqueTriangles}x3) | Z=${stepStr}m"
+                        }
+                        Text(
+                            text = modLine,
+                            fontSize = 9.sp,
+                            color = modColor,
+                            modifier = Modifier.testTag("modular_preview_stats")
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = onToggleModularPreview,
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(48.dp).testTag("modular_preview_toggle_button"),
+                                shape = RoundedCornerShape(4.dp),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    if (modularPreview.visible) Color(0xFF7BE0AD) else Color(0xFF475569)
+                                )
+                            ) {
+                                Text(
+                                    text = if (modularPreview.visible) "MOD ON" else "MOD OFF",
+                                    fontSize = 9.sp,
+                                    color = if (modularPreview.visible) Color(0xFF7BE0AD) else Color(0xFFD6DEE2)
+                                )
+                            }
+                            if (modularPreview.visible) {
+                                for (sc in com.example.world.render.TestModularLayout.SUPPORTED_SCALES) {
+                                    val lbl = com.example.world.render.TestModularLayout.formatScaleLabel(sc)
+                                    val active = kotlin.math.abs(modularPreview.activeScale - sc) < 0.001f
+                                    androidx.compose.material3.OutlinedButton(
+                                        onClick = { onSelectModularScale(sc) },
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(48.dp).testTag("modular_scale_${lbl}_button"),
+                                        shape = RoundedCornerShape(4.dp),
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            1.dp,
+                                            if (active) MaterialTheme.colorScheme.primary else Color(0xFF475569)
+                                        )
+                                    ) {
+                                        Text(
+                                            text = "${lbl}x",
+                                            fontSize = 9.sp,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (active) MaterialTheme.colorScheme.primary else Color(0xFFD6DEE2)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

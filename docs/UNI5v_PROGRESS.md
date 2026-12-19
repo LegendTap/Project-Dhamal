@@ -1,7 +1,6 @@
-# UNI 5v PROGRESS — PHASE 5A, PRE-5B VISUAL FIXES & PHASE 5A.5 (`Metro.glb`)
+# UNI 5v PROGRESS — PHASE 5A, 5A.5, `test_modular.glb` PREVIEW & PHASE 5B
 
-> **Phase Gate**: Do **not** begin Phase 5B until the user replies `PROCEED PHASE 5B`.  
-> **Status**: `READY FOR PHASE 5B`
+> **Status**: `PHASE 5B IN PROGRESS` (`test_modular.glb` isolated to `POS DBG` debug preview — NOT used in normal gameplay)
 
 ## Completed Milestones
 
@@ -30,7 +29,11 @@
    - **APK (`app-debug.apk`)**: `98,038,658` B (`93.50 MiB` on disk); uncompressed contents: `native_libs` `58.58 MiB`, `dex` `54.89 MiB`, `assets/models` `22.96 MiB` (`subway_car.glb` + `Metro.glb`), `res` `0.71 MiB`, `other` `0.48 MiB`.
    - **Protected SHA-256 Check**: `9/9` OK (`PROTECTED_MISMATCHES=0`).
 
-## `Metro.glb` Parts Feeding Phase 5B (`USE LATER`)
-- **`Poster_01`..`Poster_08`** (`71..78`, `mat[25] Posters`): regional signage & storytelling decals in station concourses / chambers (`2.13 MiB` GPU sheet — recommend offline resize/KTX2 first).
-- **`Door_A` / `Door_A_01`** (`55, 67`, `mat[22] Door_01`): maintenance/service doorway props (account for hinge-edge pivot `ctr.x = +0.57 m`).
-- **`Column`** (`48`, `mat[3,5]`): concourse structural pillar (negative scale — apply scale/fix winding offline before enabling).
+## `test_modular.glb` Debug Preview & Phase 5B Progress
+- **`test_modular.glb` Audit**: `docs/TEST_MODULAR_AUDIT.md` (`1,086,368` B, SHA-256 `0fb5ef51ca033864b8a7d44c3b136bff2f908a2eb1511c7705f0e58403fb1876`, `5` nodes / `5` meshes / `164` tris, `12× 1024×1024` JPEG = `1.02 MiB` disk / **`~64 MiB` decoded GPU + mips**). `KHR_materials_specular` used (`SueloVias`, `Techos_Modulares`, supported); `KHR_materials_emissive_strength` declared but unused (supported).
+- **Allowlist & CC-BY-4.0 Credits**: Registered `models/test_modular.glb` as `ACTIVE` in `ASSET_ALLOWLIST.json` (total `ACTIVE` = `25,161,528` B `<= 36,000,000` B); added `AssetCredits` + `CreditsModal` accessible from Settings (`CREDITS`).
+- **Debug-Only Preview (NOT in normal gameplay)**: `TestModularAssetCache.kt`, `TestModularLayout.kt` (pivot recentering + `+90°` Y rotation putting `5.0 m` repeat axis on `Z`, `3` tiles end-to-end), and lazy-loading `TestModularPreviewRenderer.kt` gated strictly behind `POS DBG` with `1.0x`, `1.0667x`, `0.8x` scale selector and `OK/FAILED` + load time + memory + tri readout.
+- **Phase 5B Started (Safe Slice)**:
+  - **`POSTER_SIGN`** (`Poster_01`, `20` tris, `allowedLowQuality = false`) and **`SERVICE_DOOR`** (`Door_A`, `48` tris, hinge-edge pivot `+0.57 m`, `allowedLowQuality = false`) promoted in `MetroKit.kt` for `MEDIUM`/`HIGH` concourses & chambers.
+  - **`Column`** (`48`) remains skipped until winding/negative scale is fixed offline.
+  - **Next Phase 5B**: Wait for user's chosen scale (`1.0` / `1.0667` / `0.8`) and texture-resize decision (`512 px` recommended to drop `64 MiB` → `~16 MiB` GPU RAM) before promoting modular architectural pieces into gameplay regions/landmarks.

@@ -6,24 +6,31 @@
 - **Source Inspected**: `lib/arm64-v8a/libgltfio-jni.so` inside `gltfio-android-1.82.0.aar`
 - **APK Native ABIs**: `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`
 
-### Symbol Scan Results (`libgltfio-jni.so`)
+### Extension & Compression Support Matrix (Verified from `gltfio-android-1.82.0.aar`)
 
-| Feature / Extension | Raw String Hits | Status |
-|---|---:|---|
-| `KHR_materials_emissive_strength` | 1 | Verified present (used by `subway_car.glb`) |
-| `KHR_materials_specular` | 1 | Verified present (used by `subway_car.glb`) |
-| `KHR_materials_transmission` | 1 | Symbol present — **unverified at runtime** |
-| `KHR_materials_clearcoat` | 1 | Symbol present — **unverified at runtime** |
-| `KHR_materials_ior` | 1 | Symbol present — **unverified at runtime** |
-| `KHR_materials_unlit` | 1 | Symbol present — **unverified at runtime** |
-| `KHR_lights_punctual` | 1 | Symbol present — **unverified at runtime** |
-| `KHR_texture_basisu` / `basisu` | 1 / 2 | Symbol present — **unverified at runtime** |
-| `EXT_meshopt` / `meshopt` | 1 / 10 | Symbol present — **unverified at runtime** |
-| `skinning` | 1 | Symbol present — **unverified at runtime** |
-| `draco` (lowercase only) | 1 | Lowercase hit only (`DRACO` = 0) — **do not rely on Draco without runtime test** |
-| `KHR_mesh_quantization` | 0 | **Not found** — export unquantized floats until verified |
-| `ktx2` / `KTX2` | 0 | **Not found** — stick to PNG/JPEG embedded in GLB until tested |
-| `morphTarget` / `SKIN` | 0 | **Not found** — do not export morph targets |
+Verified directly from `ResourceLoader.class` bytecode and all 4 ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) of `libgltfio-jni.so` (plus `libfilament-jni.so` and `libfilament-utils-jni.so` on `arm64-v8a`). Both `WorldChunkManager.kt:640` and `MetroKitRenderer.kt:65` use the default `ResourceLoader(engine)` constructor.
+
+| Feature / Extension | Status | Evidence from Filament `1.82.0` Binaries |
+|---|---|---|
+| PNG / JPEG (`image/png`, `image/jpeg`) | **SUPPORTED** | `ResourceLoader(Engine)` bytecode always creates `StbProvider` (`nCreateStbProvider`) and registers `"image/jpeg"` and `"image/png"`. Verified active with `subway_car.glb` and `Metro.glb`. |
+| `EXT_texture_webp` | **UNSUPPORTED (disabled at compile time)** | String appears once in cgltf extension parsing, **but** in all 4 ABIs `isWebpSupported()` and `createWebpProvider(Engine*)` are compiled stubs returning `0` (`false` / `nullptr`): `arm64-v8a` `mov w0, wzr; ret` (`e0031f2ac0035fd6`) / `mov x0, xzr; ret` (`e0031faac0035fd6`); `armeabi-v7a` `movs r0, #0; bx lr` (`00207047`); `x86_64` `xor eax, eax; ret` (`31c0c3`); `x86` `xor eax, eax; ... ret` (`5589e583e4fc31c089ec5dc3`). `ResourceLoader(Engine)` checks `if (nIsWebpSupported())` before registering `"image/webp"`, so WebP textures are never registered. `0` hits for `WebPDecode`/`libwebp`; `DT_NEEDED` = `['libfilament-jni.so', 'liblog.so', 'libm.so', 'libdl.so', 'libc.so']`. |
+| `KHR_texture_basisu` (KTX2) | **UNVERIFIED AT RUNTIME** (compiled in & registered) | `ResourceLoader(Engine)` bytecode always calls `nCreateKtx2Provider` and registers `"image/ktx2"`. `createKtx2Provider` is implemented (72 B `arm64-v8a`, 66 B `x86_64`) with BasisU transcoder & `ETC2_EAC_RGBA8` / `ETC2_EAC_SRGBA8` / `RGBA_ASTC_4x4` / `SRGB8_ALPHA8_ASTC_4x4` strings. *(Corrects prior audit note that `"ktx2"` had 0 raw hits.)* Not yet tested on a physical Android device. |
+| `EXT_meshopt_compression` | **UNVERIFIED AT RUNTIME** (compiled in) | `EXT_meshopt_compression` + 9 `gltfio: meshopt decompression ...` error paths + `OCTAHEDRAL` / `QUATERNION` / `EXPONENTIAL` filter strings present in all 4 ABIs. Not yet tested on a physical Android device. |
+| `KHR_draco_mesh_compression` | **UNVERIFIED AT RUNTIME** (compiled in) | Full decoder strings present: `KHR_draco_mesh_compression`, `"Cannot decompress mesh, Draco decoding error."`, `"Failed to parse Draco header."`, `"Failed cgltf validation after decoding Draco/Meshopt meshes."`, `"Cannot find matching accessor for Draco id "`, `"Unexpected component type for Draco indices."`/`"vertices."`, `"Unknown Draco point attribute."`, `"\"Not a Draco fil"`. *(Corrects prior audit that dismissed lowercase `"draco"`.)* Not yet tested on a physical Android device. |
+| `KHR_mesh_quantization` | **UNSUPPORTED / NOT FOUND** | `0` hits for `KHR_mesh_quantization` and `0` hits for `quantiz` across all 4 ABIs of `libgltfio-jni.so` and `arm64-v8a` `libfilament-jni.so` / `libfilament-utils-jni.so`. Assets listing it in `extensionsRequired` risk failing validation; export unquantized `FLOAT` attributes. |
+| `KHR_materials_emissive_strength` | **SUPPORTED** (used in active assets) | Present in `libgltfio-jni.so` and used by `subway_car.glb`. |
+| `KHR_materials_specular` | **SUPPORTED** (used in active assets) | Present in `libgltfio-jni.so` and used by `subway_car.glb`. |
+| `KHR_materials_transmission` / `clearcoat` / `ior` / `unlit` / `KHR_lights_punctual` | **UNVERIFIED AT RUNTIME** | Present as strings in `libgltfio-jni.so`; not yet tested on device in this project. |
+| `morphTarget` / `SKIN` | **NOT FOUND** | `0` raw hits in `libgltfio-jni.so` (`skinning` string present, unverified at runtime). Do not export morph targets. |
+
+### Kit Pipeline Export Format Recommendation
+- **Safe default**: Export **glTF 2.0 binary (`.glb`)** with **embedded PNG or JPEG textures at `512–1024 px`**, unquantized `FLOAT` vertex attributes, and no mesh compression.
+- **Avoid**: `EXT_texture_webp` (hard-disabled in `libgltfio-jni.so` — will not load) and `KHR_mesh_quantization` (not present in `libgltfio-jni.so`).
+- **Optional (only after a single-asset on-device test)**: `KHR_texture_basisu` (KTX2) to cut GPU RAM, and `EXT_meshopt_compression` to cut GLB file size. Do not switch production exports to Draco, meshopt, or KTX2 until verified on a target Android device.
+
+### JVM / Robolectric Test Limitation
+- `gltfio-android-1.82.0.aar` ships **only** Android Bionic `.so` libraries (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) and **no** host/desktop JVM native library.
+- Therefore, **tiny sample GLB load tests for `AssetLoader`/`ResourceLoader` cannot execute in JVM or Robolectric unit tests** (native `libgltfio-jni.so` cannot load on host glibc Linux). Runtime verification of `KHR_texture_basisu`, `EXT_meshopt_compression`, and `KHR_draco_mesh_compression` requires a physical Android device or Android emulator.
 
 ### Runtime `MaterialInstance` API Verified (`filament-android-1.82.0.aar`)
 - `setMaskThreshold(float)` / `getMaskThreshold()`
