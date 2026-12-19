@@ -401,7 +401,7 @@ fun OutcomeOverlay(
     val subtitle = if (isVictory) {
         "TRAIN HQ POWER RESTORED • TRANSITING DEEPER INTO THE NETWORK"
     } else {
-        "BODYCAM LINK TERMINATED • ENTITY CONTACT IN SECTOR #$sectorNumber"
+        "ENTITY CONTACT IN SECTOR #$sectorNumber"
     }
     val cta = if (isVictory) "ENTER SECTOR #${sectorNumber + 1}" else "REDEPLOY TO TRAIN HQ"
 

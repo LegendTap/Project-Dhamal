@@ -101,7 +101,7 @@ class GameplaySystemsTest {
     }
 
     @Test
-    fun testSessionObjectivesExtractionAndStamina() {
+    fun testSessionObjectivesAndExtraction() {
         val session = GameSessionManager(0x554E4B4EL)
         assertEquals(3, session.breakers.size)
         for (b in session.breakers) {
@@ -130,9 +130,9 @@ class GameplaySystemsTest {
         assertEquals(SessionPhase.SECTOR_CLEARED, session.phase)
         assertEquals(1, session.totalExtractions)
 
-        // Verify stamina drain -> exhaustion -> recovery
+        // Verify stamina system is removed: sustained sprinting always stays enabled
         session.startNewSector(0x13572468L, completedTransits = 1)
-        var canSprint = true
+        var canSprint = false
         repeat(120) {
             canSprint = session.update(
                 dt = 0.05f,
@@ -143,20 +143,7 @@ class GameplaySystemsTest {
                 isTransitMode = false
             )
         }
-        assertFalse("Sustained sprint must exhaust stamina", canSprint)
-        assertTrue(session.exhausted)
-
-        repeat(60) {
-            session.update(
-                dt = 0.05f,
-                playerWorldX = 65.0,
-                playerWorldZ = 8.0,
-                isMoving = false,
-                wantsSprint = false,
-                isTransitMode = false
-            )
-        }
-        assertFalse("Resting must clear exhaustion", session.exhausted)
+        assertTrue("Sustained sprint must remain enabled without stamina", canSprint)
     }
 
     @Test

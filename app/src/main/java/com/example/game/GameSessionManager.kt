@@ -41,7 +41,6 @@ data class SessionHudSnapshot(
     val sectorNumber: Int = 1,
     val bestSector: Int = 1,
     val integrity: Float = 100f,
-    val stamina: Float = 100f,
     val breakersRestored: Int = 0,
     val breakersTotal: Int = 3,
     val powerReady: Boolean = false,
@@ -58,7 +57,7 @@ data class SessionHudSnapshot(
 
 /**
  * Pure-Kotlin survival-horror gameplay loop manager (zero Android / Filament imports).
- * Tracks the 3 deterministic Breaker restoration objectives per seed, player integrity/stamina,
+ * Tracks the 3 deterministic Breaker restoration objectives per seed, player integrity,
  * interactive blast door overrides, sector extraction rewards, and discovered chunks for the map.
  */
 class GameSessionManager(
@@ -82,10 +81,6 @@ class GameSessionManager(
         private set
 
     var integrity: Float = MAX_INTEGRITY
-        private set
-    var stamina: Float = MAX_STAMINA
-        private set
-    var exhausted: Boolean = false
         private set
     var elapsedSeconds: Float = 0f
         private set
@@ -136,8 +131,6 @@ class GameSessionManager(
         bestSector = maxOf(bestSector, sectorNumber)
         phase = SessionPhase.ACTIVE
         integrity = MAX_INTEGRITY
-        stamina = MAX_STAMINA
-        exhausted = false
         elapsedSeconds = 0f
         invulnTimer = 0f
         discoveredChunks.clear()
@@ -151,8 +144,6 @@ class GameSessionManager(
         worldSeed = seed
         phase = SessionPhase.ACTIVE
         integrity = MAX_INTEGRITY
-        stamina = MAX_STAMINA
-        exhausted = false
         elapsedSeconds = 0f
         invulnTimer = 2.0f
         generateObjectivesForSeed(seed)
@@ -197,27 +188,12 @@ class GameSessionManager(
 
         elapsedSeconds += dt
 
-        // Stamina drain & recovery
-        val canSprint = wantsSprint && !exhausted
-        if (canSprint && isMoving) {
-            stamina = (stamina - STAMINA_DRAIN_PER_SEC * dt).coerceAtLeast(0f)
-            if (stamina <= 0.5f) {
-                exhausted = true
-            }
-        } else {
-            val regenRate = if (isMoving) STAMINA_REGEN_WALK else STAMINA_REGEN_IDLE
-            stamina = (stamina + regenRate * dt).coerceAtMost(MAX_STAMINA)
-            if (exhausted && stamina >= 28f) {
-                exhausted = false
-            }
-        }
-
         // Slow passive micro-regen inside safe Train HQ sanctuary
         if (StalkerEntity.isInsideSanctuary(playerWorldX, playerWorldZ) && integrity < MAX_INTEGRITY) {
             integrity = (integrity + 4.5f * dt).coerceAtMost(MAX_INTEGRITY)
         }
 
-        return !exhausted && wantsSprint
+        return wantsSprint
     }
 
     fun applyStalkerHit(damage: Float = 38f): Boolean {
@@ -329,7 +305,6 @@ class GameSessionManager(
         sectorNumber = sectorNumber,
         bestSector = bestSector,
         integrity = integrity,
-        stamina = stamina,
         breakersRestored = breakersRestoredCount,
         breakersTotal = breakers.size,
         powerReady = powerReady,
@@ -419,10 +394,6 @@ class GameSessionManager(
     companion object {
         const val REQUIRED_BREAKERS = 3
         const val MAX_INTEGRITY = 100f
-        const val MAX_STAMINA = 100f
-        const val STAMINA_DRAIN_PER_SEC = 21f
-        const val STAMINA_REGEN_WALK = 13f
-        const val STAMINA_REGEN_IDLE = 24f
         const val INTERACT_RADIUS_BREAKER = 3.2
         const val INTERACT_RADIUS_DOOR = 3.0
     }

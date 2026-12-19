@@ -1,6 +1,5 @@
 <resources>
     <string name="app_name">Project: Unknown</string>
-    <string name="hud_rec_label">REC // BODYCAM-04</string>
     <string name="hud_seed_prefix">SEED</string>
     <string name="hud_zone_train">TRAIN HQ [DOCKED]</string>
     <string name="hud_zone_transit">TRAIN HQ [IN TRANSIT]</string>

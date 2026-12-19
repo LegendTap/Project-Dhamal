@@ -270,17 +270,10 @@ class FirstPersonController {
             lastStepSign = 1f
         }
 
-        // Diegetic bodycam tremor from Train Transit or Anomaly Proximity
-        val shakeMag = anomalyProximity * 0.024f + if (isTransitMode) 0.007f else 0f
+        // Clean normal FPP camera: keep only subtle physical train sway while aboard in transit
         val activeTrainSway = if (currentFrame == CoordinateFrame.TRAIN) trainPose.swayOffsetX else 0f
-        if (shakeMag > 0.0005f) {
-            val t = stridePhase * 7.3f + anomalyPulseTimer * 19.0f
-            cameraShakeX = sin(t * 1.7f) * shakeMag + activeTrainSway
-            cameraShakeY = cos(t * 2.3f) * shakeMag
-        } else {
-            cameraShakeX = activeTrainSway
-            cameraShakeY = 0f
-        }
+        cameraShakeX = activeTrainSway
+        cameraShakeY = 0f
 
         return stepTriggered
     }
@@ -331,8 +324,7 @@ class FirstPersonController {
         val eyeY = (eyeHeightOffset + cameraShakeY).toDouble()
         val eyeZ = 0.0
 
-        val rollOffset = if (currentFrame == CoordinateFrame.TRAIN) trainPose.swayRollRad else 0f
-        val roll = rollOffset + (anomalyProximity * 0.025f * sin(anomalyPulseTimer * 11f))
+        val roll = if (currentFrame == CoordinateFrame.TRAIN) trainPose.swayRollRad else 0f
         val rightX = -sin(yawRad)
         val rightZ = cos(yawRad)
         val upX = (rightX * sin(roll)).toDouble()

@@ -15,6 +15,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -167,7 +168,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private val hudHitFlash = mutableFloatStateOf(0f)
     private val hudShowSettings = mutableStateOf(false)
     private val hudShowSectorMap = mutableStateOf(false)
-    private val hudShowDebugCoords = mutableStateOf(true)
+    private val hudShowDebugCoords = mutableStateOf(false)
     private val hudFrameLabel = mutableStateOf("WORLD")
     private val hudCarSection = mutableStateOf("--")
     private val hudWorldCoords = mutableStateOf("1.20, 0.00, 3.90")
@@ -574,7 +575,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             fpsFrameCount = 0
         }
 
-        // 1. Update Session Stamina & Movement State (pause locomotion while modal or end overlay is open)
+        // 1. Update Session & Movement State (pause locomotion while modal or end overlay is open)
         val inputBlocked = hudShowSettings.value || hudShowSectorMap.value ||
             sessionManager.phase != SessionPhase.ACTIVE
         val rawMoveLen = hypot(playerController.moveInputX, playerController.moveInputY)
@@ -968,46 +969,11 @@ private fun GameHudOverlay(
             }
         }
 
-        // Diegetic Found-Footage Vignette, Scanlines & Anomaly Glitch Overlay
+        // Clean normal FPP overlay: damage hit flash, minimal center dot & thumbstick feedback only
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val vignetteAlpha = (0.34f + anomalyProximity * 0.40f).coerceIn(0f, 0.88f)
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        Color.Black.copy(alpha = vignetteAlpha * 0.38f),
-                        Color.Black.copy(alpha = vignetteAlpha)
-                    ),
-                    center = Offset(size.width * 0.5f, size.height * 0.5f),
-                    radius = maxOf(size.width, size.height) * 0.68f
-                )
-            )
-
-            // Subtle bodycam horizontal scanlines
-            val lineAlpha = 0.022f + anomalyProximity * 0.12f
-            var y = 0f
-            while (y < size.height) {
-                drawLine(
-                    color = Color.Black.copy(alpha = lineAlpha),
-                    start = Offset(0f, y),
-                    end = Offset(size.width, y),
-                    strokeWidth = 1.2f
-                )
-                y += 8f
-            }
-
-            // Anomaly / Chase interference tear bands & impact flash
-            if (anomalyProximity > 0.2f) {
-                val glitchBandY = ((sin(elapsedTime * 19.0f) * 0.5f + 0.5f) * size.height)
-                drawRect(
-                    color = Color(0xFFD9383A).copy(alpha = anomalyProximity * 0.14f),
-                    topLeft = Offset(0f, glitchBandY),
-                    size = androidx.compose.ui.geometry.Size(size.width, 18f * anomalyProximity)
-                )
-            }
             if (hitFlashAlpha > 0.02f) {
                 drawRect(
-                    color = Color(0xFFD9383A).copy(alpha = (hitFlashAlpha * 0.45f).coerceIn(0f, 0.55f))
+                    color = Color(0xFFD9383A).copy(alpha = (hitFlashAlpha * 0.38f).coerceIn(0f, 0.45f))
                 )
             }
 
@@ -1037,170 +1003,136 @@ private fun GameHudOverlay(
             }
         }
 
-        // Safe-area padded HUD telemetry & action controls
+        // Minimalist safe-area HUD: slim HP bar top-left, small icon-only controls elsewhere
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
-            // Top-Left Bodycam Telemetry with dark translucent scrim so bright surfaces never wash out text
+            // Top-Left: Minimal HP Bar (+ subtle bolt progress dot & optional debug readout when toggled ON)
             Column(
                 modifier = Modifier.align(Alignment.TopStart),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Column(
+                val hpFraction = (session.integrity / 100f).coerceIn(0f, 1f)
+                val hpColor = when {
+                    session.integrity <= 38f -> Color(0xFFD9383A)
+                    session.integrity <= 70f -> Color(0xFFFFB240)
+                    else -> Color(0xFF4BE38E)
+                }
+                Row(
                     modifier = Modifier
-                        .background(Color(0x8807090C), RoundedCornerShape(6.dp))
-                        .border(1.dp, Color(0x4427313A), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                        .background(Color(0x6607090C), RoundedCornerShape(999.dp))
+                        .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                        .testTag("hp_bar"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        val recAlpha = if (((elapsedTime * 2f).toInt() % 2) == 0) 1f else 0.25f
+                    Box(
+                        modifier = Modifier
+                            .width(110.dp)
+                            .height(6.dp)
+                            .background(Color(0x551A2229), RoundedCornerShape(999.dp))
+                    ) {
                         Box(
                             modifier = Modifier
-                                .size(9.dp)
-                                .background(Color(0xFFD9383A).copy(alpha = recAlpha), CircleShape)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.hud_rec_label),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "$fps FPS [$backendLabel]",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
+                                .fillMaxWidth(hpFraction)
+                                .fillMaxHeight()
+                                .background(hpColor, RoundedCornerShape(999.dp))
                         )
                     }
 
-                    val zoneTitle = when (zone) {
-                        WorldZone.TRAIN_HQ -> stringResource(R.string.hud_zone_train)
-                        WorldZone.TRAIN_TRANSIT -> stringResource(R.string.hud_zone_transit)
-                        WorldZone.METRO_STATION -> stringResource(R.string.hud_zone_station)
-                        WorldZone.PROCEDURAL_TUNNEL -> stringResource(R.string.hud_zone_tunnel)
+                    val objColor = if (session.powerReady) Color(0xFF4BE38E) else Color(0xFFFFB240)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.testTag("objective_banner")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Bolt,
+                            contentDescription = "Power",
+                            tint = objColor,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = "${session.breakersRestored}/${session.breakersTotal}",
+                            color = objColor,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
-                    Text(
-                        text = "$zoneTitle  |  ${stringResource(R.string.hud_seed_prefix)} 0x${
-                            java.lang.Long.toHexString(worldSeed).uppercase().take(8)
-                        }",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color(0xFFD6DEE2)
-                    )
+
+                    if (session.stalkerState == StalkerState.CHASE || session.stalkerState == StalkerState.INVESTIGATE || session.stalkerState == StalkerState.SEARCH) {
+                        val dotColor = if (session.stalkerState == StalkerState.CHASE) Color(0xFFFF3848) else Color(0xFFFFB240)
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .background(dotColor, CircleShape)
+                        )
+                    }
                 }
 
                 if (showDebugCoords) {
                     Column(
                         modifier = Modifier
-                            .background(Color(0x990A0D10), RoundedCornerShape(4.dp))
-                            .border(1.dp, Color(0xFF27313A), RoundedCornerShape(4.dp))
+                            .background(Color(0x990A0D10), RoundedCornerShape(6.dp))
+                            .border(1.dp, Color(0xFF27313A), RoundedCornerShape(6.dp))
                             .padding(horizontal = 8.dp, vertical = 5.dp)
                             .testTag("debug_coords_readout"),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         val sectionTag = if (frameLabel == "TRAIN") carSection else "EXT"
                         Text(
-                            text = "FRAME: $frameLabel [$sectionTag]  |  STOPS #$completedTransits",
+                            text = "$fps FPS [$backendLabel]  |  $frameLabel [$sectionTag] #$completedTransits",
                             fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.labelMedium
+                            color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = "WORLD ($worldCoords)",
+                            text = "W ($worldCoords)" + if (frameLabel == "TRAIN") "  L ($localCoords)" else "",
                             fontSize = 10.sp,
-                            color = Color(0xFFD6DEE2),
-                            style = MaterialTheme.typography.labelMedium
+                            color = Color(0xFFD6DEE2)
                         )
-                        if (frameLabel == "TRAIN") {
-                            Text(
-                                text = "LOCAL ($localCoords)",
-                                fontSize = 10.sp,
-                                color = Color(0xFFE59838),
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                        }
                         Text(
-                            text = "DIST: $districtLabel  |  $archetypeLabel",
+                            text = "$districtLabel | $archetypeLabel",
                             fontSize = 10.sp,
-                            color = Color(0xFF9AC5DB),
-                            style = MaterialTheme.typography.labelMedium
+                            color = Color(0xFF9AC5DB)
                         )
                         Text(
                             text = topologyStatus,
                             fontSize = 10.sp,
-                            color = if (topologyStatus.startsWith("EDGE OK")) Color(0xFF7BE0AD) else Color(0xFFFF6B6B),
-                            style = MaterialTheme.typography.labelMedium
+                            color = if (topologyStatus.startsWith("EDGE OK")) Color(0xFF7BE0AD) else Color(0xFFFF6B6B)
                         )
                     }
                 }
             }
 
-            // Objective pill right underneath top-left scrim (always clean & compact)
-            Column(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 2.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                val objColor = if (session.powerReady) Color(0xFF4BE38E) else Color(0xFFFFB240)
-                Row(
+            // Transient short status toast (only when active, positioned below top bar)
+            session.statusBanner?.let { banner ->
+                Text(
+                    text = banner,
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
                     modifier = Modifier
-                        .background(Color(0xA607090C), RoundedCornerShape(6.dp))
-                        .border(1.dp, objColor.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                        .testTag("objective_banner"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(Icons.Default.Bolt, contentDescription = "Power objective", tint = objColor, modifier = Modifier.size(14.dp))
-                    Text(
-                        text = if (session.powerReady) {
-                            "SEC #${session.sectorNumber}  •  EXTRACT AT CAR 1"
-                        } else {
-                            "SEC #${session.sectorNumber}  •  POWER ${session.breakersRestored}/${session.breakersTotal}"
-                        },
-                        color = objColor,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                session.statusBanner?.let { banner ->
-                    Text(
-                        text = banner,
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .background(Color(0xBA0C1014), RoundedCornerShape(4.dp))
-                            .border(1.dp, Color(0x66FFFFFF), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 10.dp, vertical = 3.dp)
-                    )
-                }
+                        .align(Alignment.TopCenter)
+                        .padding(top = 48.dp)
+                        .background(Color(0x990A0D10), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                )
             }
 
-            // Top-Right Action Chips
+            // Top-Right: Compact Icon-Only Row (48.dp touch targets, small 18.dp icons)
             Row(
                 modifier = Modifier.align(Alignment.TopEnd),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (zone == WorldZone.TRAIN_HQ || zone == WorldZone.METRO_STATION || transitActive) {
-                    HudActionChip(
+                    HudIconButton(
                         icon = Icons.Default.Train,
-                        label = stringResource(
-                            when {
-                                transitActive -> R.string.hud_transit_locked
-                                inCar1Console && session.powerReady -> R.string.hud_transit
-                                inCar1Console -> R.string.hud_transit
-                                else -> R.string.hud_transit_need_car1
-                            }
-                        ),
+                        contentDescription = stringResource(R.string.hud_transit),
                         active = transitActive || inCar1Console,
                         enabled = inCar1Console && !transitActive,
                         accentColor = if (session.powerReady) Color(0xFF4BE38E) else MaterialTheme.colorScheme.primary,
@@ -1209,27 +1141,27 @@ private fun GameHudOverlay(
                     )
                 }
 
-                HudActionChip(
+                HudIconButton(
                     icon = Icons.Default.Map,
-                    label = stringResource(R.string.hud_map),
+                    contentDescription = stringResource(R.string.hud_map),
                     active = showSectorMap,
                     accentColor = Color(0xFF83B9D1),
                     testTag = "sector_map_button",
                     onClick = onToggleSectorMap
                 )
 
-                HudActionChip(
+                HudIconButton(
                     icon = Icons.Default.WarningAmber,
-                    label = stringResource(R.string.hud_anomaly),
+                    contentDescription = stringResource(R.string.hud_anomaly),
                     active = anomalyProximity > 0.35f,
                     accentColor = MaterialTheme.colorScheme.tertiary,
                     testTag = "anomaly_pulse_button",
                     onClick = onTriggerAnomaly
                 )
 
-                HudActionChip(
+                HudIconButton(
                     icon = Icons.Default.Tune,
-                    label = stringResource(R.string.hud_settings),
+                    contentDescription = stringResource(R.string.hud_settings),
                     active = showSettings,
                     accentColor = MaterialTheme.colorScheme.primary,
                     testTag = "open_settings_button",
@@ -1237,11 +1169,22 @@ private fun GameHudOverlay(
                 )
             }
 
-            // Bottom-Right Quick Tactical Controls (Context Interact + Sprint + Flashlight)
-            Column(
+            // Bottom-Left: Minimal Debug Coords Icon Only
+            HudIconButton(
+                icon = Icons.Default.MyLocation,
+                contentDescription = stringResource(R.string.hud_debug_coords),
+                active = showDebugCoords,
+                accentColor = MaterialTheme.colorScheme.secondary,
+                testTag = "debug_coords_toggle_button",
+                modifier = Modifier.align(Alignment.BottomStart),
+                onClick = onToggleDebugCoords
+            )
+
+            // Bottom-Right: Minimal Icon-Only Controls (Interact when near + Sprint + Flashlight)
+            Row(
                 modifier = Modifier.align(Alignment.BottomEnd),
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 session.prompt?.let { prompt ->
                     val promptAccent = when (prompt.type) {
@@ -1250,9 +1193,9 @@ private fun GameHudOverlay(
                         InteractionType.EXTRACT_CONSOLE -> if (session.powerReady) Color(0xFF4BE38E) else MaterialTheme.colorScheme.primary
                         InteractionType.NONE -> MaterialTheme.colorScheme.primary
                     }
-                    HudActionChip(
+                    HudIconButton(
                         icon = Icons.Default.TouchApp,
-                        label = prompt.label,
+                        contentDescription = prompt.label,
                         active = true,
                         accentColor = promptAccent,
                         testTag = "context_interact_button",
@@ -1260,95 +1203,23 @@ private fun GameHudOverlay(
                     )
                 }
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    HudActionChip(
-                        icon = Icons.AutoMirrored.Filled.DirectionsRun,
-                        label = stringResource(R.string.hud_sprint),
-                        active = sprintLocked,
-                        accentColor = MaterialTheme.colorScheme.secondary,
-                        testTag = "sprint_toggle_button",
-                        onClick = onToggleSprint
-                    )
+                HudIconButton(
+                    icon = Icons.AutoMirrored.Filled.DirectionsRun,
+                    contentDescription = stringResource(R.string.hud_sprint),
+                    active = sprintLocked,
+                    accentColor = MaterialTheme.colorScheme.secondary,
+                    testTag = "sprint_toggle_button",
+                    onClick = onToggleSprint
+                )
 
-                    HudActionChip(
-                        icon = if (flashlightOn) Icons.Default.FlashlightOn else Icons.Default.FlashlightOff,
-                        label = stringResource(R.string.hud_flashlight),
-                        active = flashlightOn,
-                        accentColor = MaterialTheme.colorScheme.primary,
-                        testTag = "flashlight_toggle_button",
-                        onClick = onToggleFlashlight
-                    )
-                }
-            }
-
-            // Bottom-Left Vitality Bars, Threat Echo & Debug Toggle
-            Column(
-                modifier = Modifier.align(Alignment.BottomStart),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                // Slim tactical Integrity & Stamina readout
-                Row(
-                    modifier = Modifier
-                        .background(Color(0x9907090C), RoundedCornerShape(6.dp))
-                        .border(1.dp, Color(0x4427313A), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    CompactMeterBar(
-                        label = "HP",
-                        fraction = (session.integrity / 100f).coerceIn(0f, 1f),
-                        color = when {
-                            session.integrity <= 38f -> Color(0xFFD9383A)
-                            session.integrity <= 70f -> Color(0xFFFFB240)
-                            else -> Color(0xFF4BE38E)
-                        }
-                    )
-                    CompactMeterBar(
-                        label = "STM",
-                        fraction = (session.stamina / 100f).coerceIn(0f, 1f),
-                        color = if (session.stamina < 25f) Color(0xFFFFB240) else Color(0xFF83B9D1)
-                    )
-                    val threatColor = when (session.stalkerState) {
-                        StalkerState.CHASE -> Color(0xFFFF3848)
-                        StalkerState.INVESTIGATE, StalkerState.SEARCH -> Color(0xFFFFB240)
-                        else -> if (stalkerBlipVisible) Color(0xFFE59838) else Color(0xFF7BE0AD)
-                    }
-                    val threatLabel = when (session.stalkerState) {
-                        StalkerState.CHASE -> "HOSTILE"
-                        StalkerState.INVESTIGATE, StalkerState.SEARCH -> "ALERT"
-                        else -> if (stalkerBlipVisible) "ECHO ${session.stalkerDistanceMeters.toInt()}m" else "CLEAR"
-                    }
-                    Text(
-                        text = threatLabel,
-                        color = threatColor,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    HudActionChip(
-                        icon = Icons.Default.MyLocation,
-                        label = stringResource(R.string.hud_debug_coords),
-                        active = showDebugCoords,
-                        accentColor = MaterialTheme.colorScheme.secondary,
-                        testTag = "debug_coords_toggle_button",
-                        onClick = onToggleDebugCoords
-                    )
-
-                    Text(
-                        text = "L-THUMB: MOVE   |   R-THUMB: LOOK",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
-                    )
-                }
+                HudIconButton(
+                    icon = if (flashlightOn) Icons.Default.FlashlightOn else Icons.Default.FlashlightOff,
+                    contentDescription = stringResource(R.string.hud_flashlight),
+                    active = flashlightOn,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    testTag = "flashlight_toggle_button",
+                    onClick = onToggleFlashlight
+                )
             }
         }
 
@@ -1381,79 +1252,52 @@ private fun GameHudOverlay(
 }
 
 @Composable
-private fun CompactMeterBar(
-    label: String,
-    fraction: Float,
-    color: Color
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-            text = label,
-            fontSize = 8.sp,
-            color = Color(0xFFA7B8C2),
-            fontWeight = FontWeight.Bold
-        )
-        Box(
-            modifier = Modifier
-                .width(64.dp)
-                .height(6.dp)
-                .background(Color(0xFF1A2229), RoundedCornerShape(3.dp))
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(fraction.coerceIn(0f, 1f))
-                    .fillMaxHeight()
-                    .background(color, RoundedCornerShape(3.dp))
-            )
-        }
-    }
-}
-
-@Composable
-private fun HudActionChip(
+private fun HudIconButton(
     icon: ImageVector,
-    label: String,
+    contentDescription: String,
     active: Boolean,
     accentColor: Color,
     testTag: String,
     enabled: Boolean = true,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val bg = if (active) accentColor.copy(alpha = 0.22f) else Color(0xAA0C1014)
-    val border = if (active) accentColor else Color(0xFF2B353E)
+    val bg = when {
+        !enabled -> Color(0x4007090C)
+        active -> accentColor.copy(alpha = 0.24f)
+        else -> Color(0x6607090C)
+    }
+    val border = when {
+        !enabled -> Color(0x22FFFFFF)
+        active -> accentColor.copy(alpha = 0.85f)
+        else -> Color(0x38FFFFFF)
+    }
     val fg = when {
-        !enabled -> Color(0xFF7B8791)
+        !enabled -> Color(0x66D6DEE2)
         active -> accentColor
-        else -> Color(0xFFD6DEE2)
+        else -> Color(0xE6D6DEE2)
     }
 
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(6.dp),
-        color = bg,
-        border = BorderStroke(1.dp, border),
-        modifier = Modifier
-            .height(48.dp)
+    // Keep full 48.dp x 48.dp interactive touch target while rendering a compact 34.dp circular icon chip inside
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(48.dp)
             .testTag(testTag)
+            .clickable(enabled = enabled, onClick = onClick)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(34.dp)
+                .background(bg, CircleShape)
+                .border(1.dp, border, CircleShape)
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = label,
+                contentDescription = contentDescription,
                 tint = fg,
                 modifier = Modifier.size(18.dp)
-            )
-            Text(
-                text = label,
-                color = fg,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                style = MaterialTheme.typography.labelMedium
             )
         }
     }

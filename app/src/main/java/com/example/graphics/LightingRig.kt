@@ -363,21 +363,15 @@ class LightingRig(
             emergencyIntensity = if (worldManager.isTransitMode) 2.8f else 1.8f
         )
 
-        // 3. Diegetic Found-Footage Exposure & Bloom/Fog Spikes from Anomaly Proximity
+        // 3. Steady normal FPP exposure (bodycam flicker/glitch spikes removed)
         val anomaly = controller.anomalyProximity
-        val exposureSpike = if (anomaly > 0.15f) {
-            sin(elapsedTime * 27f) * anomaly * 0.40f - anomaly * 0.25f
-        } else {
-            0f
-        }
-        val targetExposure = 0.0f + exposureSpike
-        if (abs(targetExposure - lastAppliedExposure) > 0.04f) {
+        if (abs(lastAppliedExposure) > 0.01f) {
             updateColorGrading(
-                exposure = targetExposure,
-                contrast = 1.06f + anomaly * 0.22f,
-                saturation = (0.88f - anomaly * 0.36f).coerceIn(0.35f, 1.0f)
+                exposure = 0.0f,
+                contrast = 1.06f,
+                saturation = 0.88f
             )
-            lastAppliedExposure = targetExposure
+            lastAppliedExposure = 0.0f
         }
 
         settingsManager.applyToFilamentView(
