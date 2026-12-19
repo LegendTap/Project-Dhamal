@@ -407,6 +407,13 @@ class TransitController(
         return TransitState.COMMITTED
     }
 
+    fun shouldPrepareStaging(): Boolean =
+        !stagingSucceeded && (
+            state == TransitState.DEPARTING ||
+                state == TransitState.CRUISE ||
+                state == TransitState.STAGING
+            )
+
     fun shouldStageNow(): Boolean = stagingRequested && !stagingSucceeded && isTransitActive
 
     fun computeWallClearance(

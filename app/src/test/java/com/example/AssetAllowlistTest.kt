@@ -26,7 +26,10 @@ class AssetAllowlistTest {
         val owner: String,
         val expectedBytes: Long?,
         val expectedSha256: String?,
-        val budgetBytes: Long
+        val budgetBytes: Long,
+        val sizeBudgetBytes: Long?,
+        val purpose: String?,
+        val filamentNotes: String?
     )
 
     private fun parseAllowlist(json: String): Pair<Long, List<AllowlistEntry>> {
@@ -42,15 +45,20 @@ class AssetAllowlistTest {
         val objRegex = Regex("""\{([^{}]*)}""", setOf(RegexOption.DOT_MATCHES_ALL))
         for (m in objRegex.findAll(body)) {
             val block = m.groupValues[1]
-            fun strField(name: String): String? {
+            fun strField(name: String, required: Boolean = true): String? {
                 val fm = Regex(""""$name"\s*:\s*(null|"([^"]*)")""").find(block)
-                    ?: error("Missing field '$name' in allowlist object: $block")
+                    ?: if (required) error("Missing field '$name' in allowlist object: $block") else return null
                 return if (fm.groupValues[1] == "null") null else fm.groupValues[2]
             }
-            fun longField(name: String): Long? {
+            fun longField(name: String, required: Boolean = true): Long? {
                 val fm = Regex(""""$name"\s*:\s*(null|\d+)""").find(block)
-                    ?: error("Missing numeric field '$name' in allowlist object: $block")
+                    ?: if (required) error("Missing numeric field '$name' in allowlist object: $block") else return null
                 return if (fm.groupValues[1] == "null") null else fm.groupValues[1].toLong()
+            }
+            val budget = longField("budgetBytes") ?: error("Allowlist budgetBytes cannot be null")
+            val sizeBudget = longField("sizeBudgetBytes", required = false)
+            if (sizeBudget != null) {
+                assertEquals("sizeBudgetBytes must match budgetBytes", budget, sizeBudget)
             }
             entries.add(
                 AllowlistEntry(
@@ -59,7 +67,10 @@ class AssetAllowlistTest {
                     owner = strField("owner") ?: error("Allowlist owner cannot be null"),
                     expectedBytes = longField("expectedBytes"),
                     expectedSha256 = strField("expectedSha256"),
-                    budgetBytes = longField("budgetBytes") ?: error("Allowlist budgetBytes cannot be null")
+                    budgetBytes = budget,
+                    sizeBudgetBytes = sizeBudget,
+                    purpose = strField("purpose", required = false),
+                    filamentNotes = strField("filamentNotes", required = false)
                 )
             )
         }

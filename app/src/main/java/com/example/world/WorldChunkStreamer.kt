@@ -92,6 +92,9 @@ class WorldChunkStreamer(
         inFlightKeys.clear()
         completedLayouts.clear()
         if (!clearLayoutsOnly) {
+            while (pendingEvictEntities.isNotEmpty()) {
+                destroyEntityList(pendingEvictEntities.removeFirst())
+            }
             chunkEntities.values.forEach { destroyEntityList(it) }
             chunkEntities.clear()
             chunkColliders.clear()
@@ -103,6 +106,55 @@ class WorldChunkStreamer(
         }
     }
 
+    private val pendingEvictEntities = ArrayDeque<List<WorldRenderEntity>>()
+    private var stagedSwapEpoch: Long = 0L
+
+    /**
+     * Begins a staggered destination swap: bumps epoch and queues existing chunk/shell GPU
+     * entities for 1-per-frame destruction during CRUISE so the wrap frame has zero chunk ops.
+     */
+    fun beginStagedSwap(): Long {
+        stagedSwapEpoch = planner.bumpEpoch()
+        inFlightKeys.clear()
+        completedLayouts.clear()
+        chunkEntities.values.forEach { pendingEvictEntities.addLast(it) }
+        chunkEntities.clear()
+        chunkColliders.clear()
+        chunkLayouts.clear()
+        tunnelLightAnchors.clear()
+        ring1ShellEntities.values.forEach { pendingEvictEntities.addLast(it) }
+        ring1ShellEntities.clear()
+        return stagedSwapEpoch
+    }
+
+    /** Destroys at most one queued old chunk/shell batch. Returns true if an eviction occurred. */
+    fun drainOnePendingEviction(): Boolean {
+        val next = pendingEvictEntities.removeFirstOrNull() ?: return false
+        destroyEntityList(next)
+        return true
+    }
+
+    val hasPendingEvictions: Boolean get() = pendingEvictEntities.isNotEmpty()
+
+    /** Attaches exactly one pre-built destination chunk into the scene & streamer maps. */
+    fun installOneStagedChunk(
+        coord: ChunkCoord,
+        layout: ChunkLayout,
+        built: ChunkBuildOutput
+    ) {
+        built.entities.forEach { scene.addEntity(it.entity) }
+        trackAllocated(built.entities)
+        chunkEntities[coord] = built.entities
+        chunkColliders[coord] = built.colliders
+        chunkLayouts[coord] = layout
+        tunnelLightAnchors[coord] = built.lightAnchors
+        planner.putCachedLayout(StreamChunkKey(coord.cx, coord.cz), layout, stagedSwapEpoch)
+    }
+
+    fun finalizeStagedSwap() {
+        onGeometryChanged()
+    }
+
     /**
      * Installs an already-built atomic staging batch (from TransitController off-frame staging).
      */
@@ -112,6 +164,9 @@ class WorldChunkStreamer(
         val nextEpoch = planner.bumpEpoch()
         inFlightKeys.clear()
         completedLayouts.clear()
+        while (pendingEvictEntities.isNotEmpty()) {
+            destroyEntityList(pendingEvictEntities.removeFirst())
+        }
         chunkEntities.values.forEach { destroyEntityList(it) }
         chunkEntities.clear()
         chunkColliders.clear()
@@ -391,6 +446,9 @@ class WorldChunkStreamer(
         scope.cancel()
         inFlightKeys.clear()
         completedLayouts.clear()
+        while (pendingEvictEntities.isNotEmpty()) {
+            destroyEntityList(pendingEvictEntities.removeFirst())
+        }
         chunkEntities.values.forEach { destroyEntityList(it) }
         chunkEntities.clear()
         chunkColliders.clear()

@@ -37,6 +37,10 @@ class PortabilityGateTest {
             Regex("""assets/"""),
             Regex("""\.glb\b"""),
             Regex("""\bSubwayCarAssetCache\b"""),
+            Regex("""\bMetroAssetCache\b"""),
+            Regex("""\bMetroKit\b"""),
+            Regex("""Metro\.glb\b"""),
+            Regex("""world\.render\b"""),
             Regex("""\bASSET_ALLOWLIST\b""")
         )
         val violations = ArrayList<String>()

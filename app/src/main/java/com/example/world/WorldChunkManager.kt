@@ -10,6 +10,8 @@ import com.example.world.blueprint.RenderTier
 import com.example.world.blueprint.RouteGraph
 import com.example.world.blueprint.WorldBlueprint
 import com.example.world.blueprint.WorldBlueprintGenerator
+import com.example.world.render.MetroKitRenderer
+import com.example.world.render.RenderTransforms
 import com.example.world.streaming.StreamingQuality
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
@@ -121,7 +123,11 @@ class WorldChunkManager(
     private val trainAttachedStatics = ArrayList<TrainAttachedEntity>()
     private val trainSlidingDoors = ArrayList<Pair<TrainAttachedEntity, Double>>()
     private val passingTunnelLights = ArrayList<WorldRenderEntity>()
+    private val metroKitRenderer = MetroKitRenderer(engine, scene, assetManager)
+    val wrapTelemetry = TransitWrapTelemetry()
     private var stationHiddenForCruise: Boolean = false
+    private var stagingSwapStarted: Boolean = false
+    private val stagedAttachQueue = ArrayDeque<ChunkCoord>()
 
     val streamer = WorldChunkStreamer(
         engine = engine,
@@ -217,6 +223,7 @@ class WorldChunkManager(
         )
         buildTransitPassingLights()
         StationGeometryBuilder.buildTransitCaveSleeve(engine, scene, materials, transitCaveModules)
+        metroKitRenderer.init(activeQuality)
         worldColliderCache.invalidate()
         trainColliderCache.invalidate()
         streamer.tick(
@@ -244,18 +251,23 @@ class WorldChunkManager(
     }
 
     fun setStreamingQuality(quality: StreamingQuality) {
-        activeQuality = quality
+        if (activeQuality != quality) {
+            activeQuality = quality
+            metroKitRenderer.rebuildStationProps(quality)
+            worldColliderCache.invalidate()
+        }
     }
 
     fun streamerTelemetry(): StreamerTelemetry = streamer.telemetry()
 
-    fun assetCacheSummary(): String = SubwayCarAssetCache.debugSummary()
+    fun assetCacheSummary(): String = "${SubwayCarAssetCache.debugSummary()} | ${metroKitRenderer.debugSummary()}"
 
-    fun trainClearanceDebugLine(): String = transitController.computeWallClearance().toDebugLine()
+    fun trainClearanceDebugLine(): String = "${transitController.computeWallClearance().toDebugLine()} | ${wrapTelemetry.toDebugLine()}"
 
     fun getWorldColliders(): List<AabbCollider> = worldColliderCache.getOrBuild {
-        val all = ArrayList<AabbCollider>(staticWorldColliders.size + 64)
+        val all = ArrayList<AabbCollider>(staticWorldColliders.size + metroKitRenderer.stationColliders.size + 64)
         all.addAll(staticWorldColliders)
+        all.addAll(metroKitRenderer.stationColliders)
         if (doorsLocked) {
             all.addAll(dockedPlatformBarrierColliders)
         }
@@ -419,6 +431,7 @@ class WorldChunkManager(
 
         transitElapsedLights = 0f
         stagingFailed = false
+        stagingSwapStarted = false
         clearStagedChunks()
         for (dx in -1..1) {
             for (dz in -1..1) {
@@ -433,12 +446,14 @@ class WorldChunkManager(
         val prevCommitted = transitController.completedTransits
         val frame = transitController.update(dt)
         syncDoorLockInvalidation()
+        var chunkOpsThisFrame = 0
 
         val hideStation = frame.hideStationForCruise
         if (hideStation != stationHiddenForCruise) {
             stationHiddenForCruise = hideStation
             StationGeometryBuilder.setEntitiesAttached(scene, staticEntities, !hideStation)
             StationGeometryBuilder.setEntitiesAttached(scene, transitCaveModules, hideStation)
+            metroKitRenderer.setStationPropsAttached(!hideStation)
         }
         if (frame.isActive) {
             transitElapsedLights += dt
@@ -446,26 +461,8 @@ class WorldChunkManager(
             passingTunnelLights.forEachIndexed { idx, lightMesh ->
                 lightMesh.worldZ = if (hideStation) 220.0 else frame.trainOffsetZ + ((idx - 3) * TransitController.CAVE_STRUCTURE_PERIOD_M) + frame.caveScrollOffsetM
             }
-            if (transitController.shouldStageNow() && !stagingFailed) {
-                if (stagedBuildQueue.isNotEmpty()) {
-                    val nextCoord = stagedBuildQueue.removeFirst()
-                    val built = buildProceduralTunnelChunkForStaging(nextCoord, frame.pendingExpeditionSeed, transitController.pendingTargetTier)
-                    if (built == null) {
-                        stagingFailed = true; clearStagedChunks()
-                        transitController.reportStagingResult(false)
-                        passingTunnelLights.forEach { it.worldZ = 220.0 }
-                    } else stagedChunks[nextCoord] = built
-                } else {
-                    if (!validateStagedChunks()) {
-                        stagingFailed = true; clearStagedChunks()
-                        transitController.reportStagingResult(false)
-                        passingTunnelLights.forEach { it.worldZ = 220.0 }
-                    } else {
-                        streamer.installStagedChunks(stagedChunks); stagedChunks.clear()
-                        worldColliderCache.invalidate()
-                        transitController.reportStagingResult(true)
-                    }
-                }
+            if (transitController.shouldPrepareStaging() && !stagingFailed) {
+                chunkOpsThisFrame = stepStaggeredStaging(frame.pendingExpeditionSeed, transitController.pendingTargetTier)
             }
         } else {
             passingTunnelLights.forEach { it.worldZ = 220.0 }
@@ -480,12 +477,67 @@ class WorldChunkManager(
             )
         }
 
+        wrapTelemetry.recordFrame(
+            frameMs = dt * 1000f,
+            dtSec = dt,
+            isTransitActive = frame.isActive,
+            wrappedThisFrame = frame.wrappedToArrivalThisFrame,
+            chunkOpsThisFrame = chunkOpsThisFrame
+        )
+
         trainSlidingDoors.forEach { (doorItem, closedCenterZ) ->
             doorItem.localZ = closedCenterZ + (1.0f - frame.doorClosedFraction) * 1.92
         }
 
         applyCameraRelativeTransforms(playerWorldX, playerWorldY, playerWorldZ)
         return transitController.completedTransits > prevCommitted
+    }
+
+    /**
+     * Spreads destination chunk build, validation, old teardown, and new attachment strictly 1 op
+     * per frame during DEPARTING/CRUISE so the wrap frame itself performs 0 chunk ops.
+     */
+    private fun stepStaggeredStaging(seed: Long, tier: RenderTier): Int {
+        if (stagedBuildQueue.isNotEmpty()) {
+            val nextCoord = stagedBuildQueue.removeFirst()
+            val built = buildProceduralTunnelChunkForStaging(nextCoord, seed, tier)
+            if (built == null) {
+                abortStagingWithFailure()
+            } else {
+                stagedChunks[nextCoord] = built
+            }
+            return 1
+        }
+        if (!stagingSwapStarted) {
+            if (!validateStagedChunks()) {
+                abortStagingWithFailure()
+                return 1
+            }
+            stagingSwapStarted = true
+            stagedAttachQueue.clear()
+            stagedChunks.keys.forEach { stagedAttachQueue.addLast(it) }
+            streamer.beginStagedSwap()
+            return 1
+        }
+        if (streamer.drainOnePendingEviction()) return 1
+        if (stagedAttachQueue.isNotEmpty()) {
+            val coord = stagedAttachQueue.removeFirst()
+            val triple = stagedChunks.remove(coord)
+            if (triple != null) streamer.installOneStagedChunk(coord, triple.first, triple.second)
+            return 1
+        }
+        streamer.finalizeStagedSwap()
+        worldColliderCache.invalidate()
+        transitController.reportStagingResult(true)
+        return 1
+    }
+
+    private fun abortStagingWithFailure() {
+        stagingFailed = true
+        stagingSwapStarted = false
+        clearStagedChunks()
+        transitController.reportStagingResult(false)
+        passingTunnelLights.forEach { it.worldZ = 220.0 }
     }
 
     private fun handleTransitCommitted(event: TransitCommitEvent) {
@@ -568,6 +620,8 @@ class WorldChunkManager(
 
     private fun clearStagedChunks() {
         stagedBuildQueue.clear()
+        stagedAttachQueue.clear()
+        stagingSwapStarted = false
         stagedChunks.values.forEach { (_, built, _) ->
             built.entities.forEach { item ->
                 engine.destroyEntity(item.entity)
@@ -729,23 +783,19 @@ class WorldChunkManager(
         fun updateWorldEntity(item: WorldRenderEntity) {
             val inst = tm.getInstance(item.entity)
             if (inst == 0) return
-            setTranslationMatrix(matrix, (item.worldX - camX).toFloat(), (item.worldY - camY).toFloat(), (item.worldZ - camZ).toFloat())
+            RenderTransforms.setTranslation(matrix, (item.worldX - camX).toFloat(), (item.worldY - camY).toFloat(), (item.worldZ - camZ).toFloat())
             tm.setTransform(inst, matrix)
         }
 
         fun updateTrainAttached(item: TrainAttachedEntity) {
             val inst = tm.getInstance(item.entity)
             if (inst == 0) return
-            val c = cos(pose.yawRad.toDouble())
-            val s = sin(pose.yawRad.toDouble())
+            val c = cos(pose.yawRad.toDouble()); val s = sin(pose.yawRad.toDouble())
             val wx = pose.originX + c * item.localX + s * item.localZ
             val wz = pose.originZ - s * item.localX + c * item.localZ
-            setYawTranslationMatrix(
-                matrix,
-                (wx - camX).toFloat() + pose.swayOffsetX,
-                (pose.originY + item.localY - camY).toFloat(),
-                (wz - camZ).toFloat(),
-                pose.yawRad
+            RenderTransforms.setYawTranslation(
+                matrix, (wx - camX).toFloat() + pose.swayOffsetX,
+                (pose.originY + item.localY - camY).toFloat(), (wz - camZ).toFloat(), pose.yawRad
             )
             tm.setTransform(inst, matrix)
         }
@@ -753,22 +803,18 @@ class WorldChunkManager(
         trainGlbAsset?.let { asset ->
             val rootInst = tm.getInstance(asset.root)
             if (rootInst != 0) {
-                setTrainTransformMatrix(
-                    matrix,
-                    (pose.originX - camX).toFloat() + pose.swayOffsetX,
-                    (pose.originY - camY).toFloat(),
-                    (pose.originZ - camZ).toFloat(),
-                    trainGlbRotY + pose.yawRad,
-                    trainGlbScale,
-                    -trainGlbCenterX,
-                    -trainGlbMinY,
-                    -trainGlbCenterZ
+                RenderTransforms.setPivotScaleYawTranslation(
+                    matrix, (pose.originX - camX).toFloat() + pose.swayOffsetX,
+                    (pose.originY - camY).toFloat(), (pose.originZ - camZ).toFloat(),
+                    trainGlbRotY + pose.yawRad, trainGlbScale,
+                    -trainGlbCenterX, -trainGlbMinY, -trainGlbCenterZ
                 )
                 tm.setTransform(rootInst, matrix)
             }
         }
 
         if (!stationHiddenForCruise) staticEntities.forEach(::updateWorldEntity)
+        if (!stationHiddenForCruise) metroKitRenderer.updateTransforms(camX, camY, camZ)
         if (stationHiddenForCruise) transitCaveModules.forEach(::updateWorldEntity)
         trainAttachedStatics.forEach(::updateTrainAttached)
         trainSlidingDoors.forEach { (doorItem, _) -> updateTrainAttached(doorItem) }
@@ -781,76 +827,31 @@ class WorldChunkManager(
         RenderableManager.Builder(1)
             .boundingBox(mesh.boundingBox)
             .geometry(0, RenderableManager.PrimitiveType.TRIANGLES, mesh.vertexBuffer, mesh.indexBuffer, 0, mesh.indexCount)
-            .material(0, material)
-            .castShadows(castShadows)
-            .receiveShadows(true)
-            .build(engine, entity)
+            .material(0, material).castShadows(castShadows).receiveShadows(true).build(engine, entity)
         scene.addEntity(entity)
         return entity
     }
 
-    private fun destroyRenderEntities(list: List<WorldRenderEntity>) {
-        list.forEach { item ->
-            scene.remove(item.entity)
-            engine.destroyEntity(item.entity)
-            EntityManager.get().destroy(item.entity)
-            item.mesh.destroy(engine)
-        }
+    private fun destroyEntity(entity: Int, mesh: GeneratedMesh) {
+        scene.remove(entity); engine.destroyEntity(entity)
+        EntityManager.get().destroy(entity); mesh.destroy(engine)
     }
 
-    private fun setTranslationMatrix(out: FloatArray, x: Float, y: Float, z: Float) {
-        out[0] = 1f; out[1] = 0f; out[2] = 0f; out[3] = 0f
-        out[4] = 0f; out[5] = 1f; out[6] = 0f; out[7] = 0f
-        out[8] = 0f; out[9] = 0f; out[10] = 1f; out[11] = 0f
-        out[12] = x; out[13] = y; out[14] = z; out[15] = 1f
-    }
-
-    private fun setYawTranslationMatrix(out: FloatArray, x: Float, y: Float, z: Float, yawRad: Float) {
-        val c = cos(yawRad); val s = sin(yawRad)
-        out[0] = c; out[1] = 0f; out[2] = -s; out[3] = 0f
-        out[4] = 0f; out[5] = 1f; out[6] = 0f; out[7] = 0f
-        out[8] = s; out[9] = 0f; out[10] = c; out[11] = 0f
-        out[12] = x; out[13] = y; out[14] = z; out[15] = 1f
-    }
-
-    private fun setTrainTransformMatrix(
-        out: FloatArray, tx: Float, ty: Float, tz: Float, rotY: Float, scale: Float,
-        pivotX: Float, pivotY: Float, pivotZ: Float
-    ) {
-        val cs = cos(rotY) * scale; val sn = sin(rotY) * scale
-        out[0] = cs; out[1] = 0f; out[2] = -sn; out[3] = 0f
-        out[4] = 0f; out[5] = scale; out[6] = 0f; out[7] = 0f
-        out[8] = sn; out[9] = 0f; out[10] = cs; out[11] = 0f
-        out[12] = tx + cs * pivotX + sn * pivotZ
-        out[13] = ty + scale * pivotY
-        out[14] = tz - sn * pivotX + cs * pivotZ
-        out[15] = 1f
-    }
+    private fun destroyRenderEntities(list: List<WorldRenderEntity>) = list.forEach { destroyEntity(it.entity, it.mesh) }
 
     fun destroy() {
         clearStagedChunks()
+        metroKitRenderer.destroy()
         streamer.destroy()
-        trainGlbAsset?.let { asset ->
-            scene.removeEntities(asset.entities)
-            assetLoader?.destroyAsset(asset)
-        }
+        trainGlbAsset?.let { scene.removeEntities(it.entities); assetLoader?.destroyAsset(it) }
         trainGlbAsset = null
         resourceLoader?.destroy(); resourceLoader = null
         assetLoader?.destroy(); assetLoader = null
         materialProvider?.destroy(); materialProvider = null
-
         destroyRenderEntities(staticEntities); staticEntities.clear()
         destroyRenderEntities(transitCaveModules); transitCaveModules.clear()
-        trainAttachedStatics.forEach { item ->
-            scene.remove(item.entity); engine.destroyEntity(item.entity)
-            EntityManager.get().destroy(item.entity); item.mesh.destroy(engine)
-        }
-        trainAttachedStatics.clear()
-        trainSlidingDoors.forEach { (item, _) ->
-            scene.remove(item.entity); engine.destroyEntity(item.entity)
-            EntityManager.get().destroy(item.entity); item.mesh.destroy(engine)
-        }
-        trainSlidingDoors.clear()
+        trainAttachedStatics.forEach { destroyEntity(it.entity, it.mesh) }; trainAttachedStatics.clear()
+        trainSlidingDoors.forEach { (item, _) -> destroyEntity(item.entity, item.mesh) }; trainSlidingDoors.clear()
         destroyRenderEntities(passingTunnelLights); passingTunnelLights.clear()
     }
 

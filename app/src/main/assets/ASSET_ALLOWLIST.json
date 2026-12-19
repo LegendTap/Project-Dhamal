@@ -11,6 +11,17 @@
       "budgetBytes": 22000000
     },
     {
+      "path": "models/Metro.glb",
+      "status": "ACTIVE",
+      "owner": "world-metro-kit",
+      "expectedBytes": 4196504,
+      "expectedSha256": "2d81135fc1b26aeee5ccb96087df1e01d68ce764027fb834fb2376a7b3b28072",
+      "budgetBytes": 6000000,
+      "sizeBudgetBytes": 6000000,
+      "purpose": "Selective reusable metro prop kit (Chair, trash_can, ticket_machine, Vending_machine, automatic_ticket_gate+D, light, metro_map) consumed by render-layer MetroKit",
+      "filamentNotes": "glTF 2.0, KHR_materials_specular + emissive_strength supported by UbershaderProvider; Glass uses KHR_materials_transmission (unverified at runtime, skipped). 25 neg-scale shell nodes skipped. See docs/METRO_GLB_AUDIT.md."
+    },
+    {
       "path": "models/ghost_creature.glb",
       "status": "PENDING",
       "owner": "entities-stalker",

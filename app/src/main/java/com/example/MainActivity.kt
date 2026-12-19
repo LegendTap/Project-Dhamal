@@ -542,6 +542,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         super.onTrimMemory(level)
         val isBackgrounded = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         SubwayCarAssetCache.onTrimMemory(level, isBackgrounded)
+        com.example.world.render.MetroAssetCache.onTrimMemory(level, isBackgrounded)
     }
 
     override fun onDestroy() {

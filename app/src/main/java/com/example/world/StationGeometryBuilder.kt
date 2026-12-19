@@ -201,6 +201,12 @@ internal object StationGeometryBuilder {
         outStaticColliders.add(AabbCollider(-1.80, 17.80, -36.40, -35.70, "station_north_w"))
         outStaticColliders.add(AabbCollider(22.20, 42.90, -36.40, -35.70, "station_north_e"))
         outStaticColliders.add(AabbCollider(-1.80, 42.90, 35.80, 36.40, "station_south"))
+        // Shifted track-cave east walls (-0.975 +/- 0.225; piers -1.26..-0.78; portal cols -1.25..-0.60)
+        outStaticColliders.add(AabbCollider(-1.26, -0.60, -76.0, -36.0, "cave_east_wall_n"))
+        outStaticColliders.add(AabbCollider(-1.26, -0.60, 36.0, 76.0, "cave_east_wall_s"))
+        outStaticColliders.add(AabbCollider(-12.80, -10.60, -76.0, 76.0, "cave_west_wall"))
+        outStaticColliders.add(AabbCollider(-12.80, -0.60, -76.30, -75.70, "cave_north_end"))
+        outStaticColliders.add(AabbCollider(-12.80, -0.60, 75.70, 76.30, "cave_south_end"))
     }
 
     private fun addStaticBatch(

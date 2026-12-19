@@ -18,7 +18,8 @@ class InfrastructureGraphTest {
         for (req in InfrastructureGraph.REQUIRED_BUS_IDS) {
             assertTrue("Missing required bus: $req", req in busIds)
         }
-        assertEquals(11, busIds.size)
+        assertEquals(12, busIds.size)
+        assertTrue("BUS_IND_VENT must be present", "BUS_IND_VENT" in busIds)
 
         // Nominal solve: all buses POWERED
         val nominal = graph.solve()
@@ -61,6 +62,8 @@ class InfrastructureGraphTest {
         )
         val nominalEntries = audit.entries.filter { it.scenario == "NOMINAL" }
         assertEquals(6, nominalEntries.size)
+        val ventEntry = nominalEntries.firstOrNull { it.verticalLinkId == "VL_VENT_STAIRS" }
+        assertTrue("VL_VENT_STAIRS must exist and be emergencyOperable", ventEntry != null && ventEntry.emergencyOperable)
         println("SOFT_LOCK_SCENARIOS_CHECKED=${audit.entries.size} FAILURES=${audit.failures.size}")
         for (e in nominalEntries) {
             println("  BRIDGE ${e.verticalLinkId} (${e.powerBus}): fullBridge=${e.isGraphBridgeFull} noRestBridge=${e.isGraphBridgeNoRestricted} manualBypass=${e.hasManualBypass} emergencyOperable=${e.emergencyOperable} passed=${e.passed}")
@@ -104,8 +107,12 @@ class InfrastructureGraphTest {
         assertEquals(PowerState.EMERGENCY, bothOffline.busStates["BUS_FLOOD_NORTH"]) // has backup
         assertEquals(PowerState.EMERGENCY, bothOffline.busStates["BUS_IND_GEN"]) // has backup
 
-        // All 11 buses remain represented in every solved snapshot
-        assertEquals(11, bothOffline.busStates.size)
+        // All 12 buses (including BUS_IND_VENT) remain represented in every solved snapshot
+        assertEquals(12, bothOffline.busStates.size)
+        assertEquals(PowerState.EMERGENCY, bothOffline.busStates["BUS_IND_VENT"])
+        val ventTrip = graph.solve(openBreakers = setOf("BRK_IND_VENT"))
+        assertEquals(PowerState.DARK, ventTrip.nodeStates["BRK_IND_VENT"])
+        assertEquals(PowerState.EMERGENCY, ventTrip.nodeStates["LIGHT_VENT_SHAFT"])
         for (req in InfrastructureGraph.REQUIRED_BUS_IDS) {
             assertTrue("Missing $req in solved busStates", req in bothOffline.busStates)
         }

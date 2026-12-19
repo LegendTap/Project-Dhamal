@@ -5,7 +5,7 @@ import com.example.world.blueprint.StratumSystem
 import com.example.world.blueprint.VerticalLinkState
 
 /**
- * Deterministic power/hydraulic/interlock infrastructure graph covering all 11 primary buses.
+ * Deterministic power/hydraulic/interlock infrastructure graph covering all 12 primary buses.
  *
  * Solver Fixed-Point Semantics (order-independent, converges with cycles):
  * 1. State precedence for buses:
@@ -268,6 +268,7 @@ class InfrastructureGraph(
         val REQUIRED_BUS_IDS: List<String> = listOf(
             "BUS_HUB_CORE",
             "BUS_IND_GEN",
+            "BUS_IND_VENT",
             "BUS_FLOOD_NORTH",
             "BUS_FLOOD_EAST",
             "BUS_FLOOD_DAM",
@@ -282,6 +283,7 @@ class InfrastructureGraph(
         fun defaultBuses(): List<PowerBusDef> = listOf(
             PowerBusDef("BUS_HUB_CORE", "Central Metro Core", hasEmergencyBackup = true),
             PowerBusDef("BUS_IND_GEN", "Turbine Power Complex", hasEmergencyBackup = true),
+            PowerBusDef("BUS_IND_VENT", "Ventilation Mega Chimney", hasEmergencyBackup = true, primaryFeeds = listOf("BUS_IND_GEN")),
             PowerBusDef("BUS_FLOOD_NORTH", "Reservoir Pump Ring", hasEmergencyBackup = true, primaryFeeds = listOf("BUS_IND_GEN")),
             PowerBusDef("BUS_FLOOD_EAST", "Sunken Water Control", hasEmergencyBackup = false, primaryFeeds = listOf("BUS_FLOOD_NORTH")),
             PowerBusDef("BUS_FLOOD_DAM", "Aquifer Dam Spillway", hasEmergencyBackup = true, primaryFeeds = listOf("BUS_FLOOD_NORTH", "BUS_IND_GEN")),
@@ -301,6 +303,8 @@ class InfrastructureGraph(
             InfraNodeDef("LIGHT_HUB_CONCOURSE", InfraNodeType.LIGHT_BANK, "BUS_HUB_CORE", "Concourse Lights"),
             InfraNodeDef("SUB_IND_TURBINE", InfraNodeType.SUBSTATION, "BUS_IND_GEN", "Primary Stator Bank"),
             InfraNodeDef("BRK_IND_FEED", InfraNodeType.BREAKER, "BUS_IND_GEN", "Industrial Feed Breaker"),
+            InfraNodeDef("BRK_IND_VENT", InfraNodeType.BREAKER, "BUS_IND_VENT", "Vent Chimney Breaker"),
+            InfraNodeDef("LIGHT_VENT_SHAFT", InfraNodeType.LIGHT_BANK, "BUS_IND_VENT", "Ventilation Shaft Emergency Lights"),
             InfraNodeDef("PUMP_RES_NORTH", InfraNodeType.FLOODGATE_PUMP, "BUS_FLOOD_NORTH", "Reservoir Dewatering Pump", requiresPumpDry = true),
             InfraNodeDef("BRK_FLOOD_LOCK", InfraNodeType.BREAKER, "BUS_FLOOD_EAST", "Siphon Lock Breaker"),
             InfraNodeDef("DOOR_SIPHON_LOCK", InfraNodeType.BLAST_DOOR_INTERLOCK, "BUS_FLOOD_EAST", "Siphon Bulkhead Gate", requiresPumpDry = true),
@@ -323,6 +327,8 @@ class InfrastructureGraph(
             InfraEdgeDef("BRK_HUB_ALPHA", "DOOR_SOUTH_SHUTTER"),
             InfraEdgeDef("BRK_HUB_ALPHA", "LIGHT_HUB_CONCOURSE"),
             InfraEdgeDef("SUB_IND_TURBINE", "BRK_IND_FEED"),
+            InfraEdgeDef("BRK_IND_FEED", "BRK_IND_VENT"),
+            InfraEdgeDef("BRK_IND_VENT", "LIGHT_VENT_SHAFT"),
             InfraEdgeDef("BRK_IND_FEED", "PUMP_RES_NORTH"),
             InfraEdgeDef("PUMP_RES_NORTH", "BRK_FLOOD_LOCK"),
             InfraEdgeDef("BRK_FLOOD_LOCK", "DOOR_SIPHON_LOCK"),
