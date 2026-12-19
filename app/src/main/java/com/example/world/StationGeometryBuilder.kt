@@ -211,6 +211,72 @@ internal object StationGeometryBuilder {
         castShadows: Boolean,
         outStatics: MutableList<WorldRenderEntity>
     ) {
+        addStaticBatch(engine, scene, batch, material, castShadows, outStatics, attachToScene = true)
+    }
+
+    /**
+     * Builds repeating 12.0 m cave-ring modules (ribs every 6 m, emergency lights every 12 m,
+     * east/west walls matching exact Phase 0 inner clearances: west=-10.60, east=-1.26, beamBottom=6.175).
+     * Detached from scene until CRUISE/STAGING so the station/platform never pops or shifts during wrap.
+     */
+    fun buildTransitCaveSleeve(
+        engine: Engine,
+        scene: Scene,
+        materials: MaterialFactory,
+        outModules: MutableList<WorldRenderEntity>
+    ) {
+        val period = TransitController.CAVE_STRUCTURE_PERIOD_M.toFloat() // 12.0 m
+        val halfSpan = 5
+        for (idx in -halfSpan..halfSpan) {
+            val baseZ = idx * period
+            val concrete = MeshBatchBuilder()
+            val lights = MeshBatchBuilder()
+            val rails = MeshBatchBuilder()
+
+            // Continuous floor, roof, west & east cave walls for one 12 m repeating bay
+            concrete.addBox(-6.65f, -0.93f, 0f, 11.9f, 0.30f, period, 0.32f)
+            concrete.addBox(-12.5f, 4.20f, 0f, 0.60f, 10.60f, period, 0.28f)
+            concrete.addBox(-0.975f, 3.40f, 0f, 0.45f, 8.60f, period, 0.3f)
+            concrete.addBox(-6.70f, 7.10f, 0f, 12.0f, 0.50f, period, 0.3f)
+
+            // Two concrete ribs per 12 m bay (at -6.0 and 0.0 -> 6.0 m rib period)
+            for (rz in listOf(-6.0f, 0.0f)) {
+                concrete.addBox(-11.7f, 4.20f, rz, 1.10f, 9.80f, 0.85f, 0.4f)
+                concrete.addBox(-10.4f, 7.90f, rz, 2.20f, 1.60f, 0.85f, 0.4f)
+                concrete.addBox(-11.4f, 0.45f, rz, 1.60f, 2.40f, 1.05f, 0.4f)
+                concrete.addBox(-6.625f, 6.55f, rz, 11.75f, 0.75f, 0.75f, 0.4f)
+                concrete.addBox(-0.925f, 3.40f, rz, 0.65f, 7.20f, 0.80f, 0.4f)
+            }
+            // Rails & ties (2.0 m tie period)
+            rails.addBox(-4.84f, -0.67f, 0f, 0.12f, 0.22f, period, 1.0f)
+            rails.addBox(-2.96f, -0.67f, 0f, 0.12f, 0.22f, period, 1.0f)
+            for (tz in listOf(-5f, -3f, -1f, 1f, 3f, 5f)) {
+                concrete.addBox(-3.90f, -0.73f, tz, 3.0f, 0.10f, 0.30f, 0.8f)
+            }
+            // Red emergency lights on BOTH west & east walls (visible straight through side windows)
+            lights.addBox(-11.05f, 2.35f, 0f, 0.16f, 0.42f, 1.2f, 1.0f)
+            lights.addBox(-1.34f, 2.25f, 0f, 0.14f, 0.34f, 1.4f, 1.0f)
+
+            addStaticBatch(engine, scene, concrete, materials.concreteInstance, false, outModules, attachToScene = false)
+            addStaticBatch(engine, scene, rails, materials.railMetalInstance, false, outModules, attachToScene = false)
+            addStaticBatch(engine, scene, lights, materials.emergencyLightInstance, false, outModules, attachToScene = false)
+            // Store bay anchor Z on each newly created module entity (last 3)
+            val tailStart = outModules.size - 3
+            for (k in tailStart until outModules.size) {
+                outModules[k].worldZ = baseZ.toDouble()
+            }
+        }
+    }
+
+    private fun addStaticBatch(
+        engine: Engine,
+        scene: Scene,
+        batch: MeshBatchBuilder,
+        material: MaterialInstance,
+        castShadows: Boolean,
+        outStatics: MutableList<WorldRenderEntity>,
+        attachToScene: Boolean
+    ) {
         if (batch.isEmpty) return
         val mesh = batch.build(engine)
         val entity = EntityManager.get().create()
@@ -221,7 +287,28 @@ internal object StationGeometryBuilder {
             .castShadows(castShadows)
             .receiveShadows(true)
             .build(engine, entity)
-        scene.addEntity(entity)
+        if (attachToScene) {
+            scene.addEntity(entity)
+        }
         outStatics.add(WorldRenderEntity(entity, mesh, 0.0, 0.0, 0.0, castShadows))
+    }
+
+    fun setEntitiesAttached(scene: Scene, list: List<WorldRenderEntity>, attach: Boolean) {
+        for (item in list) {
+            if (attach) scene.addEntity(item.entity) else scene.remove(item.entity)
+        }
+    }
+
+    fun syncTransitCaveSleeve(
+        modules: List<WorldRenderEntity>,
+        trainOffsetZ: Double,
+        scrollOffsetM: Double
+    ) {
+        val period = TransitController.CAVE_STRUCTURE_PERIOD_M
+        val halfSpan = 5
+        for (i in modules.indices) {
+            val bayIdx = (i / 3) - halfSpan
+            modules[i].worldZ = trainOffsetZ + bayIdx * period + scrollOffsetM
+        }
     }
 }

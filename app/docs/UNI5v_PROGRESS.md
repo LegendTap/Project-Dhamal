@@ -4,17 +4,17 @@
 
 | Phase | Status | Gate Summary |
 |---|---|---|
-| Phase 0 — Train & Wall Fix | DONE (device QA pending) | East cave wall/piers/portal columns shifted outward (`>= 0.50 m` clearance at peak sway); monotonic forward-only cave-loop transit; swept AABB overlap check; `Object_10`/`Object_11` cutout threshold `0.78 -> 0.42` + polygon offset `(1,1)`; POS DBG-only clearance readout |
+| Phase 0 — Train & Wall Fix | DONE (device QA pending) | East cave wall/piers/portal columns shifted outward (`>= 0.50 m` clearance at peak sway); monotonic forward-only `60.0 m` (`5 × 12.0 m`) period-locked cave-loop wrap with repeating scrolling cave sleeve hiding station during `CRUISE`/`STAGING`/wrap; `Object_10`/`Object_11` restored to `maskThreshold=0.78f` + polygon offset `(0,0)` so windows stay see-through; swept AABB overlap check; POS DBG-only clearance readout |
 | Phase 5A — Foundation & Asset Governance | DONE | `ASSET_ALLOWLIST.json` + `AssetAllowlistTest`; `PortabilityGateTest` asset-isolation locks; `docs/ASSET_PIPELINE.md`; `SubwayCarAssetCache` deprecation fix + SHA-256 timing; `SubwayCarAssetCacheTest` (Robolectric); expanded `InfrastructureGraphTest` |
 | Phase 5B — Next | PENDING | Ready to start (also consider registering `BUS_IND_VENT` in `InfrastructureGraph.defaultBuses()` — currently unmodeled, passes soft-lock audit solely via `manualBypass=true`) |
 
 ## Verified Baseline & Gate Output
 
-- **Unit Tests**: `TEST_CLASSES=19 TESTS=67 FAILURES=0 ERRORS=0 SKIPPED=0` (`./gradlew :app:testDebugUnitTest`)
-- **Debug APK**: `app/build/outputs/apk/debug/app-debug.apk` (`94,620,819` B)
+- **Unit Tests**: `TEST_CLASSES=19 TESTS=68 FAILURES=0 ERRORS=0 SKIPPED=0` (`./gradlew :app:testDebugUnitTest`)
+- **Debug APK**: `app/build/outputs/apk/debug/app-debug.apk`
 - **Atlas Validator**: `python3 tools/validate_atlas.py` -> `VALIDATION_ERRORS=0`, `STATUS=PASS`
 - **Landmark AABB Min Gap**: `230.76 m` (`dx=128.0`, `dz=192.0`) between `SUNKEN_WATER_CONTROL` and `SUBMERGED_FREIGHT_PORT` (21/21 landmarks parsed)
-- **File Sizes**: `WorldChunkManager.kt` = `888` lines (`<= 900`), `ChunkLayoutGenerator.kt` = `766` lines (unchanged)
+- **File Sizes**: `WorldChunkManager.kt` = `881` lines (`<= 900`), `ChunkLayoutGenerator.kt` = `766` lines (unchanged)
 - **Cache Test**: `GLB=18MB L=2 R=1 T=1 F=0 SHA=59ms`
 - **Runtime Mode**: `BLUEPRINT` (`ChunkLayoutGenerator.generateChunkLayout(coord, worldSeed, worldBlueprint, currentTier)`, `eagerRasterAllTiers = false`)
 

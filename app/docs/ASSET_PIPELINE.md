@@ -44,9 +44,16 @@
 - **Materials**: 8 total; notably:
   - `SubwayCar_Internal_2` (nodes `Object_10`/`Object_11`): `alphaMode: MASK`, `alphaCutoff: 0.78`, `doubleSided: true`
   - `SubwayCar_Door_Main` (nodes `Object_6`/`Object_7`, detached by name at load time): `alphaMode: MASK`, `alphaCutoff: 0.78`, `doubleSided: true`
-- **Phase 0 Runtime Material Tuning (no GLB edits)**:
-  - In `WorldChunkManager.loadTrainGlbModel()`, entities `Object_10` / `Object_11` have `mi.getMaskThreshold() > 0.42f` lowered to `0.42f` and `mi.setPolygonOffset(1.0f, 1.0f)` applied to reduce mipmap stair-stepping and coplanar black cutout edges on windows.
-  - **Device QA Required**: Must be visually verified on device hardware (no emulator/ADB available here).
+- **Window Glass Material Tuning (no GLB edits)**:
+  - Decoded `SubwayCar_Internal_2` `baseColorTexture` (image 14, `1024×1024 RGBA`) alpha histogram:
+    - `< 0.40`: `0.00%` (`0` px)
+    - `[0.40, 0.78)`: `7.83%` (`82,124` px, avg RGB `29.9, 24.9, 22.4`) — **window glass panes**
+    - `[0.78, 0.86)`: `1.15%` (`11,987` px, avg RGB `31..41, 24..35, 21..33`) — dark grime border
+    - `[0.86, 0.95)`: `7.74%` (`81,112` px, avg RGB `31.3, 23.3, 19.4`) — rubber gasket
+    - `>= 0.95`: `83.29%` (`873,353` px, avg RGB `140.1, 141.1, 138.7`) — solid interior walls/frames
+  - Lowering `maskThreshold` from `0.78f` to `0.42f` caused all `82,124` dark glass pixels to draw solid opaque, closing the windows.
+  - **Chosen values**: Restored exact GLB `mi.setMaskThreshold(0.78f)` (`GLB_WINDOW_MASK_THRESHOLD`) and `mi.setPolygonOffset(0f, 0f)` on `Object_10` / `Object_11`. MSAA is off (`FXAA`/`NONE` in `GraphicsSettings.kt`), so alpha-to-coverage is inactive; switching the shared material to `TRANSPARENT` + `depthWrite=false` would break depth sorting on the `83.3%` solid interior wall geometry.
+  - **Device QA Required**: Visually verify on device that windows are see-through and scrolling cave ribs/red emergency lights are visible through them during `CRUISE`.
 
 ## 3. Caching & Memory Policy
 

@@ -100,7 +100,9 @@ data class TransitFrameOutput(
     val pendingExpeditionSeed: Long,
     val activeStationId: String,
     val activeTier: RenderTier,
-    val wrappedToArrivalThisFrame: Boolean = false
+    val wrappedToArrivalThisFrame: Boolean = false,
+    val hideStationForCruise: Boolean = false,
+    val caveScrollOffsetM: Double = 0.0
 )
 
 class TransitController(
@@ -152,6 +154,7 @@ class TransitController(
     private var stagingSucceeded: Boolean = false
     private var wrappedForArrival: Boolean = false
     private var arrivalStartProgress: Float = CRUISE_END_PROGRESS
+    private var caveScrollOffsetM: Double = 0.0
     private var commitTokenCounter: Long = 0L
     private var activeCommitToken: Long = 0L
     private val committedTokens = LinkedHashSet<Long>()
@@ -229,6 +232,7 @@ class TransitController(
         stagingSucceeded = false
         wrappedForArrival = false
         arrivalStartProgress = CRUISE_END_PROGRESS
+        caveScrollOffsetM = 0.0
         activeCommitToken = ++commitTokenCounter
         state = TransitState.DEPARTING
         return TransitFailureReason.NONE
@@ -261,6 +265,7 @@ class TransitController(
         stagingSucceeded = false
         wrappedForArrival = false
         arrivalStartProgress = CRUISE_END_PROGRESS
+        caveScrollOffsetM = 0.0
         pendingStationId = currentStationId
         pendingTier = currentTier
         pendingExpeditionSeed = currentExpeditionSeed
@@ -328,6 +333,7 @@ class TransitController(
 
                 swayOffsetX = sin(elapsedSec * 10.5f) * (MAX_SWAY_DYNAMIC_X * speedFactor + MAX_SWAY_BASE_X)
                 swayRollRad = sin(elapsedSec * 4.4f) * (0.009f * speedFactor)
+                caveScrollOffsetM = (caveScrollOffsetM + dt * (CAVE_CRUISE_SPEED_MPS * speedFactor)) % CAVE_STRUCTURE_PERIOD_M
 
                 state = when {
                     progress < DEPART_END_PROGRESS -> TransitState.DEPARTING
@@ -343,6 +349,9 @@ class TransitController(
         }
 
         val progress = if (isTransitActive) (elapsedSec / transitDurationSec).coerceIn(0f, 1f) else 0f
+        val hideStation = state == TransitState.CRUISE ||
+            state == TransitState.STAGING ||
+            (state == TransitState.ARRIVING && progress < ARRIVE_REVEAL_PROGRESS)
         return TransitFrameOutput(
             state = state,
             isActive = isTransitActive,
@@ -356,7 +365,9 @@ class TransitController(
             pendingExpeditionSeed = pendingExpeditionSeed,
             activeStationId = currentStationId,
             activeTier = currentTier,
-            wrappedToArrivalThisFrame = wrappedThisFrame
+            wrappedToArrivalThisFrame = wrappedThisFrame,
+            hideStationForCruise = hideStation,
+            caveScrollOffsetM = caveScrollOffsetM
         )
     }
 
@@ -408,9 +419,16 @@ class TransitController(
         const val DOOR_ANIM_SEC = 0.65f
         const val DEPART_END_PROGRESS = 0.14f
         const val CRUISE_END_PROGRESS = 0.45f
+        const val ARRIVE_REVEAL_PROGRESS = 0.86f
         const val MAX_SWAY_DYNAMIC_X = 0.011f
         const val MAX_SWAY_BASE_X = 0.002f
         const val MAX_SWAY_PEAK_X = MAX_SWAY_DYNAMIC_X + MAX_SWAY_BASE_X
+
+        // Repeating track cave geometry period: LCM(ties=2m, ribs=6m, emergencyLights=12m) = 12.0 m.
+        const val CAVE_STRUCTURE_PERIOD_M = 12.0
+        const val WRAP_PERIOD_MULTIPLIER = 5
+        const val WRAP_DISTANCE_M = CAVE_STRUCTURE_PERIOD_M * WRAP_PERIOD_MULTIPLIER // 60.0 m exact
+        const val CAVE_CRUISE_SPEED_MPS = 30.0
 
         const val TRAIN_ORIGIN_X = -3.90
         const val TRAIN_HALF_WIDTH_X = 2.125
@@ -425,8 +443,9 @@ class TransitController(
         const val PLATFORM_OVERHANG_INNER_X = -1.74
 
         const val TRANSIT_NOSE_SAFETY_MARGIN = 2.0
-        const val MAX_TRANSIT_NORTH_DISPLACEMENT = 32.0
-        const val MAX_TRANSIT_SOUTH_DISPLACEMENT = 32.0
+        // Half of exact 60.0 m wrap (5 * 12.0 m): train travels 0 -> -30 m, wraps +60 m -> +30 m, arrives +30 -> 0 m.
+        const val MAX_TRANSIT_NORTH_DISPLACEMENT = WRAP_DISTANCE_M * 0.5
+        const val MAX_TRANSIT_SOUTH_DISPLACEMENT = WRAP_DISTANCE_M * 0.5
 
         fun safeMaxNorthDisplacement(): Double = min(
             MAX_TRANSIT_NORTH_DISPLACEMENT,

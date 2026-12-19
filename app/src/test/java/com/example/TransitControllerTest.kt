@@ -288,4 +288,63 @@ class TransitControllerTest {
         assertEquals(0f, ctrl.swayOffsetX, 1e-9f)
         assertEquals(0f, ctrl.swayRollRad, 1e-9f)
     }
+
+    @Test
+    fun testWrapDistanceMatchesExactCavePeriodAndHidesStationDuringCruise() {
+        val period = TransitController.CAVE_STRUCTURE_PERIOD_M
+        val wrapDist = TransitController.WRAP_DISTANCE_M
+        assertEquals(12.0, period, 1e-9)
+        assertEquals(60.0, wrapDist, 1e-9)
+        assertEquals("Wrap distance must be an exact integer multiple of cave period", 0.0, wrapDist % period, 1e-9)
+        assertEquals(TransitController.DEFAULT_TRANSIT_DURATION_SEC, 5.6f, 1e-6f)
+
+        var fakeTimeMs = 0L
+        val ctrl = TransitController(
+            persistentWorldSeed = 0x554E4B4EL,
+            clockMs = { fakeTimeMs },
+            transitDurationSec = TransitController.DEFAULT_TRANSIT_DURATION_SEC
+        )
+        assertEquals(TransitFailureReason.NONE, ctrl.startTransit(TransitRequest("NORTH_JUNCTION", RenderTier.T1)))
+
+        var prevZ = 0.0
+        var measuredWrapDelta = 0.0
+        var scrollMax = 0.0
+        var wrapWhileStationHidden = false
+        var sawStationRevealNearArrival = false
+        var stagingDone = false
+
+        for (step in 1..80) {
+            fakeTimeMs += 100L
+            val out = ctrl.update()
+            if (out.caveScrollOffsetM > scrollMax) scrollMax = out.caveScrollOffsetM
+            assertTrue("caveScrollOffsetM must stay in [0, $period)", out.caveScrollOffsetM in 0.0..period)
+
+            if (out.state == TransitState.CRUISE || out.state == TransitState.STAGING) {
+                assertTrue("Station must be hidden during ${out.state}", out.hideStationForCruise)
+            }
+            if (out.state == TransitState.STAGING && !stagingDone) {
+                assertTrue(ctrl.reportStagingResult(true))
+                stagingDone = true
+            }
+            if (out.wrappedToArrivalThisFrame) {
+                measuredWrapDelta = out.trainOffsetZ - prevZ
+                wrapWhileStationHidden = out.hideStationForCruise
+            }
+            if (out.state == TransitState.ARRIVING && !out.hideStationForCruise) {
+                sawStationRevealNearArrival = true
+                assertTrue("Station reveal must only occur close to docked arrival", out.trainOffsetZ <= 5.0)
+            }
+            prevZ = out.trainOffsetZ
+            if (out.state == TransitState.COMMITTED) {
+                assertFalse("Station must be visible on COMMITTED", out.hideStationForCruise)
+                break
+            }
+        }
+
+        assertEquals("Actual wrap jump must equal exact 60.0 m (5 x 12.0 m)", wrapDist, measuredWrapDelta, 1e-6)
+        assertEquals("Wrap jump modulo cave period must be 0", 0.0, measuredWrapDelta % period, 1e-6)
+        assertTrue("Station must remain hidden on the wrap frame", wrapWhileStationHidden)
+        assertTrue("Station must reappear cleanly near docked arrival", sawStationRevealNearArrival)
+        assertTrue("Scrolling cave rings must advance visibly during CRUISE", scrollMax > 1.0)
+    }
 }

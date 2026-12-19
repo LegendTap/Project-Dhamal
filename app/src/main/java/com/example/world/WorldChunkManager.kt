@@ -117,9 +117,11 @@ class WorldChunkManager(
     private val trainColliderCache = ColliderSnapshotCache()
 
     private val staticEntities = ArrayList<WorldRenderEntity>()
+    private val transitCaveModules = ArrayList<WorldRenderEntity>()
     private val trainAttachedStatics = ArrayList<TrainAttachedEntity>()
     private val trainSlidingDoors = ArrayList<Pair<TrainAttachedEntity, Double>>()
     private val passingTunnelLights = ArrayList<WorldRenderEntity>()
+    private var stationHiddenForCruise: Boolean = false
 
     val streamer = WorldChunkStreamer(
         engine = engine,
@@ -214,6 +216,7 @@ class WorldChunkManager(
             outLightAnchors = stationLightAnchors
         )
         buildTransitPassingLights()
+        StationGeometryBuilder.buildTransitCaveSleeve(engine, scene, materials, transitCaveModules)
         worldColliderCache.invalidate()
         trainColliderCache.invalidate()
         streamer.tick(
@@ -431,42 +434,34 @@ class WorldChunkManager(
         val frame = transitController.update(dt)
         syncDoorLockInvalidation()
 
+        val hideStation = frame.hideStationForCruise
+        if (hideStation != stationHiddenForCruise) {
+            stationHiddenForCruise = hideStation
+            StationGeometryBuilder.setEntitiesAttached(scene, staticEntities, !hideStation)
+            StationGeometryBuilder.setEntitiesAttached(scene, transitCaveModules, hideStation)
+        }
         if (frame.isActive) {
             transitElapsedLights += dt
-            val loopSpan = 60.0
+            StationGeometryBuilder.syncTransitCaveSleeve(transitCaveModules, frame.trainOffsetZ, frame.caveScrollOffsetM)
             passingTunnelLights.forEachIndexed { idx, lightMesh ->
-                val baseZ = -24.0 + idx * 12.0
-                val shiftedZ = ((baseZ + transitElapsedLights * 30.0) % loopSpan) - 30.0
-                lightMesh.worldZ = frame.trainOffsetZ + shiftedZ
+                lightMesh.worldZ = if (hideStation) 220.0 else frame.trainOffsetZ + ((idx - 3) * TransitController.CAVE_STRUCTURE_PERIOD_M) + frame.caveScrollOffsetM
             }
-
             if (transitController.shouldStageNow() && !stagingFailed) {
                 if (stagedBuildQueue.isNotEmpty()) {
                     val nextCoord = stagedBuildQueue.removeFirst()
-                    val built = buildProceduralTunnelChunkForStaging(
-                        coord = nextCoord,
-                        seed = frame.pendingExpeditionSeed,
-                        tier = transitController.pendingTargetTier
-                    )
+                    val built = buildProceduralTunnelChunkForStaging(nextCoord, frame.pendingExpeditionSeed, transitController.pendingTargetTier)
                     if (built == null) {
-                        stagingFailed = true
-                        clearStagedChunks()
+                        stagingFailed = true; clearStagedChunks()
                         transitController.reportStagingResult(false)
                         passingTunnelLights.forEach { it.worldZ = 220.0 }
-                    } else {
-                        stagedChunks[nextCoord] = built
-                    }
+                    } else stagedChunks[nextCoord] = built
                 } else {
-                    val valid = validateStagedChunks()
-                    if (!valid) {
-                        stagingFailed = true
-                        clearStagedChunks()
+                    if (!validateStagedChunks()) {
+                        stagingFailed = true; clearStagedChunks()
                         transitController.reportStagingResult(false)
                         passingTunnelLights.forEach { it.worldZ = 220.0 }
                     } else {
-                        // Install staged chunks atomically WITHOUT wiping persistent lockedDoorStates
-                        streamer.installStagedChunks(stagedChunks)
-                        stagedChunks.clear()
+                        streamer.installStagedChunks(stagedChunks); stagedChunks.clear()
                         worldColliderCache.invalidate()
                         transitController.reportStagingResult(true)
                     }
@@ -620,23 +615,22 @@ class WorldChunkManager(
                     rm.setReceiveShadows(rInst, true)
                 }
             }
-            // Soften ragged black cutout edges on SubwayCar_Internal_2 (Object_10 / Object_11, alphaCutoff=0.78 in GLB).
-            var tunedGlassPrims = 0
+            // Restore original SubwayCar_Internal_2 maskCutoff (0.78f): tex 14 has 0.00% <0.40 alpha and 7.83%
+            // dark glass in [0.40, 0.78), so 0.42f frosted the windows opaque. Solid walls sit at >=0.95 (83.3%).
+            var restoredGlassPrims = 0
             for (glassName in listOf("Object_10", "Object_11")) {
                 for (entity in asset.getEntitiesByName(glassName)) {
                     val rInst = rm.getInstance(entity)
                     if (rInst == 0) continue
                     for (p in 0 until rm.getPrimitiveCount(rInst)) {
                         val mi = rm.getMaterialInstanceAt(rInst, p)
-                        if (mi.getMaskThreshold() > 0.42f) {
-                            mi.setMaskThreshold(0.42f)
-                            mi.setPolygonOffset(1.0f, 1.0f)
-                            tunedGlassPrims++
-                        }
+                        mi.setMaskThreshold(GLB_WINDOW_MASK_THRESHOLD)
+                        mi.setPolygonOffset(0f, 0f)
+                        restoredGlassPrims++
                     }
                 }
             }
-            Log.i(TAG, "gltfio parsed subway_car.glb in ${gltfioParseMs}ms; tuned $tunedGlassPrims glass primitives")
+            Log.i(TAG, "gltfio parsed subway_car.glb in ${gltfioParseMs}ms; glass maskThreshold=$GLB_WINDOW_MASK_THRESHOLD ($restoredGlassPrims prims)")
 
             val bbox = asset.boundingBox
             val center = bbox.center
@@ -774,7 +768,8 @@ class WorldChunkManager(
             }
         }
 
-        staticEntities.forEach(::updateWorldEntity)
+        if (!stationHiddenForCruise) staticEntities.forEach(::updateWorldEntity)
+        if (stationHiddenForCruise) transitCaveModules.forEach(::updateWorldEntity)
         trainAttachedStatics.forEach(::updateTrainAttached)
         trainSlidingDoors.forEach { (doorItem, _) -> updateTrainAttached(doorItem) }
         passingTunnelLights.forEach(::updateWorldEntity)
@@ -845,18 +840,15 @@ class WorldChunkManager(
         materialProvider?.destroy(); materialProvider = null
 
         destroyRenderEntities(staticEntities); staticEntities.clear()
+        destroyRenderEntities(transitCaveModules); transitCaveModules.clear()
         trainAttachedStatics.forEach { item ->
-            scene.remove(item.entity)
-            engine.destroyEntity(item.entity)
-            EntityManager.get().destroy(item.entity)
-            item.mesh.destroy(engine)
+            scene.remove(item.entity); engine.destroyEntity(item.entity)
+            EntityManager.get().destroy(item.entity); item.mesh.destroy(engine)
         }
         trainAttachedStatics.clear()
         trainSlidingDoors.forEach { (item, _) ->
-            scene.remove(item.entity)
-            engine.destroyEntity(item.entity)
-            EntityManager.get().destroy(item.entity)
-            item.mesh.destroy(engine)
+            scene.remove(item.entity); engine.destroyEntity(item.entity)
+            EntityManager.get().destroy(item.entity); item.mesh.destroy(engine)
         }
         trainSlidingDoors.clear()
         destroyRenderEntities(passingTunnelLights); passingTunnelLights.clear()
@@ -875,7 +867,8 @@ class WorldChunkManager(
         const val TRAIN_HALF_LENGTH_Z = 19.7025
         const val TRACK_CAVE_NORTH_INNER_Z = -75.70
         const val TRANSIT_NOSE_SAFETY_MARGIN = 2.0
-        const val MAX_TRANSIT_NORTH_DISPLACEMENT = 32.0
+        const val MAX_TRANSIT_NORTH_DISPLACEMENT = TransitController.MAX_TRANSIT_NORTH_DISPLACEMENT
+        const val GLB_WINDOW_MASK_THRESHOLD = 0.78f
 
         /** Measured doorway bays: outer 1.80 m (-16.83..-15.03, 15.03..16.83), inner 1.79 m (-4.86..-3.07, 3.07..4.86). */
         val DOORWAY_BAYS_Z = listOf(
