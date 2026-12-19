@@ -76,12 +76,16 @@ class WorldChunkManager(
     private val scene: Scene,
     private val materials: MaterialFactory,
     private val assetManager: AssetManager,
-    initialSeed: Long = 0x554E4B4EL
+    initialSeed: Long = 0x554E4B4EL,
+    initialCompletedTransits: Int = 0,
+    initialDoorStates: Map<String, Boolean> = emptyMap()
 ) {
     var worldSeed: Long = initialSeed
         private set
 
-    var progressionState: WorldProgressionState = WorldProgressionState()
+    var progressionState: WorldProgressionState = WorldProgressionState(
+        completedTransits = initialCompletedTransits
+    )
         private set
 
     var isTransitMode: Boolean = false
@@ -155,6 +159,7 @@ class WorldChunkManager(
         private set
 
     init {
+        lockedDoorStates.putAll(initialDoorStates)
         logTopologyAudit(topologyAuditReport)
         if (!loadTrainGlbModel()) {
             buildFallbackTrainHq()
@@ -195,6 +200,54 @@ class WorldChunkManager(
     fun setDoorLocked(doorId: String, locked: Boolean) {
         lockedDoorStates[doorId] = locked
     }
+
+    fun getLoadedDoors(): List<LockedDoorPlacement> {
+        val out = ArrayList<LockedDoorPlacement>(8)
+        chunkLayouts.values.forEach { layout -> out.addAll(layout.lockedDoors) }
+        return out
+    }
+
+    fun toggleDoorLocked(doorId: String): Boolean? {
+        val targetEntry = chunkLayouts.entries.firstOrNull { (_, layout) ->
+            layout.lockedDoors.any { it.doorId == doorId }
+        } ?: return null
+        val coord = targetEntry.key
+        val layout = targetEntry.value
+        val door = layout.lockedDoors.first { it.doorId == doorId }
+        val current = lockedDoorStates[doorId] ?: door.isLocked
+        val next = !current
+        lockedDoorStates[doorId] = next
+
+        // Rebuild just this chunk so the steel blast door leaf and red/green status lamp update immediately
+        chunkEntities.remove(coord)?.let { destroyRenderEntities(it) }
+        val rebuilt = ChunkGeometryBuilder.buildTunnelChunkGeometry(
+            engine = engine,
+            scene = scene,
+            materials = materials,
+            layout = layout,
+            lockedDoorStates = lockedDoorStates,
+            attachToScene = true
+        )
+        chunkEntities[coord] = rebuilt.entities
+        chunkColliders[coord] = rebuilt.colliders
+        tunnelLightAnchors[coord] = rebuilt.lightAnchors
+        return next
+    }
+
+    fun resetExpedition(newSeed: Long) {
+        worldSeed = newSeed
+        progressionState = WorldProgressionState()
+        lockedDoorStates.clear()
+        topologyAuditReport = ChunkLayoutGenerator.verifyNeighborhood(
+            seeds = listOf(worldSeed, worldSeed xor 0x9E3779B97F4A7C15UL.toLong(), 0x13572468L)
+        )
+        logTopologyAudit(topologyAuditReport)
+        updateChunkStreaming(0.0, 0.0, forceRebuild = true)
+    }
+
+    fun getDistrictAtChunk(cx: Int, cz: Int): DistrictType =
+        chunkLayouts[ChunkCoord(cx, cz)]?.district
+            ?: ChunkLayoutGenerator.getDistrictForChunk(worldSeed, cx, cz)
 
     fun getDistrictAtWorldPos(worldX: Double, worldZ: Double): DistrictType {
         if (isTransitMode) return DistrictType.ABANDONED_METRO

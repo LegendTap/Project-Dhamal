@@ -80,6 +80,40 @@ class FirstPersonController {
         }
     }
 
+    fun respawnAtStation() {
+        currentFrame = CoordinateFrame.WORLD
+        worldX = 1.2
+        worldY = 0.0
+        worldZ = 3.9
+        yawRad = 2.95f
+        pitchRad = -0.02f
+        trainLocalX = 0.0
+        trainLocalY = 0.0
+        trainLocalZ = 0.0
+        trainLocalYawRad = 0f
+        moveInputX = 0f
+        moveInputY = 0f
+        anomalyPulseTimer = 0f
+        anomalyProximity = 0f
+    }
+
+    fun applyHitKnockback(fromWorldX: Double, fromWorldZ: Double, worldColliders: List<AabbCollider>) {
+        if (currentFrame == CoordinateFrame.TRAIN) return
+        val dx = worldX - fromWorldX
+        val dz = worldZ - fromWorldZ
+        val len = hypot(dx, dz).coerceAtLeast(0.01)
+        val push = 1.35
+        val targetX = worldX + (dx / len) * push
+        val targetZ = worldZ + (dz / len) * push
+        if (!collidesWithAny(targetX, worldZ, PLAYER_RADIUS, worldColliders)) {
+            worldX = targetX
+        }
+        if (!collidesWithAny(worldX, targetZ, PLAYER_RADIUS, worldColliders)) {
+            worldZ = targetZ
+        }
+        anomalyPulseTimer = 3.2f
+    }
+
     /**
      * If a player triggers Transit while standing in or just outside an open doorway threshold,
      * gently nudge them inside the TRAIN coordinate frame before door colliders lock shut.

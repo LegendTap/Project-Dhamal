@@ -8,6 +8,7 @@ import android.view.SurfaceView
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
@@ -34,9 +35,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsRun
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.FlashlightOff
 import androidx.compose.material.icons.filled.FlashlightOn
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Train
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WarningAmber
@@ -73,11 +77,25 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.audio.AudioEngine
+import com.example.game.ActiveInteractionPrompt
+import com.example.game.GameSessionManager
+import com.example.game.InteractionType
+import com.example.game.OutcomeOverlay
+import com.example.game.SaveGameRepository
+import com.example.game.SavedExpeditionState
+import com.example.game.SectorMapModal
+import com.example.game.SessionHudSnapshot
+import com.example.game.SessionPhase
+import com.example.game.StalkerEntity
+import com.example.game.StalkerRenderer
+import com.example.game.StalkerSoundEvent
+import com.example.game.StalkerState
 import com.example.graphics.GraphicsSettingsManager
 import com.example.graphics.GraphicsSettingsModal
 import com.example.graphics.LightingRig
 import com.example.graphics.MaterialFactory
 import com.example.graphics.RendererBackendPref
+import com.example.net.CoordinateFrame
 import com.example.net.OfflineMultiplayerHook
 import com.example.net.PlayerTransformPacket
 import com.example.net.RemotePlayerRenderer
@@ -119,6 +137,10 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private lateinit var lightingRig: LightingRig
     private lateinit var playerController: FirstPersonController
     private lateinit var audioEngine: AudioEngine
+    private lateinit var saveRepo: SaveGameRepository
+    private lateinit var sessionManager: GameSessionManager
+    private lateinit var stalker: StalkerEntity
+    private lateinit var stalkerRenderer: StalkerRenderer
     private lateinit var remotePlayerRenderer: RemotePlayerRenderer
     private val multiplayerHook = OfflineMultiplayerHook()
     private var latestRemotePackets: List<PlayerTransformPacket> = emptyList()
@@ -126,6 +148,10 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private var lastFrameNanos: Long = 0L
     private var fpsAccumTime: Float = 0f
     private var fpsFrameCount: Int = 0
+    private var saveTimerSec: Float = 0f
+    private var lastStalkerBlipVisible: Boolean = false
+    private var wantsSprintInput: Boolean = false
+    private var hitFlashAlpha: Float = 0f
     private var backendLabel: String = "OPENGL ES 3.2"
     private var isEngineDestroyed: Boolean = false
 
@@ -138,7 +164,9 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private val hudTransitActive = mutableStateOf(false)
     private val hudInCar1Console = mutableStateOf(false)
     private val hudAnomalyProximity = mutableFloatStateOf(0f)
+    private val hudHitFlash = mutableFloatStateOf(0f)
     private val hudShowSettings = mutableStateOf(false)
+    private val hudShowSectorMap = mutableStateOf(false)
     private val hudShowDebugCoords = mutableStateOf(true)
     private val hudFrameLabel = mutableStateOf("WORLD")
     private val hudCarSection = mutableStateOf("--")
@@ -148,6 +176,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private val hudTopologyStatus = mutableStateOf("EDGE ...")
     private val hudDistrictLabel = mutableStateOf("ABANDONED METRO")
     private val hudArchetypeLabel = mutableStateOf("STATION CONCOURSE")
+    private val hudSession = mutableStateOf(SessionHudSnapshot())
     private val hudJoystickInput = mutableStateOf(Offset.Zero)
     private val hudJoystickOrigin = mutableStateOf<Offset?>(null)
     private val hudTimeSec = mutableFloatStateOf(0f)
@@ -160,10 +189,33 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         Filament.init()
         Utils.init()
         settingsManager = GraphicsSettingsManager(this)
+        saveRepo = SaveGameRepository(this)
+        val savedState = saveRepo.load()
+        val bootSeed = savedState?.worldSeed ?: 0x554E4B4EL
+        val bootTransits = savedState?.completedTransits ?: 0
+
         playerController = FirstPersonController()
         audioEngine = AudioEngine(this)
+        sessionManager = GameSessionManager(bootSeed).apply {
+            if (savedState != null) {
+                startNewSector(bootSeed, bootTransits, savedState.bestSector)
+                restorePersistedProgress(
+                    bestSector = savedState.bestSector,
+                    totalRestored = savedState.totalBreakersRestored,
+                    totalExtractions = savedState.totalExtractions,
+                    totalDeaths = savedState.totalDeaths,
+                    discovered = savedState.discoveredChunks,
+                    restoredBreakerIds = savedState.restoredBreakerIds
+                )
+            } else {
+                startNewSector(bootSeed, 0, 1)
+            }
+        }
+        stalker = StalkerEntity(bootSeed).apply {
+            resetForSeed(bootSeed, difficulty = bootTransits)
+        }
 
-        initFilamentEngine()
+        initFilamentEngine(bootSeed, bootTransits, savedState?.lockedDoorStates ?: emptyMap())
         setupComposeAndSurfaceHierarchy()
 
         choreographer = Choreographer.getInstance()
@@ -190,7 +242,11 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         )
     }
 
-    private fun initFilamentEngine() {
+    private fun initFilamentEngine(
+        bootSeed: Long,
+        bootTransits: Int,
+        bootDoorStates: Map<String, Boolean>
+    ) {
         val wantVulkan = settingsManager.backendPref.value == RendererBackendPref.AUTO_VULKAN &&
             isVulkanSupportedDevice()
         engine = if (wantVulkan) {
@@ -226,8 +282,17 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         camera.setExposure(16.0f, 1.0f / 125.0f, 100.0f)
 
         materialFactory = MaterialFactory(engine)
-        worldChunkManager = WorldChunkManager(engine, scene, materialFactory, assets)
+        worldChunkManager = WorldChunkManager(
+            engine = engine,
+            scene = scene,
+            materials = materialFactory,
+            assetManager = assets,
+            initialSeed = bootSeed,
+            initialCompletedTransits = bootTransits,
+            initialDoorStates = bootDoorStates
+        )
         lightingRig = LightingRig(engine, scene, filamentView)
+        stalkerRenderer = StalkerRenderer(engine, scene, materialFactory)
         remotePlayerRenderer = RemotePlayerRenderer(engine, scene, materialFactory)
 
         hudSeed.longValue = worldChunkManager.worldSeed
@@ -283,6 +348,11 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                 ProjectUnknownTheme {
                     val activePreset by settingsManager.activePreset.collectAsStateWithLifecycle()
                     val backendPref by settingsManager.backendPref.collectAsStateWithLifecycle()
+                    val showMap = hudShowSectorMap.value
+                    BackHandler(enabled = showMap || hudShowSettings.value) {
+                        if (showMap) hudShowSectorMap.value = false
+                        else if (hudShowSettings.value) hudShowSettings.value = false
+                    }
                     GameHudOverlay(
                         fps = hudFps.intValue,
                         zone = hudZone.value,
@@ -292,10 +362,12 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         transitActive = hudTransitActive.value,
                         inCar1Console = hudInCar1Console.value,
                         anomalyProximity = hudAnomalyProximity.floatValue,
+                        hitFlashAlpha = hudHitFlash.floatValue,
                         elapsedTime = hudTimeSec.floatValue,
                         joystickInput = hudJoystickInput.value,
                         joystickOrigin = hudJoystickOrigin.value,
                         showSettings = hudShowSettings.value,
+                        showSectorMap = showMap,
                         showDebugCoords = hudShowDebugCoords.value,
                         frameLabel = hudFrameLabel.value,
                         carSection = hudCarSection.value,
@@ -305,6 +377,8 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         topologyStatus = hudTopologyStatus.value,
                         districtLabel = hudDistrictLabel.value,
                         archetypeLabel = hudArchetypeLabel.value,
+                        session = hudSession.value,
+                        stalkerBlipVisible = lastStalkerBlipVisible,
                         activePreset = activePreset,
                         backendPref = backendPref,
                         backendLabel = backendLabel,
@@ -313,8 +387,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                             hudJoystickOrigin.value = origin
                             playerController.moveInputX = input.x
                             playerController.moveInputY = -input.y
-                            playerController.isSprinting =
-                                hudSprintLocked.value || hypot(input.x, input.y) > 0.86f
+                            wantsSprintInput = hudSprintLocked.value || hypot(input.x, input.y) > 0.86f
                         },
                         onLookDelta = { dx, dy ->
                             playerController.look(dx * 0.0042f, -dy * 0.0036f)
@@ -324,11 +397,13 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         },
                         onToggleSprint = {
                             hudSprintLocked.value = !hudSprintLocked.value
+                            wantsSprintInput = hudSprintLocked.value
                         },
                         onTriggerTransit = {
-                            if (worldChunkManager.toggleTransitMode(playerController)) {
-                                hudTransitActive.value = true
-                            }
+                            triggerExtractionOrTransit()
+                        },
+                        onInteract = {
+                            performContextInteraction()
                         },
                         onTriggerAnomaly = {
                             playerController.triggerAnomalyPulse()
@@ -336,7 +411,13 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         onToggleDebugCoords = {
                             hudShowDebugCoords.value = !hudShowDebugCoords.value
                         },
-                        onOpenSettings = { hudShowSettings.value = true },
+                        onToggleSectorMap = {
+                            hudShowSectorMap.value = !hudShowSectorMap.value
+                        },
+                        onOpenSettings = {
+                            hudShowSectorMap.value = false
+                            hudShowSettings.value = true
+                        },
                         onCloseSettings = { hudShowSettings.value = false },
                         onSelectPreset = { preset ->
                             settingsManager.setPreset(preset)
@@ -353,8 +434,66 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                                 hudShowSettings.value = false
                                 recreate()
                             }
+                        },
+                        onOutcomePrimary = {
+                            if (hudSession.value.phase == SessionPhase.SECTOR_CLEARED) {
+                                // Trigger actual transit loop into the next sector
+                                worldChunkManager.toggleTransitMode(playerController)
+                                hudTransitActive.value = true
+                                sessionManager.startNewSector(
+                                    seed = worldChunkManager.worldSeed,
+                                    completedTransits = worldChunkManager.progressionState.completedTransits + 1
+                                )
+                                persistCurrentState()
+                            } else {
+                                // Redeploy back to Central Metro Train HQ sanctuary
+                                playerController.respawnAtStation()
+                                sessionManager.onRedeployAfterDeath(worldChunkManager.worldSeed)
+                                stalker.resetForSeed(
+                                    worldChunkManager.worldSeed,
+                                    worldChunkManager.progressionState.completedTransits
+                                )
+                                persistCurrentState()
+                            }
                         }
                     )
+
+                    if (showMap) {
+                        SectorMapModal(
+                            worldSeed = worldChunkManager.worldSeed,
+                            sectorNumber = sessionManager.sectorNumber,
+                            bestSector = sessionManager.bestSector,
+                            totalRestoredCareer = sessionManager.totalRestoredCareer,
+                            totalExtractions = sessionManager.totalExtractions,
+                            totalDeaths = sessionManager.totalDeaths,
+                            playerWorldX = playerController.worldX,
+                            playerWorldZ = playerController.worldZ,
+                            playerYawRad = playerController.yawRad,
+                            breakers = sessionManager.breakers.toList(),
+                            discoveredChunks = sessionManager.discoveredChunks.toSet(),
+                            loadedDoors = worldChunkManager.getLoadedDoors(),
+                            lockedDoorStates = worldChunkManager.lockedDoorStates.toMap(),
+                            stalkerWorldX = stalker.worldX,
+                            stalkerWorldZ = stalker.worldZ,
+                            stalkerBlipVisible = lastStalkerBlipVisible,
+                            stalkerState = stalker.state,
+                            elapsedTime = hudTimeSec.floatValue,
+                            getDistrictAtChunk = worldChunkManager::getDistrictAtChunk,
+                            onResetExpedition = {
+                                val freshSeed = (System.nanoTime() xor 0x554E4B4EL)
+                                saveRepo.clear()
+                                playerController.respawnAtStation()
+                                worldChunkManager.resetExpedition(freshSeed)
+                                sessionManager.startNewSector(freshSeed, completedTransits = 0, preservedBestSector = 1)
+                                stalker.resetForSeed(freshSeed, difficulty = 0)
+                                hudSeed.longValue = freshSeed
+                                hudTopologyStatus.value = worldChunkManager.topologyAuditReport.toHudLine()
+                                hudShowSectorMap.value = false
+                                persistCurrentState()
+                            },
+                            onDismiss = { hudShowSectorMap.value = false }
+                        )
+                    }
                 }
             }
         }
@@ -376,18 +515,21 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
 
     override fun onPause() {
         super.onPause()
+        persistCurrentState()
         choreographer.removeFrameCallback(this)
         audioEngine.stop()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        persistCurrentState()
         choreographer.removeFrameCallback(this)
         audioEngine.stop()
         multiplayerHook.disconnect()
 
         uiHelper.detach()
         isEngineDestroyed = true
+        stalkerRenderer.destroy()
         remotePlayerRenderer.destroy()
         worldChunkManager.destroy()
         lightingRig.destroy()
@@ -432,7 +574,25 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             fpsFrameCount = 0
         }
 
-        // 1. Update First-Person Controller & Physics Collision (WORLD or TRAIN frame)
+        // 1. Update Session Stamina & Movement State (pause locomotion while modal or end overlay is open)
+        val inputBlocked = hudShowSettings.value || hudShowSectorMap.value ||
+            sessionManager.phase != SessionPhase.ACTIVE
+        val rawMoveLen = hypot(playerController.moveInputX, playerController.moveInputY)
+        val allowSprint = sessionManager.update(
+            dt = dt,
+            playerWorldX = playerController.worldX,
+            playerWorldZ = playerController.worldZ,
+            isMoving = !inputBlocked && rawMoveLen > 0.14f,
+            wantsSprint = !inputBlocked && wantsSprintInput,
+            isTransitMode = worldChunkManager.isTransitMode
+        )
+        playerController.isSprinting = allowSprint
+        if (inputBlocked) {
+            playerController.moveInputX = 0f
+            playerController.moveInputY = 0f
+        }
+
+        // Update First-Person Controller & Physics Collision (WORLD or TRAIN frame)
         val stepTriggered = playerController.update(
             dt = dt,
             worldColliders = worldChunkManager.getWorldColliders(),
@@ -445,6 +605,11 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         )
         if (stepTriggered) {
             audioEngine.playFootstep(playerController.isSprinting)
+            if (playerController.isSprinting) {
+                stalker.notifySound(
+                    StalkerSoundEvent(playerController.worldX, playerController.worldZ, loudnessMeters = 36.0)
+                )
+            }
         }
 
         // 2. Update World Chunks & Camera-Relative Double->Float Transforms
@@ -457,25 +622,99 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         if (seedSwapped) {
             hudSeed.longValue = worldChunkManager.worldSeed
             hudTopologyStatus.value = worldChunkManager.topologyAuditReport.toHudLine()
+            sessionManager.startNewSector(
+                seed = worldChunkManager.worldSeed,
+                completedTransits = worldChunkManager.progressionState.completedTransits
+            )
+            stalker.resetForSeed(
+                worldChunkManager.worldSeed,
+                difficulty = worldChunkManager.progressionState.completedTransits
+            )
+            persistCurrentState()
         }
 
-        // 3. Apply Camera, Lighting, Audio & Remote Player Pool
+        // 3. Update Stalker AI & Survival-Horror Threat Feedback
+        val stalkerTick = if (!inputBlocked) {
+            stalker.update(
+                dt = dt,
+                playerWorldX = playerController.worldX,
+                playerWorldZ = playerController.worldZ,
+                playerInTrainFrame = playerController.currentFrame == CoordinateFrame.TRAIN,
+                playerFlashlightOn = hudFlashlightOn.value,
+                playerSprinting = playerController.isSprinting,
+                isTransitMode = worldChunkManager.isTransitMode,
+                lockedDoorStates = worldChunkManager.lockedDoorStates
+            )
+        } else {
+            stalker.update(
+                dt = 0f,
+                playerWorldX = playerController.worldX,
+                playerWorldZ = playerController.worldZ,
+                playerInTrainFrame = true,
+                playerFlashlightOn = false,
+                playerSprinting = false,
+                isTransitMode = worldChunkManager.isTransitMode,
+                lockedDoorStates = worldChunkManager.lockedDoorStates
+            )
+        }
+        lastStalkerBlipVisible = stalkerTick.radarBlipVisible
+        if (stalkerTick.emittedScreech) {
+            audioEngine.playScreechAlert()
+            sessionManager.showBanner("HOSTILE CONTACT DETECTED  •  RUN", 2.8f)
+        }
+        if (stalkerTick.hitPlayer) {
+            if (sessionManager.applyStalkerHit(38f)) {
+                hitFlashAlpha = 0.85f
+                audioEngine.playHitStatic()
+                playerController.applyHitKnockback(
+                    stalker.worldX,
+                    stalker.worldZ,
+                    worldChunkManager.getWorldColliders()
+                )
+                persistCurrentState()
+            }
+        }
+        hitFlashAlpha = (hitFlashAlpha - dt * 2.1f).coerceAtLeast(0f)
+        hudHitFlash.floatValue = hitFlashAlpha
+
+        val combinedThreat = maxOf(playerController.anomalyProximity, stalkerTick.proximityIntensity)
+
+        // Periodic autosave every 6 seconds
+        saveTimerSec += dt
+        if (saveTimerSec >= 6.0f) {
+            saveTimerSec = 0f
+            persistCurrentState()
+        }
+
+        // 4. Apply Camera, Lighting, Stalker/Beacon Renderers, Audio & Remote Player Pool
         playerController.applyToFilamentCamera(camera, worldChunkManager.currentTrainPose)
         lightingRig.update(dt, playerController, worldChunkManager, materialFactory, settingsManager)
+        stalkerRenderer.update(
+            stalker = stalker,
+            breakers = sessionManager.breakers,
+            localCamX = playerController.worldX,
+            localCamY = playerController.worldY,
+            localCamZ = playerController.worldZ,
+            isTransitMode = worldChunkManager.isTransitMode,
+            elapsedTimeSec = hudTimeSec.floatValue
+        )
         remotePlayerRenderer.updateRemotePlayers(
             packets = latestRemotePackets,
             localCamX = playerController.worldX,
             localCamY = playerController.worldY,
             localCamZ = playerController.worldZ,
-            anomalyProximity = playerController.anomalyProximity
+            anomalyProximity = combinedThreat
         )
 
-        audioEngine.anomalyIntensity = playerController.anomalyProximity
+        audioEngine.anomalyIntensity = combinedThreat
         audioEngine.transitIntensity = if (worldChunkManager.isTransitMode) 1.0f else 0.0f
+        audioEngine.stalkerIntensity = stalkerTick.proximityIntensity
+        audioEngine.isStalkerChasing = stalkerTick.currentState == StalkerState.CHASE
 
         hudZone.value = worldChunkManager.detectZone(playerController)
         hudTransitActive.value = worldChunkManager.isTransitMode
-        hudInCar1Console.value = worldChunkManager.isInCar1ConsoleRange(playerController)
+        val inCar1 = worldChunkManager.isInCar1ConsoleRange(playerController)
+        hudInCar1Console.value = inCar1
         hudFrameLabel.value = playerController.currentFrame.name
         hudCarSection.value = playerController.currentTrainSectionLabel()
         hudWorldCoords.value = String.format(
@@ -496,14 +735,103 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         val (locDistrict, locArch) = worldChunkManager.getPlayerLocationInfo(playerController)
         hudDistrictLabel.value = locDistrict.hudLabel
         hudArchetypeLabel.value = locArch
-        hudAnomalyProximity.floatValue = playerController.anomalyProximity
+        hudAnomalyProximity.floatValue = combinedThreat
 
-        // 4. Render Filament Frame
+        val prompt = sessionManager.findNearestPrompt(
+            playerWorldX = playerController.worldX,
+            playerWorldZ = playerController.worldZ,
+            inCar1Console = inCar1,
+            isTransitMode = worldChunkManager.isTransitMode,
+            nearbyDoors = worldChunkManager.getLoadedDoors(),
+            lockedDoorStates = worldChunkManager.lockedDoorStates
+        )
+        hudSession.value = sessionManager.snapshot(
+            stalkerState = stalkerTick.currentState,
+            stalkerProximity = stalkerTick.proximityIntensity,
+            stalkerDistanceMeters = stalkerTick.distanceToPlayer,
+            prompt = prompt
+        )
+
+        // 5. Render Filament Frame
         val activeSwapChain = swapChain ?: return
         if (renderer.beginFrame(activeSwapChain, frameTimeNanos)) {
             renderer.render(filamentView)
             renderer.endFrame()
         }
+    }
+
+    private fun performContextInteraction() {
+        val prompt = hudSession.value.prompt ?: return
+        when (prompt.type) {
+            InteractionType.BREAKER -> {
+                val restored = sessionManager.restoreBreaker(prompt.targetId)
+                if (restored != null) {
+                    audioEngine.playBreakerOnline()
+                    stalker.notifySound(
+                        StalkerSoundEvent(
+                            restored.worldX,
+                            restored.worldZ,
+                            loudnessMeters = 65.0,
+                            urgent = true
+                        )
+                    )
+                    persistCurrentState()
+                }
+            }
+            InteractionType.DOOR -> {
+                val nextLocked = worldChunkManager.toggleDoorLocked(prompt.targetId)
+                if (nextLocked != null) {
+                    audioEngine.playDoorSlide()
+                    sessionManager.showBanner(
+                        if (nextLocked) "BLAST DOOR SEALED" else "BLAST DOOR OVERRIDDEN",
+                        2.0f
+                    )
+                    stalker.notifySound(
+                        StalkerSoundEvent(
+                            playerController.worldX,
+                            playerController.worldZ,
+                            loudnessMeters = 44.0
+                        )
+                    )
+                    persistCurrentState()
+                }
+            }
+            InteractionType.EXTRACT_CONSOLE -> triggerExtractionOrTransit()
+            InteractionType.NONE -> Unit
+        }
+    }
+
+    private fun triggerExtractionOrTransit() {
+        if (!worldChunkManager.isInCar1ConsoleRange(playerController)) return
+        if (sessionManager.powerReady) {
+            sessionManager.onPlayerExtracted()
+            persistCurrentState()
+        } else {
+            sessionManager.onPlayerExtracted() // displays emergency transit banner
+            if (worldChunkManager.toggleTransitMode(playerController)) {
+                hudTransitActive.value = true
+                persistCurrentState()
+            }
+        }
+    }
+
+    private fun persistCurrentState() {
+        if (!::saveRepo.isInitialized || !::worldChunkManager.isInitialized || !::sessionManager.isInitialized) {
+            return
+        }
+        saveRepo.save(
+            SavedExpeditionState(
+                worldSeed = worldChunkManager.worldSeed,
+                completedTransits = worldChunkManager.progressionState.completedTransits,
+                bestSector = sessionManager.bestSector,
+                totalBreakersRestored = sessionManager.totalRestoredCareer,
+                totalExtractions = sessionManager.totalExtractions,
+                totalDeaths = sessionManager.totalDeaths,
+                discoveredChunks = sessionManager.discoveredChunks.toSet(),
+                restoredBreakerIds = sessionManager.getRestoredBreakerIds(),
+                lockedDoorStates = worldChunkManager.lockedDoorStates.toMap()
+            )
+        )
     }
 
     companion object {
@@ -521,10 +849,12 @@ private fun GameHudOverlay(
     transitActive: Boolean,
     inCar1Console: Boolean,
     anomalyProximity: Float,
+    hitFlashAlpha: Float,
     elapsedTime: Float,
     joystickInput: Offset,
     joystickOrigin: Offset?,
     showSettings: Boolean,
+    showSectorMap: Boolean,
     showDebugCoords: Boolean,
     frameLabel: String,
     carSection: String,
@@ -534,6 +864,8 @@ private fun GameHudOverlay(
     topologyStatus: String,
     districtLabel: String,
     archetypeLabel: String,
+    session: SessionHudSnapshot,
+    stalkerBlipVisible: Boolean,
     activePreset: com.example.graphics.QualityPreset,
     backendPref: RendererBackendPref,
     backendLabel: String,
@@ -542,16 +874,19 @@ private fun GameHudOverlay(
     onToggleFlashlight: () -> Unit,
     onToggleSprint: () -> Unit,
     onTriggerTransit: () -> Unit,
+    onInteract: () -> Unit,
     onTriggerAnomaly: () -> Unit,
     onToggleDebugCoords: () -> Unit,
+    onToggleSectorMap: () -> Unit,
     onOpenSettings: () -> Unit,
     onCloseSettings: () -> Unit,
     onSelectPreset: (com.example.graphics.QualityPreset) -> Unit,
-    onSelectBackend: (RendererBackendPref) -> Unit
+    onSelectBackend: (RendererBackendPref) -> Unit,
+    onOutcomePrimary: () -> Unit
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
         // Dual-touch split control surface (left = virtual thumbstick, right = smooth look)
-        if (!showSettings) {
+        if (!showSettings && !showSectorMap && session.phase == SessionPhase.ACTIVE) {
             Row(modifier = Modifier.fillMaxSize()) {
                 // Left Thumb Virtual Joystick Zone
                 Box(
@@ -661,13 +996,18 @@ private fun GameHudOverlay(
                 y += 8f
             }
 
-            // Anomaly interference tear bands
+            // Anomaly / Chase interference tear bands & impact flash
             if (anomalyProximity > 0.2f) {
                 val glitchBandY = ((sin(elapsedTime * 19.0f) * 0.5f + 0.5f) * size.height)
                 drawRect(
                     color = Color(0xFFD9383A).copy(alpha = anomalyProximity * 0.14f),
                     topLeft = Offset(0f, glitchBandY),
                     size = androidx.compose.ui.geometry.Size(size.width, 18f * anomalyProximity)
+                )
+            }
+            if (hitFlashAlpha > 0.02f) {
+                drawRect(
+                    color = Color(0xFFD9383A).copy(alpha = (hitFlashAlpha * 0.45f).coerceIn(0f, 0.55f))
                 )
             }
 
@@ -799,6 +1139,51 @@ private fun GameHudOverlay(
                 }
             }
 
+            // Objective pill right underneath top-left scrim (always clean & compact)
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                val objColor = if (session.powerReady) Color(0xFF4BE38E) else Color(0xFFFFB240)
+                Row(
+                    modifier = Modifier
+                        .background(Color(0xA607090C), RoundedCornerShape(6.dp))
+                        .border(1.dp, objColor.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .testTag("objective_banner"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Default.Bolt, contentDescription = "Power objective", tint = objColor, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = if (session.powerReady) {
+                            "SEC #${session.sectorNumber}  •  EXTRACT AT CAR 1"
+                        } else {
+                            "SEC #${session.sectorNumber}  •  POWER ${session.breakersRestored}/${session.breakersTotal}"
+                        },
+                        color = objColor,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                session.statusBanner?.let { banner ->
+                    Text(
+                        text = banner,
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .background(Color(0xBA0C1014), RoundedCornerShape(4.dp))
+                            .border(1.dp, Color(0x66FFFFFF), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
             // Top-Right Action Chips
             Row(
                 modifier = Modifier.align(Alignment.TopEnd),
@@ -811,17 +1196,27 @@ private fun GameHudOverlay(
                         label = stringResource(
                             when {
                                 transitActive -> R.string.hud_transit_locked
+                                inCar1Console && session.powerReady -> R.string.hud_transit
                                 inCar1Console -> R.string.hud_transit
                                 else -> R.string.hud_transit_need_car1
                             }
                         ),
                         active = transitActive || inCar1Console,
                         enabled = inCar1Console && !transitActive,
-                        accentColor = MaterialTheme.colorScheme.primary,
+                        accentColor = if (session.powerReady) Color(0xFF4BE38E) else MaterialTheme.colorScheme.primary,
                         testTag = "transit_button",
                         onClick = onTriggerTransit
                     )
                 }
+
+                HudActionChip(
+                    icon = Icons.Default.Map,
+                    label = stringResource(R.string.hud_map),
+                    active = showSectorMap,
+                    accentColor = Color(0xFF83B9D1),
+                    testTag = "sector_map_button",
+                    onClick = onToggleSectorMap
+                )
 
                 HudActionChip(
                     icon = Icons.Default.WarningAmber,
@@ -842,51 +1237,118 @@ private fun GameHudOverlay(
                 )
             }
 
-            // Bottom-Right Quick Tactical Controls (Flashlight + Sprint)
-            Row(
+            // Bottom-Right Quick Tactical Controls (Context Interact + Sprint + Flashlight)
+            Column(
                 modifier = Modifier.align(Alignment.BottomEnd),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                HudActionChip(
-                    icon = Icons.AutoMirrored.Filled.DirectionsRun,
-                    label = stringResource(R.string.hud_sprint),
-                    active = sprintLocked,
-                    accentColor = MaterialTheme.colorScheme.secondary,
-                    testTag = "sprint_toggle_button",
-                    onClick = onToggleSprint
-                )
+                session.prompt?.let { prompt ->
+                    val promptAccent = when (prompt.type) {
+                        InteractionType.BREAKER -> Color(0xFFFFB240)
+                        InteractionType.DOOR -> Color(0xFF83B9D1)
+                        InteractionType.EXTRACT_CONSOLE -> if (session.powerReady) Color(0xFF4BE38E) else MaterialTheme.colorScheme.primary
+                        InteractionType.NONE -> MaterialTheme.colorScheme.primary
+                    }
+                    HudActionChip(
+                        icon = Icons.Default.TouchApp,
+                        label = prompt.label,
+                        active = true,
+                        accentColor = promptAccent,
+                        testTag = "context_interact_button",
+                        onClick = onInteract
+                    )
+                }
 
-                HudActionChip(
-                    icon = if (flashlightOn) Icons.Default.FlashlightOn else Icons.Default.FlashlightOff,
-                    label = stringResource(R.string.hud_flashlight),
-                    active = flashlightOn,
-                    accentColor = MaterialTheme.colorScheme.primary,
-                    testTag = "flashlight_toggle_button",
-                    onClick = onToggleFlashlight
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    HudActionChip(
+                        icon = Icons.AutoMirrored.Filled.DirectionsRun,
+                        label = stringResource(R.string.hud_sprint),
+                        active = sprintLocked,
+                        accentColor = MaterialTheme.colorScheme.secondary,
+                        testTag = "sprint_toggle_button",
+                        onClick = onToggleSprint
+                    )
+
+                    HudActionChip(
+                        icon = if (flashlightOn) Icons.Default.FlashlightOn else Icons.Default.FlashlightOff,
+                        label = stringResource(R.string.hud_flashlight),
+                        active = flashlightOn,
+                        accentColor = MaterialTheme.colorScheme.primary,
+                        testTag = "flashlight_toggle_button",
+                        onClick = onToggleFlashlight
+                    )
+                }
             }
 
-            // Bottom-Left Debug Toggle & Subtle Control Hint
-            Row(
+            // Bottom-Left Vitality Bars, Threat Echo & Debug Toggle
+            Column(
                 modifier = Modifier.align(Alignment.BottomStart),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                HudActionChip(
-                    icon = Icons.Default.MyLocation,
-                    label = stringResource(R.string.hud_debug_coords),
-                    active = showDebugCoords,
-                    accentColor = MaterialTheme.colorScheme.secondary,
-                    testTag = "debug_coords_toggle_button",
-                    onClick = onToggleDebugCoords
-                )
+                // Slim tactical Integrity & Stamina readout
+                Row(
+                    modifier = Modifier
+                        .background(Color(0x9907090C), RoundedCornerShape(6.dp))
+                        .border(1.dp, Color(0x4427313A), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CompactMeterBar(
+                        label = "HP",
+                        fraction = (session.integrity / 100f).coerceIn(0f, 1f),
+                        color = when {
+                            session.integrity <= 38f -> Color(0xFFD9383A)
+                            session.integrity <= 70f -> Color(0xFFFFB240)
+                            else -> Color(0xFF4BE38E)
+                        }
+                    )
+                    CompactMeterBar(
+                        label = "STM",
+                        fraction = (session.stamina / 100f).coerceIn(0f, 1f),
+                        color = if (session.stamina < 25f) Color(0xFFFFB240) else Color(0xFF83B9D1)
+                    )
+                    val threatColor = when (session.stalkerState) {
+                        StalkerState.CHASE -> Color(0xFFFF3848)
+                        StalkerState.INVESTIGATE, StalkerState.SEARCH -> Color(0xFFFFB240)
+                        else -> if (stalkerBlipVisible) Color(0xFFE59838) else Color(0xFF7BE0AD)
+                    }
+                    val threatLabel = when (session.stalkerState) {
+                        StalkerState.CHASE -> "HOSTILE"
+                        StalkerState.INVESTIGATE, StalkerState.SEARCH -> "ALERT"
+                        else -> if (stalkerBlipVisible) "ECHO ${session.stalkerDistanceMeters.toInt()}m" else "CLEAR"
+                    }
+                    Text(
+                        text = threatLabel,
+                        color = threatColor,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
 
-                Text(
-                    text = "L-THUMB: MOVE   |   R-THUMB: LOOK",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    HudActionChip(
+                        icon = Icons.Default.MyLocation,
+                        label = stringResource(R.string.hud_debug_coords),
+                        active = showDebugCoords,
+                        accentColor = MaterialTheme.colorScheme.secondary,
+                        testTag = "debug_coords_toggle_button",
+                        onClick = onToggleDebugCoords
+                    )
+
+                    Text(
+                        text = "L-THUMB: MOVE   |   R-THUMB: LOOK",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                    )
+                }
             }
         }
 
@@ -899,6 +1361,49 @@ private fun GameHudOverlay(
                 onSelectPreset = onSelectPreset,
                 onSelectBackend = onSelectBackend,
                 onDismiss = onCloseSettings
+            )
+        }
+
+        if (session.phase != SessionPhase.ACTIVE) {
+            OutcomeOverlay(
+                phase = session.phase,
+                sectorNumber = session.sectorNumber,
+                bestSector = session.bestSector,
+                breakersRestored = session.breakersRestored,
+                breakersTotal = session.breakersTotal,
+                elapsedSeconds = session.elapsedSeconds,
+                totalDeaths = session.totalDeaths,
+                totalExtractions = session.totalExtractions,
+                onPrimaryAction = onOutcomePrimary
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactMeterBar(
+    label: String,
+    fraction: Float,
+    color: Color
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = label,
+            fontSize = 8.sp,
+            color = Color(0xFFA7B8C2),
+            fontWeight = FontWeight.Bold
+        )
+        Box(
+            modifier = Modifier
+                .width(64.dp)
+                .height(6.dp)
+                .background(Color(0xFF1A2229), RoundedCornerShape(3.dp))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                    .fillMaxHeight()
+                    .background(color, RoundedCornerShape(3.dp))
             )
         }
     }
