@@ -248,6 +248,8 @@ class WorldChunkManager(
 
     fun assetCacheSummary(): String = SubwayCarAssetCache.debugSummary()
 
+    fun trainClearanceDebugLine(): String = transitController.computeWallClearance().toDebugLine()
+
     fun getWorldColliders(): List<AabbCollider> = worldColliderCache.getOrBuild {
         val all = ArrayList<AabbCollider>(staticWorldColliders.size + 64)
         all.addAll(staticWorldColliders)
@@ -561,7 +563,11 @@ class WorldChunkManager(
                     ChunkLayoutGenerator.isCellExcluded(coord.cx, coord.cz, gx, gz)
                 }
             }
-            allExcluded || (triple.second.entities.isNotEmpty() && triple.second.colliders.isNotEmpty())
+            val noTrainOverlap = triple.second.colliders.none { TransitController.overlapsTrainSweptVolume(it) }
+            if (!noTrainOverlap) {
+                Log.e(TAG, "Staging rejected: chunk $coord overlaps train swept volume")
+            }
+            noTrainOverlap && (allExcluded || (triple.second.entities.isNotEmpty() && triple.second.colliders.isNotEmpty()))
         }
     }
 
@@ -583,6 +589,7 @@ class WorldChunkManager(
             val provider = UbershaderProvider(engine)
             val loader = AssetLoader(engine, provider, EntityManager.get())
             val resLoader = ResourceLoader(engine)
+            val parseStartNs = System.nanoTime()
             val asset = loader.createAsset(buffer) ?: run {
                 resLoader.destroy()
                 loader.destroy()
@@ -591,6 +598,7 @@ class WorldChunkManager(
             }
 
             resLoader.loadResources(asset)
+            val gltfioParseMs = (System.nanoTime() - parseStartNs) / 1_000_000L
             asset.releaseSourceData()
             scene.addEntities(asset.entities)
 
@@ -612,6 +620,23 @@ class WorldChunkManager(
                     rm.setReceiveShadows(rInst, true)
                 }
             }
+            // Soften ragged black cutout edges on SubwayCar_Internal_2 (Object_10 / Object_11, alphaCutoff=0.78 in GLB).
+            var tunedGlassPrims = 0
+            for (glassName in listOf("Object_10", "Object_11")) {
+                for (entity in asset.getEntitiesByName(glassName)) {
+                    val rInst = rm.getInstance(entity)
+                    if (rInst == 0) continue
+                    for (p in 0 until rm.getPrimitiveCount(rInst)) {
+                        val mi = rm.getMaterialInstanceAt(rInst, p)
+                        if (mi.getMaskThreshold() > 0.42f) {
+                            mi.setMaskThreshold(0.42f)
+                            mi.setPolygonOffset(1.0f, 1.0f)
+                            tunedGlassPrims++
+                        }
+                    }
+                }
+            }
+            Log.i(TAG, "gltfio parsed subway_car.glb in ${gltfioParseMs}ms; tuned $tunedGlassPrims glass primitives")
 
             val bbox = asset.boundingBox
             val center = bbox.center
@@ -697,7 +722,7 @@ class WorldChunkManager(
         for (i in 0 until 8) {
             val mesh = MeshGenerator.buildSingleBox(engine, 0.16f, 0.30f, 1.8f, 1.0f)
             val entity = createRenderable(mesh, materials.emergencyLightInstance, castShadows = false)
-            val sideX = if (i % 2 == 0) -7.4 else -0.4
+            val sideX = if (i % 2 == 0) -7.4 else -1.34
             passingTunnelLights.add(WorldRenderEntity(entity, mesh, sideX, 2.25, 260.0, false))
         }
     }

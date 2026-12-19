@@ -61,16 +61,16 @@ internal object StationGeometryBuilder {
         concreteBatch.addBox(-1.62f, -0.39f, 0f, 0.24f, 0.78f, 72.0f, 0.5f)
         railBatch.addBox(-1.46f, 0.005f, 0f, 0.10f, 0.02f, 72.0f, 0.8f)
 
-        concreteBatch.addBox(-7.0f, -0.93f, 0f, 11.2f, 0.30f, 152.0f, 0.32f)
+        concreteBatch.addBox(-6.65f, -0.93f, 0f, 11.9f, 0.30f, 152.0f, 0.32f)
         concreteBatch.addBox(-12.5f, 4.20f, 0f, 0.60f, 10.60f, 152.0f, 0.28f)
-        concreteBatch.addBox(-1.50f, 3.40f, -56.18f, 0.45f, 8.60f, 39.64f, 0.3f)
-        concreteBatch.addBox(-1.50f, 3.40f, 56.18f, 0.45f, 8.60f, 39.64f, 0.3f)
-        concreteBatch.addBox(-1.50f, 4.15f, -36.18f, 0.48f, 10.10f, 0.36f, 0.35f)
-        concreteBatch.addBox(-1.50f, 4.15f, 36.18f, 0.48f, 10.10f, 0.36f, 0.35f)
-        concreteBatch.addBox(-7.0f, 7.10f, -56.0f, 11.4f, 0.50f, 40.0f, 0.3f)
-        concreteBatch.addBox(-7.0f, 7.10f, 56.0f, 11.4f, 0.50f, 40.0f, 0.3f)
-        concreteBatch.addBox(-7.0f, 3.40f, -76.0f, 11.4f, 8.60f, 0.60f, 0.3f)
-        concreteBatch.addBox(-7.0f, 3.40f, 76.0f, 11.4f, 8.60f, 0.60f, 0.3f)
+        concreteBatch.addBox(-0.975f, 3.40f, -56.18f, 0.45f, 8.60f, 39.64f, 0.3f)
+        concreteBatch.addBox(-0.975f, 3.40f, 56.18f, 0.45f, 8.60f, 39.64f, 0.3f)
+        concreteBatch.addBox(-1.02f, 4.15f, -36.18f, 0.48f, 10.10f, 0.36f, 0.35f)
+        concreteBatch.addBox(-1.02f, 4.15f, 36.18f, 0.48f, 10.10f, 0.36f, 0.35f)
+        concreteBatch.addBox(-6.70f, 7.10f, -56.0f, 12.0f, 0.50f, 40.0f, 0.3f)
+        concreteBatch.addBox(-6.70f, 7.10f, 56.0f, 12.0f, 0.50f, 40.0f, 0.3f)
+        concreteBatch.addBox(-6.70f, 3.40f, -76.0f, 12.0f, 8.60f, 0.60f, 0.3f)
+        concreteBatch.addBox(-6.70f, 3.40f, 76.0f, 12.0f, 8.60f, 0.60f, 0.3f)
 
         for (rz in -72..72 step 6) {
             val fz = rz.toFloat()
@@ -78,9 +78,9 @@ internal object StationGeometryBuilder {
             concreteBatch.addBox(-10.4f, 7.90f, fz, 2.20f, 1.60f, 0.85f, 0.4f)
             concreteBatch.addBox(-11.4f, 0.45f, fz, 1.60f, 2.40f, 1.05f, 0.4f)
             val beamY = if (rz < -36 || rz > 36) 6.55f else 8.65f
-            concreteBatch.addBox(-7.0f, beamY, fz, 11.0f, 0.75f, 0.75f, 0.4f)
+            concreteBatch.addBox(-6.625f, beamY, fz, 11.75f, 0.75f, 0.75f, 0.4f)
             if (rz < -36 || rz > 36) {
-                concreteBatch.addBox(-1.95f, 3.40f, fz, 0.65f, 7.20f, 0.80f, 0.4f)
+                concreteBatch.addBox(-0.925f, 3.40f, fz, 0.65f, 7.20f, 0.80f, 0.4f)
                 if (rz % 12 == 0) emergencyBatch.addBox(-11.05f, 2.60f, fz, 0.14f, 0.42f, 0.24f, 1.0f)
             }
         }

@@ -33,7 +33,11 @@ class PortabilityGateTest {
             Regex("""\bMath\.(sin|cos|tan|atan2?|sqrt|hypot)\b"""),
             Regex("""\bkotlin\.random\.Random\b"""),
             Regex("""\bMath\.random\b"""),
-            Regex("""\bSystem\.nanoTime\b""")
+            Regex("""\bSystem\.nanoTime\b"""),
+            Regex("""assets/"""),
+            Regex("""\.glb\b"""),
+            Regex("""\bSubwayCarAssetCache\b"""),
+            Regex("""\bASSET_ALLOWLIST\b""")
         )
         val violations = ArrayList<String>()
         var filesScanned = 0

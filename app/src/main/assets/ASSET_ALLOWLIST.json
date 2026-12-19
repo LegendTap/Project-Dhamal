@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "maxTotalActiveBytes": 36000000,
+  "assets": [
+    {
+      "path": "models/subway_car.glb",
+      "status": "ACTIVE",
+      "owner": "world-train-hq",
+      "expectedBytes": 19878656,
+      "expectedSha256": "1379dff304236bbb73691238414e76e742a566ca61f94cd29fabc142d14d15d1",
+      "budgetBytes": 22000000
+    },
+    {
+      "path": "models/ghost_creature.glb",
+      "status": "PENDING",
+      "owner": "entities-stalker",
+      "expectedBytes": null,
+      "expectedSha256": null,
+      "budgetBytes": 8000000
+    },
+    {
+      "path": "models/player_character.glb",
+      "status": "PENDING",
+      "owner": "player-rig",
+      "expectedBytes": null,
+      "expectedSha256": null,
+      "budgetBytes": 6000000
+    }
+  ]
+}

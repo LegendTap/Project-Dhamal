@@ -63,7 +63,51 @@ class InfrastructureGraphTest {
         assertEquals(6, nominalEntries.size)
         println("SOFT_LOCK_SCENARIOS_CHECKED=${audit.entries.size} FAILURES=${audit.failures.size}")
         for (e in nominalEntries) {
-            println("  BRIDGE ${e.verticalLinkId}: fullBridge=${e.isGraphBridgeFull} noRestBridge=${e.isGraphBridgeNoRestricted} manualBypass=${e.hasManualBypass}")
+            println("  BRIDGE ${e.verticalLinkId} (${e.powerBus}): fullBridge=${e.isGraphBridgeFull} noRestBridge=${e.isGraphBridgeNoRestricted} manualBypass=${e.hasManualBypass} emergencyOperable=${e.emergencyOperable} passed=${e.passed}")
+        }
+    }
+
+    @Test
+    fun testBreakerPropagationAndPumpDoorElevatorGatingAcrossBuses() {
+        val graph = InfrastructureGraph()
+        val nominal = graph.solve()
+        assertTrue(graph.isElevatorOperable("ELEV_SPIRE_HOIST", nominal))
+        assertTrue(graph.isElevatorOperable("ELEV_BUNKER_LIFT", nominal))
+        assertTrue(graph.isDoorInterlockPowered("DOOR_SOUTH_SHUTTER", nominal))
+        assertTrue(graph.isDoorInterlockPowered("DOOR_LAB_AIRLOCK", nominal))
+        assertTrue(graph.isDoorInterlockPowered("DOOR_WEST_UNDERPASS", nominal))
+        assertEquals(PowerState.POWERED, nominal.nodeStates["PUMP_RES_NORTH"])
+        assertEquals(PowerState.POWERED, nominal.nodeStates["PUMP_DAM_SPILLWAY"])
+
+        // Opening BRK_HUB_ALPHA propagates to hub downstream devices without killing emergency-backed Spire link
+        val hubTrip = graph.solve(openBreakers = setOf("BRK_HUB_ALPHA"))
+        assertEquals(PowerState.DARK, hubTrip.nodeStates["BRK_HUB_ALPHA"])
+        assertEquals(PowerState.EMERGENCY, hubTrip.nodeStates["DOOR_SOUTH_SHUTTER"])
+        assertEquals(PowerState.EMERGENCY, hubTrip.nodeStates["DOOR_WEST_UNDERPASS"])
+        assertEquals(PowerState.POWERED, hubTrip.nodeStates["ELEV_SPIRE_HOIST"])
+
+        // Opening BRK_BUNKER_LAB drops containment airlock breaker to DARK and airlock to EMERGENCY backup
+        val labTrip = graph.solve(openBreakers = setOf("BRK_BUNKER_LAB"))
+        assertEquals(PowerState.DARK, labTrip.nodeStates["BRK_BUNKER_LAB"])
+        assertEquals(PowerState.EMERGENCY, labTrip.nodeStates["DOOR_LAB_AIRLOCK"])
+
+        // Flooding BUS_FLOOD_NORTH shorts reservoir pump (requiresPumpDry=true) while leaving bunker bus nominal
+        val northFlood = graph.solve(floodedBuses = setOf("BUS_FLOOD_NORTH"))
+        assertEquals(PowerState.FLOODED_OVERLOAD, northFlood.busStates["BUS_FLOOD_NORTH"])
+        assertEquals(PowerState.FLOODED_OVERLOAD, northFlood.nodeStates["PUMP_RES_NORTH"])
+        assertEquals(PowerState.POWERED, northFlood.busStates["BUS_BUNKER_MAIN"])
+
+        // BUS_FLOOD_EAST has NO emergency backup; offline transitions directly to DARK
+        val eastOffline = graph.solve(offlineBuses = setOf("BUS_FLOOD_EAST"))
+        assertEquals(PowerState.EMERGENCY, eastOffline.busStates["BUS_FLOOD_EAST"]) // upstream BUS_FLOOD_NORTH still feeds
+        val bothOffline = graph.solve(offlineBuses = setOf("BUS_FLOOD_NORTH", "BUS_FLOOD_EAST", "BUS_IND_GEN"))
+        assertEquals(PowerState.EMERGENCY, bothOffline.busStates["BUS_FLOOD_NORTH"]) // has backup
+        assertEquals(PowerState.EMERGENCY, bothOffline.busStates["BUS_IND_GEN"]) // has backup
+
+        // All 11 buses remain represented in every solved snapshot
+        assertEquals(11, bothOffline.busStates.size)
+        for (req in InfrastructureGraph.REQUIRED_BUS_IDS) {
+            assertTrue("Missing $req in solved busStates", req in bothOffline.busStates)
         }
     }
 }

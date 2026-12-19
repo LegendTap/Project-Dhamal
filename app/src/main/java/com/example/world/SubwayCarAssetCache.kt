@@ -44,6 +44,10 @@ object SubwayCarAssetCache {
         private set
 
     @Volatile
+    var lastShaVerifyMs: Long = -1L
+        private set
+
+    @Volatile
     var lastError: String? = null
         private set
 
@@ -73,8 +77,11 @@ object SubwayCarAssetCache {
                 Log.e(TAG, msg)
                 return null
             }
+            val verifyStartNs = System.nanoTime()
             val digest = MessageDigest.getInstance("SHA-256")
             val shaHex = digest.digest(streamBytes).joinToString("") { "%02x".format(Locale.ROOT, it) }
+            val verifyMs = (System.nanoTime() - verifyStartNs) / 1_000_000L
+            lastShaVerifyMs = verifyMs
             if (shaHex != EXPECTED_SHA256) {
                 val msg = "subway_car.glb SHA-256 mismatch: got=$shaHex expected=$EXPECTED_SHA256"
                 lastError = msg
@@ -94,7 +101,7 @@ object SubwayCarAssetCache {
             lastError = null
             Log.i(
                 TAG,
-                "Cached $ASSET_PATH in direct ByteBuffer (${direct.capacity()} B, sha256=OK, loads=$loadCount, reloads=$reloadCount)"
+                "Cached $ASSET_PATH in direct ByteBuffer (${direct.capacity()} B, sha256=OK in ${verifyMs}ms, loads=$loadCount, reloads=$reloadCount)"
             )
             direct.asReadOnlyBuffer().apply { clear() }
         }.getOrElse { err ->
@@ -113,8 +120,7 @@ object SubwayCarAssetCache {
     @Synchronized
     fun onTrimMemory(level: Int, isBackgrounded: Boolean): Boolean {
         if (!isBackgrounded || cachedBuffer == null) return false
-        val severe = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
-            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        val severe = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
         if (!severe) return false
         cachedBuffer = null
         trimEvictionCount++
@@ -126,7 +132,7 @@ object SubwayCarAssetCache {
     }
 
     fun debugSummary(): String =
-        "GLB=${if (isResident) "${cachedBytes / 1_048_576}MB" else "EVICT"} L=$loadCount R=$reloadCount T=$trimEvictionCount F=$fallbackCount"
+        "GLB=${if (isResident) "${cachedBytes / 1_048_576}MB" else "EVICT"} L=$loadCount R=$reloadCount T=$trimEvictionCount F=$fallbackCount SHA=${if (lastShaVerifyMs >= 0) "${lastShaVerifyMs}ms" else "--"}"
 
     @Synchronized
     internal fun resetForTest() {
@@ -136,6 +142,7 @@ object SubwayCarAssetCache {
         trimEvictionCount = 0
         fallbackCount = 0
         lastChecksumOk = false
+        lastShaVerifyMs = -1L
         lastError = null
     }
 }

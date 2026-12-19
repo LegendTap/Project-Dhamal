@@ -184,6 +184,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private val hudBlueprintFingerprint = mutableStateOf("...")
     private val hudStreamerStatus = mutableStateOf("STR ...")
     private val hudAssetCacheStatus = mutableStateOf("GLB ...")
+    private val hudTrainClearance = mutableStateOf("CLR ...")
     private val hudDistrictLabel = mutableStateOf("ABANDONED METRO")
     private val hudArchetypeLabel = mutableStateOf("STATION CONCOURSE")
     private val hudSession = mutableStateOf(SessionHudSnapshot())
@@ -312,6 +313,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         hudBlueprintFingerprint.value = worldChunkManager.blueprintShortFingerprint
         hudStreamerStatus.value = worldChunkManager.streamerTelemetry().toDebugLine()
         hudAssetCacheStatus.value = worldChunkManager.assetCacheSummary()
+        hudTrainClearance.value = worldChunkManager.trainClearanceDebugLine()
         settingsManager.applyToFilamentView(
             view = filamentView,
             engine = engine,
@@ -393,6 +395,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         blueprintFingerprint = hudBlueprintFingerprint.value,
                         streamerStatus = hudStreamerStatus.value,
                         assetCacheStatus = hudAssetCacheStatus.value,
+                        trainClearanceStatus = hudTrainClearance.value,
                         districtLabel = hudDistrictLabel.value,
                         archetypeLabel = hudArchetypeLabel.value,
                         session = hudSession.value,
@@ -593,6 +596,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             hudFps.intValue = (fpsFrameCount / fpsAccumTime).toInt()
             hudStreamerStatus.value = worldChunkManager.streamerTelemetry().toDebugLine()
             hudAssetCacheStatus.value = worldChunkManager.assetCacheSummary()
+            hudTrainClearance.value = worldChunkManager.trainClearanceDebugLine()
             fpsAccumTime = 0f
             fpsFrameCount = 0
         }
@@ -909,6 +913,7 @@ private fun GameHudOverlay(
     blueprintFingerprint: String,
     streamerStatus: String,
     assetCacheStatus: String,
+    trainClearanceStatus: String,
     districtLabel: String,
     archetypeLabel: String,
     session: SessionHudSnapshot,
@@ -1156,7 +1161,7 @@ private fun GameHudOverlay(
                             color = Color(0xFFCBD5E1)
                         )
                         Text(
-                            text = streamerStatus,
+                            text = "$streamerStatus | $trainClearanceStatus",
                             fontSize = 10.sp,
                             color = Color(0xFFCBD5E1)
                         )

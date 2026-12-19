@@ -21,7 +21,10 @@ import kotlin.math.sin
  * Guarantees:
  * - persistentWorldSeed NEVER mutates across transits (no System.nanoTime() scrambling).
  * - Persistent door state is never wiped on transit.
- * - Train nose stays strictly at z < -75.70 (clamped using measured train dimensions).
+ * - Train nose & tail stay strictly inside z in (-75.70, +75.70) (clamped using measured dimensions).
+ * - Non-reversing forward-only (Northward deltaZ <= 0) cave-loop motion: depart 0 -> -32 m, hold
+ *   steady during STAGING, wrap once inside the dark enclosed tunnel to +32 m on entering ARRIVING,
+ *   then decelerate forward +32 -> 0 m to the exact docked pose.
  * - Exactly one idempotent onTransitCommitted callback fires per committed transit.
  * - Injectable clock (clockMs) enables deterministic JVM unit testing with fake time & fault injection.
  */
@@ -64,6 +67,26 @@ data class TransitCommitEvent(
     val commitToken: Long
 )
 
+data class TrainClearanceSnapshot(
+    val clearanceXWest: Double,
+    val clearanceXEast: Double,
+    val clearanceYTop: Double,
+    val clearanceZNorth: Double,
+    val clearanceZSouth: Double,
+    val platformLipGapDocked: Double
+) {
+    val minTransitX: Double get() = min(clearanceXWest, clearanceXEast)
+    val minTransitZ: Double get() = min(clearanceZNorth, clearanceZSouth)
+
+    fun toDebugLine(): String =
+        "CLR X=%.2f Y=%.2f Z=%.1f".format(
+            java.util.Locale.ROOT,
+            minTransitX,
+            clearanceYTop,
+            minTransitZ
+        )
+}
+
 data class TransitFrameOutput(
     val state: TransitState,
     val isActive: Boolean,
@@ -76,7 +99,8 @@ data class TransitFrameOutput(
     val failureReason: TransitFailureReason,
     val pendingExpeditionSeed: Long,
     val activeStationId: String,
-    val activeTier: RenderTier
+    val activeTier: RenderTier,
+    val wrappedToArrivalThisFrame: Boolean = false
 )
 
 class TransitController(
@@ -126,6 +150,8 @@ class TransitController(
     private var pendingExpeditionSeed: Long = currentExpeditionSeed
     private var stagingRequested: Boolean = false
     private var stagingSucceeded: Boolean = false
+    private var wrappedForArrival: Boolean = false
+    private var arrivalStartProgress: Float = CRUISE_END_PROGRESS
     private var commitTokenCounter: Long = 0L
     private var activeCommitToken: Long = 0L
     private val committedTokens = LinkedHashSet<Long>()
@@ -201,6 +227,8 @@ class TransitController(
         lastClockMs = clockMs()
         stagingRequested = false
         stagingSucceeded = false
+        wrappedForArrival = false
+        arrivalStartProgress = CRUISE_END_PROGRESS
         activeCommitToken = ++commitTokenCounter
         state = TransitState.DEPARTING
         return TransitFailureReason.NONE
@@ -231,18 +259,21 @@ class TransitController(
         swayRollRad = 0f
         stagingRequested = false
         stagingSucceeded = false
+        wrappedForArrival = false
+        arrivalStartProgress = CRUISE_END_PROGRESS
         pendingStationId = currentStationId
         pendingTier = currentTier
         pendingExpeditionSeed = currentExpeditionSeed
     }
 
     /**
-     * Advances the state machine by dt (seconds). If dt <= 0, derives elapsed delta from injectable clockMs.
+     * Advances the state machine by dt (seconds). If dtOverrideSec is null, derives elapsed delta from clockMs.
      */
     fun update(dtOverrideSec: Float? = null): TransitFrameOutput {
         val now = clockMs()
         val dt = (dtOverrideSec ?: ((now - lastClockMs).coerceAtLeast(0L) / 1000f)).coerceIn(0f, 0.25f)
         lastClockMs = now
+        var wrappedThisFrame = false
 
         when (state) {
             TransitState.IDLE, TransitState.ABORTED, TransitState.COMMITTED -> {
@@ -266,18 +297,41 @@ class TransitController(
                 val progress = (elapsedSec / transitDurationSec).coerceIn(0f, 1f)
                 doorClosedFraction = (elapsedSec / DOOR_ANIM_SEC).coerceIn(0f, 1f)
 
-                val speedFactor = sin(progress * PI).toFloat().coerceIn(0f, 1f)
-                swayOffsetX = sin(elapsedSec * 10.5f) * (0.011f * speedFactor + 0.002f)
+                val safeMaxNorthDisp = safeMaxNorthDisplacement()
+                val safeMaxSouthDisp = safeMaxSouthDisplacement()
+
+                val enteringArrival = progress >= CRUISE_END_PROGRESS && stagingSucceeded
+                val speedFactor: Float
+
+                if (!enteringArrival) {
+                    // Forward-only departure & cruise into the North enclosed cave (deltaZ <= 0).
+                    // During STAGING, train holds steady at -safeMaxNorthDisp (deltaZ == 0).
+                    val u = (progress / CRUISE_END_PROGRESS).coerceIn(0f, 1f)
+                    val eased = u * u * (3f - 2f * u)
+                    trainOffsetZ = -(eased.toDouble() * safeMaxNorthDisp)
+                    val ramp = (progress / DEPART_END_PROGRESS).coerceIn(0f, 1f)
+                    speedFactor = ramp * ramp * (3f - 2f * ramp)
+                } else {
+                    if (!wrappedForArrival) {
+                        wrappedForArrival = true
+                        wrappedThisFrame = true
+                        arrivalStartProgress = progress.coerceAtMost(0.95f)
+                    }
+                    // Single seamless cave-loop wrap to destination South cave (+safeMaxSouthDisp),
+                    // then forward-only deceleration (Northward, deltaZ <= 0) into the docked pose.
+                    val span = (1f - arrivalStartProgress).coerceAtLeast(1e-4f)
+                    val v = ((progress - arrivalStartProgress) / span).coerceIn(0f, 1f)
+                    val easedArrive = 1f - (1f - v) * (1f - v)
+                    trainOffsetZ = (1.0 - easedArrive.toDouble()) * safeMaxSouthDisp
+                    speedFactor = (1f - v).coerceIn(0f, 1f)
+                }
+
+                swayOffsetX = sin(elapsedSec * 10.5f) * (MAX_SWAY_DYNAMIC_X * speedFactor + MAX_SWAY_BASE_X)
                 swayRollRad = sin(elapsedSec * 4.4f) * (0.009f * speedFactor)
-                val safeMaxNorthDisp = min(
-                    MAX_TRANSIT_NORTH_DISPLACEMENT,
-                    (-TRACK_CAVE_NORTH_INNER_Z) - TRAIN_HALF_LENGTH_Z - TRANSIT_NOSE_SAFETY_MARGIN
-                ).coerceAtLeast(0.0)
-                trainOffsetZ = -((speedFactor * speedFactor).toDouble() * safeMaxNorthDisp)
 
                 state = when {
-                    progress < 0.14f -> TransitState.DEPARTING
-                    progress < 0.45f -> TransitState.CRUISE
+                    progress < DEPART_END_PROGRESS -> TransitState.DEPARTING
+                    progress < CRUISE_END_PROGRESS -> TransitState.CRUISE
                     !stagingSucceeded -> {
                         stagingRequested = true
                         TransitState.STAGING
@@ -301,7 +355,8 @@ class TransitController(
             failureReason = lastFailureReason,
             pendingExpeditionSeed = pendingExpeditionSeed,
             activeStationId = currentStationId,
-            activeTier = currentTier
+            activeTier = currentTier,
+            wrappedToArrivalThisFrame = wrappedThisFrame
         )
     }
 
@@ -324,6 +379,8 @@ class TransitController(
         trainOffsetZ = 0.0
         swayOffsetX = 0f
         swayRollRad = 0f
+        wrappedForArrival = false
+        arrivalStartProgress = CRUISE_END_PROGRESS
         state = TransitState.COMMITTED
 
         onTransitCommitted?.invoke(
@@ -341,13 +398,71 @@ class TransitController(
 
     fun shouldStageNow(): Boolean = stagingRequested && !stagingSucceeded && isTransitActive
 
+    fun computeWallClearance(
+        swayX: Float = swayOffsetX,
+        offsetZ: Double = trainOffsetZ
+    ): TrainClearanceSnapshot = computeWallClearanceForPose(swayX, offsetZ)
+
     companion object {
         const val DEFAULT_TRANSIT_DURATION_SEC = 5.6f
         const val DOOR_ANIM_SEC = 0.65f
+        const val DEPART_END_PROGRESS = 0.14f
+        const val CRUISE_END_PROGRESS = 0.45f
+        const val MAX_SWAY_DYNAMIC_X = 0.011f
+        const val MAX_SWAY_BASE_X = 0.002f
+        const val MAX_SWAY_PEAK_X = MAX_SWAY_DYNAMIC_X + MAX_SWAY_BASE_X
+
+        const val TRAIN_ORIGIN_X = -3.90
+        const val TRAIN_HALF_WIDTH_X = 2.125
+        const val TRAIN_TOP_Y = 3.24
         const val TRAIN_HALF_LENGTH_Z = 19.7025
+
+        const val TRACK_CAVE_WEST_INNER_X = -10.60
+        const val TRACK_CAVE_EAST_INNER_X = -1.26
+        const val TRACK_CAVE_BEAM_BOTTOM_Y = 6.175
         const val TRACK_CAVE_NORTH_INNER_Z = -75.70
+        const val TRACK_CAVE_SOUTH_INNER_Z = 75.70
+        const val PLATFORM_OVERHANG_INNER_X = -1.74
+
         const val TRANSIT_NOSE_SAFETY_MARGIN = 2.0
         const val MAX_TRANSIT_NORTH_DISPLACEMENT = 32.0
+        const val MAX_TRANSIT_SOUTH_DISPLACEMENT = 32.0
+
+        fun safeMaxNorthDisplacement(): Double = min(
+            MAX_TRANSIT_NORTH_DISPLACEMENT,
+            (-TRACK_CAVE_NORTH_INNER_Z) - TRAIN_HALF_LENGTH_Z - TRANSIT_NOSE_SAFETY_MARGIN
+        ).coerceAtLeast(0.0)
+
+        fun safeMaxSouthDisplacement(): Double = min(
+            MAX_TRANSIT_SOUTH_DISPLACEMENT,
+            TRACK_CAVE_SOUTH_INNER_Z - TRAIN_HALF_LENGTH_Z - TRANSIT_NOSE_SAFETY_MARGIN
+        ).coerceAtLeast(0.0)
+
+        fun computeWallClearanceForPose(swayX: Float, offsetZ: Double): TrainClearanceSnapshot {
+            val trainMinX = TRAIN_ORIGIN_X - TRAIN_HALF_WIDTH_X + swayX
+            val trainMaxX = TRAIN_ORIGIN_X + TRAIN_HALF_WIDTH_X + swayX
+            val trainMinZ = offsetZ - TRAIN_HALF_LENGTH_Z
+            val trainMaxZ = offsetZ + TRAIN_HALF_LENGTH_Z
+            return TrainClearanceSnapshot(
+                clearanceXWest = trainMinX - TRACK_CAVE_WEST_INNER_X,
+                clearanceXEast = TRACK_CAVE_EAST_INNER_X - trainMaxX,
+                clearanceYTop = TRACK_CAVE_BEAM_BOTTOM_Y - TRAIN_TOP_Y,
+                clearanceZNorth = trainMinZ - TRACK_CAVE_NORTH_INNER_Z,
+                clearanceZSouth = TRACK_CAVE_SOUTH_INNER_Z - trainMaxZ,
+                platformLipGapDocked = PLATFORM_OVERHANG_INNER_X - (TRAIN_ORIGIN_X + TRAIN_HALF_WIDTH_X)
+            )
+        }
+
+        fun overlapsTrainSweptVolume(collider: AabbCollider): Boolean {
+            val sweptMinX = TRAIN_ORIGIN_X - TRAIN_HALF_WIDTH_X - MAX_SWAY_PEAK_X
+            val sweptMaxX = TRAIN_ORIGIN_X + TRAIN_HALF_WIDTH_X + MAX_SWAY_PEAK_X
+            val sweptMinZ = -safeMaxNorthDisplacement() - TRAIN_HALF_LENGTH_Z
+            val sweptMaxZ = safeMaxSouthDisplacement() + TRAIN_HALF_LENGTH_Z
+            return collider.maxX > sweptMinX &&
+                collider.minX < sweptMaxX &&
+                collider.maxZ > sweptMinZ &&
+                collider.minZ < sweptMaxZ
+        }
 
         fun initialExpeditionSeed(persistentWorldSeed: Long, completedTransits: Int): Long =
             if (completedTransits <= 0) {

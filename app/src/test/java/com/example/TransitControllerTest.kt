@@ -175,4 +175,117 @@ class TransitControllerTest {
             minNoseZ > TransitController.TRACK_CAVE_NORTH_INNER_Z
         )
     }
+
+    @Test
+    fun testMonotonicForwardOnlyCaveLoopWithSingleWrapAndExactDockedCommit() {
+        var fakeTimeMs = 0L
+        val commits = ArrayList<TransitCommitEvent>()
+        val ctrl = TransitController(
+            persistentWorldSeed = 0x554E4B4EL,
+            clockMs = { fakeTimeMs },
+            transitDurationSec = 4.0f,
+            onTransitCommitted = { commits.add(it) }
+        )
+        assertEquals(TransitFailureReason.NONE, ctrl.startTransit(TransitRequest("NORTH_JUNCTION", RenderTier.T1)))
+
+        var prevZ = 0.0
+        var wrapCount = 0
+        var stagingDone = false
+        val seenStates = LinkedHashSet<TransitState>()
+
+        for (step in 1..60) {
+            fakeTimeMs += 100L
+            val out = ctrl.update()
+            seenStates.add(out.state)
+
+            if (out.state == TransitState.STAGING && !stagingDone) {
+                assertTrue("Must hold steady during STAGING", out.trainOffsetZ <= prevZ + 1e-9)
+                assertTrue(ctrl.reportStagingResult(true))
+                stagingDone = true
+            }
+
+            if (out.wrappedToArrivalThisFrame) {
+                wrapCount++
+                assertTrue("Arrival wrap must place train in South approach (+Z)", out.trainOffsetZ > 0.0)
+            } else if (out.state != TransitState.COMMITTED && out.state != TransitState.IDLE) {
+                assertTrue(
+                    "Step $step (${out.state}): train reversed backward from $prevZ to ${out.trainOffsetZ}",
+                    out.trainOffsetZ <= prevZ + 1e-9
+                )
+            }
+
+            val clearance = ctrl.computeWallClearance(out.swayOffsetX, out.trainOffsetZ)
+            assertTrue("East/West clearance < 0.50 m: $clearance", clearance.minTransitX >= 0.50)
+            assertTrue("Overhead clearance < 0.50 m: $clearance", clearance.clearanceYTop >= 0.50)
+            assertTrue("North/South clearance < 0.50 m: $clearance", clearance.minTransitZ >= 0.50)
+
+            prevZ = out.trainOffsetZ
+            if (out.state == TransitState.COMMITTED) break
+        }
+
+        assertEquals("Expected exactly one cave-loop wrap inside dark tunnel", 1, wrapCount)
+        assertTrue(seenStates.contains(TransitState.DEPARTING))
+        assertTrue(seenStates.contains(TransitState.CRUISE))
+        assertTrue(seenStates.contains(TransitState.STAGING))
+        assertTrue(seenStates.contains(TransitState.ARRIVING))
+        assertTrue(seenStates.contains(TransitState.COMMITTED))
+        assertEquals(0.0, ctrl.trainOffsetZ, 1e-9)
+        assertEquals(0f, ctrl.swayOffsetX, 1e-9f)
+        assertEquals(0f, ctrl.swayRollRad, 1e-9f)
+        assertEquals(1, commits.size)
+    }
+
+    @Test
+    fun testWallClearanceAtPeakSwayAndOverlapsTrainSweptVolume() {
+        val peakEast = TransitController.computeWallClearanceForPose(
+            TransitController.MAX_SWAY_PEAK_X,
+            -TransitController.safeMaxNorthDisplacement()
+        )
+        val peakWest = TransitController.computeWallClearanceForPose(
+            -TransitController.MAX_SWAY_PEAK_X,
+            TransitController.safeMaxSouthDisplacement()
+        )
+        assertTrue("Peak east sway clearance must stay >= 0.50 m (got ${peakEast.clearanceXEast})", peakEast.clearanceXEast >= 0.50)
+        assertTrue("Peak west sway clearance must stay >= 0.50 m (got ${peakWest.clearanceXWest})", peakWest.clearanceXWest >= 0.50)
+        assertTrue("North nose margin must stay >= 20 m (got ${peakEast.clearanceZNorth})", peakEast.clearanceZNorth >= 20.0)
+        assertTrue("South tail margin must stay >= 20 m (got ${peakWest.clearanceZSouth})", peakWest.clearanceZSouth >= 20.0)
+
+        // Intruding collider inside train swept volume must be rejected
+        assertTrue(
+            TransitController.overlapsTrainSweptVolume(
+                com.example.world.AabbCollider(-2.275, -1.625, -42.4, -41.6, "bad_portal_col")
+            )
+        )
+        // Corrected portal column at x=[-1.250, -0.600] must NOT overlap swept volume
+        assertFalse(
+            TransitController.overlapsTrainSweptVolume(
+                com.example.world.AabbCollider(-1.250, -0.600, -42.4, -41.6, "fixed_portal_col")
+            )
+        )
+        // Chunk east wall beyond station (x >= 42) must NOT overlap swept volume
+        assertFalse(
+            TransitController.overlapsTrainSweptVolume(
+                com.example.world.AabbCollider(48.0, 52.0, -10.0, 10.0, "chunk_wall")
+            )
+        )
+    }
+
+    @Test
+    fun testAbortResetsPoseToExactDockedOrigin() {
+        var fakeTimeMs = 0L
+        val ctrl = TransitController(
+            persistentWorldSeed = 0x554E4B4EL,
+            clockMs = { fakeTimeMs },
+            transitDurationSec = 2.0f
+        )
+        ctrl.startTransit(TransitRequest("NORTH_JUNCTION", RenderTier.T1))
+        fakeTimeMs += 200L; ctrl.update()
+        fakeTimeMs += 200L; ctrl.update()
+        assertTrue("Train should have moved forward before abort", ctrl.trainOffsetZ < -1.0)
+        ctrl.abort(TransitFailureReason.STAGING_FAILED)
+        assertEquals(TransitState.ABORTED, ctrl.state)
+        assertEquals(0.0, ctrl.trainOffsetZ, 1e-9)
+        assertEquals(0f, ctrl.swayOffsetX, 1e-9f)
+        assertEquals(0f, ctrl.swayRollRad, 1e-9f)
+    }
 }
