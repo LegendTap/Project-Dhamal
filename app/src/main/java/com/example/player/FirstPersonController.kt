@@ -278,6 +278,34 @@ class FirstPersonController {
         return stepTriggered
     }
 
+    /**
+     * Re-binds player world coordinates, yaw, and camera sway to the single authoritative TrainPose
+     * of the current frame so train, player, and camera stay atomically locked across transit wraps.
+     */
+    fun syncFromAuthoritativeTrainPose(trainPose: TrainPose) {
+        if (currentFrame != CoordinateFrame.TRAIN) return
+        syncWorldFromTrainPose(trainPose)
+        cameraShakeX = trainPose.swayOffsetX
+        cameraShakeY = 0f
+    }
+
+    /**
+     * Measures Euclidean world-space drift between the player's current world position and the
+     * authoritative transform of their train-local coordinates. Returns 0.0 when in WORLD frame.
+     */
+    fun computeRelativeTrainError(trainPose: TrainPose): Double {
+        if (currentFrame != CoordinateFrame.TRAIN) return 0.0
+        val c = cos(trainPose.yawRad.toDouble())
+        val s = sin(trainPose.yawRad.toDouble())
+        val expectedX = trainPose.originX + c * trainLocalX + s * trainLocalZ
+        val expectedZ = trainPose.originZ - s * trainLocalX + c * trainLocalZ
+        val expectedY = trainPose.originY + trainPose.floorOffsetY + trainLocalY
+        val dx = worldX - expectedX
+        val dy = worldY - expectedY
+        val dz = worldZ - expectedZ
+        return kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+    }
+
     private fun syncWorldFromTrainPose(trainPose: TrainPose) {
         val c = cos(trainPose.yawRad.toDouble())
         val s = sin(trainPose.yawRad.toDouble())
@@ -359,7 +387,7 @@ class FirstPersonController {
         private const val BASE_EYE_HEIGHT = 1.44f
         private const val WALK_SPEED = 2.65
         private const val SPRINT_SPEED = 4.95
-        private const val PLAYER_RADIUS = 0.24
-        private const val TRAIN_PLAYER_RADIUS = 0.22
+        const val PLAYER_RADIUS = 0.24
+        const val TRAIN_PLAYER_RADIUS = 0.22
     }
 }

@@ -124,6 +124,8 @@ class WorldChunkManager(
     private val passingTunnelLights = ArrayList<WorldRenderEntity>()
     val testModularPreview = com.example.world.render.TestModularPreviewRenderer(engine, scene, assetManager)
     val wrapTelemetry = TransitWrapTelemetry()
+    var lastAuthoritativeTrainPose: TrainPose = TrainPose(TRAIN_ORIGIN_X, 0.0, 0.0, 0f, 0.0, 0f, 0f)
+        private set
     private var stationHiddenForCruise: Boolean = false
     private var stagingSwapStarted: Boolean = false
     private val stagedAttachQueue = ArrayDeque<ChunkCoord>()
@@ -213,40 +215,23 @@ class WorldChunkManager(
             buildTrainInteriorPropsAndColliders()
         }
         StationGeometryBuilder.buildCentralMetroStation(
-            engine = engine,
-            scene = scene,
-            materials = materials,
-            doorwayBaysZ = DOORWAY_BAYS_Z,
-            outStatics = staticEntities,
-            outStaticColliders = staticWorldColliders,
-            outDockedBarrierColliders = dockedPlatformBarrierColliders,
-            outLightAnchors = stationLightAnchors
+            engine, scene, materials, DOORWAY_BAYS_Z,
+            staticEntities, staticWorldColliders, dockedPlatformBarrierColliders, stationLightAnchors
         )
         buildTransitPassingLights()
         StationGeometryBuilder.buildTransitCaveSleeve(engine, scene, materials, transitCaveModules)
         worldColliderCache.invalidate()
         trainColliderCache.invalidate()
-        streamer.tick(
-            playerX = 0.0,
-            playerZ = 0.0,
-            worldSeed = worldSeed,
-            blueprint = worldBlueprint,
-            tier = currentTier,
-            quality = activeQuality,
-            forceImmediateRing0 = true
-        )
+        streamer.tick(0.0, 0.0, worldSeed, worldBlueprint, currentTier, activeQuality, forceImmediateRing0 = true)
     }
 
     private fun logTopologyAudit(report: TopologyAuditReport) {
         Log.i(
             TAG,
             "TopologyAudit(7x7, ${report.seedsTested} seeds, bp=$blueprintShortFingerprint): " +
-                "edgeMismatches=${report.edgeMismatches}, " +
-                "stationWallIntrusions=${report.stationWallIntrusions}, " +
-                "eastPortalConnected=${report.eastPortalConnected}, " +
-                "northPortalConnected=${report.northPortalConnected}, " +
-                "orderInvariant=${report.orderInvariant}, " +
-                "allPortalsReachable=${report.allPortalsReachable}"
+                "edgeMismatches=${report.edgeMismatches}, stationWallIntrusions=${report.stationWallIntrusions}, " +
+                "eastPortal=${report.eastPortalConnected}, northPortal=${report.northPortalConnected}, " +
+                "orderInvariant=${report.orderInvariant}, allPortals=${report.allPortalsReachable}"
         )
     }
 
@@ -448,12 +433,24 @@ class WorldChunkManager(
         return true
     }
 
-    fun update(dt: Float, playerWorldX: Double, playerWorldY: Double, playerWorldZ: Double): Boolean {
+    fun update(dt: Float, controller: FirstPersonController): Boolean {
+        val committed = updateInternal(dt, controller, controller.worldX, controller.worldY, controller.worldZ)
+        return committed
+    }
+
+    fun update(dt: Float, playerWorldX: Double, playerWorldY: Double, playerWorldZ: Double): Boolean =
+        updateInternal(dt, null, playerWorldX, playerWorldY, playerWorldZ)
+    private fun updateInternal(
+        dt: Float,
+        controller: FirstPersonController?,
+        fallbackX: Double,
+        fallbackY: Double,
+        fallbackZ: Double
+    ): Boolean {
         val prevCommitted = transitController.completedTransits
         val frame = transitController.update(dt)
         syncDoorLockInvalidation()
         var chunkOpsThisFrame = 0
-
         val hideStation = frame.hideStationForCruise
         if (hideStation != stationHiddenForCruise) {
             stationHiddenForCruise = hideStation
@@ -476,30 +473,29 @@ class WorldChunkManager(
             }
         } else {
             passingTunnelLights.forEach { it.worldZ = 220.0 }
-            streamer.tick(
-                playerX = playerWorldX,
-                playerZ = playerWorldZ,
-                worldSeed = worldSeed,
-                blueprint = worldBlueprint,
-                tier = currentTier,
-                quality = activeQuality,
-                forceImmediateRing0 = false
-            )
+            streamer.tick(fallbackX, fallbackZ, worldSeed, worldBlueprint, currentTier, activeQuality, false)
         }
-
+        // Single authoritative TrainPose snapshot shared across player, camera, and world render transforms
+        val authPose = currentTrainPose
+        lastAuthoritativeTrainPose = authPose
+        controller?.syncFromAuthoritativeTrainPose(authPose)
+        val camX = controller?.worldX ?: fallbackX
+        val camY = controller?.worldY ?: fallbackY
+        val camZ = controller?.worldZ ?: fallbackZ
+        val relErr = controller?.computeRelativeTrainError(authPose) ?: 0.0
         wrapTelemetry.recordFrame(
-            frameMs = dt * 1000f,
-            dtSec = dt,
-            isTransitActive = frame.isActive,
-            wrappedThisFrame = frame.wrappedToArrivalThisFrame,
-            chunkOpsThisFrame = chunkOpsThisFrame
+            frameMs = dt * 1000f, dtSec = dt, isTransitActive = frame.isActive,
+            wrappedThisFrame = frame.wrappedToArrivalThisFrame, chunkOpsThisFrame = chunkOpsThisFrame,
+            frameIndex = frame.frameIndex, phase = frame.state,
+            destinationReady = transitController.isStagingComplete && !stagingFailed,
+            stagingComplete = transitController.isStagingComplete,
+            playerTrainRelErrorM = relErr, finalDockErrorM = frame.finalDockErrorM,
+            commitDurationMs = transitController.lastCommitDurationMs
         )
-
         trainSlidingDoors.forEach { (doorItem, closedCenterZ) ->
             doorItem.localZ = closedCenterZ + (1.0f - frame.doorClosedFraction) * 1.92
         }
-
-        applyCameraRelativeTransforms(playerWorldX, playerWorldY, playerWorldZ)
+        applyCameraRelativeTransforms(camX, camY, camZ, authPose)
         return transitController.completedTransits > prevCommitted
     }
 
@@ -508,15 +504,14 @@ class WorldChunkManager(
      * per frame during DEPARTING/CRUISE so the wrap frame itself performs 0 chunk ops.
      */
     private fun stepStaggeredStaging(expectedGen: Long, seed: Long, tier: RenderTier): Int {
-        if (expectedGen != stagingGeneration) return 0
+        if (expectedGen != stagingGeneration) {
+            wrapTelemetry.recordStaleJobRejected()
+            return 0
+        }
         if (stagedBuildQueue.isNotEmpty()) {
             val nextCoord = stagedBuildQueue.removeFirst()
             val built = buildProceduralTunnelChunkForStaging(nextCoord, seed, tier)
-            if (built == null) {
-                abortStagingWithFailure()
-            } else {
-                stagedChunks[nextCoord] = built
-            }
+            if (built == null) abortStagingWithFailure() else stagedChunks[nextCoord] = built
             return 1
         }
         if (!stagingSwapStarted) {
@@ -533,8 +528,7 @@ class WorldChunkManager(
         if (streamer.drainOnePendingEviction()) return 1
         if (stagedAttachQueue.isNotEmpty()) {
             val coord = stagedAttachQueue.removeFirst()
-            val triple = stagedChunks.remove(coord)
-            if (triple != null) streamer.installOneStagedChunk(coord, triple.first, triple.second)
+            stagedChunks.remove(coord)?.let { streamer.installOneStagedChunk(coord, it.first, it.second) }
             return 1
         }
         streamer.finalizeStagedSwap()
@@ -548,6 +542,11 @@ class WorldChunkManager(
         stagingSwapStarted = false
         clearStagedChunks()
         transitController.reportStagingResult(false)
+        if (stationHiddenForCruise) {
+            stationHiddenForCruise = false
+            StationGeometryBuilder.setEntitiesAttached(scene, staticEntities, true)
+            StationGeometryBuilder.setEntitiesAttached(scene, transitCaveModules, false)
+        }
         passingTunnelLights.forEach { it.worldZ = 220.0 }
     }
 
@@ -587,22 +586,11 @@ class WorldChunkManager(
     }
 
     private fun buildProceduralTunnelChunkForStaging(
-        coord: ChunkCoord,
-        seed: Long,
-        tier: RenderTier
+        coord: ChunkCoord, seed: Long, tier: RenderTier
     ): Triple<ChunkLayout, ChunkBuildOutput, Long>? = runCatching {
         val layout = ChunkLayoutGenerator.generateChunkLayout(coord, seed, worldBlueprint, tier)
-        layout.lockedDoors.forEach { door ->
-            lockedDoorStates.putIfAbsent(door.doorId, door.isLocked)
-        }
-        val built = ChunkGeometryBuilder.buildTunnelChunkGeometry(
-            engine = engine,
-            scene = scene,
-            materials = materials,
-            layout = layout,
-            lockedDoorStates = lockedDoorStates,
-            attachToScene = false
-        )
+        layout.lockedDoors.forEach { lockedDoorStates.putIfAbsent(it.doorId, it.isLocked) }
+        val built = ChunkGeometryBuilder.buildTunnelChunkGeometry(engine, scene, materials, layout, lockedDoorStates, attachToScene = false)
         Triple(layout, built, seed)
     }.getOrElse { err ->
         Log.e(TAG, "Staging failed for chunk $coord: ${err.message}", err)
@@ -787,10 +775,9 @@ class WorldChunkManager(
         }
     }
 
-    private fun applyCameraRelativeTransforms(camX: Double, camY: Double, camZ: Double) {
+    private fun applyCameraRelativeTransforms(camX: Double, camY: Double, camZ: Double, pose: TrainPose = currentTrainPose) {
         val tm = engine.transformManager
         val matrix = FloatArray(16)
-        val pose = currentTrainPose
 
         fun updateWorldEntity(item: WorldRenderEntity) {
             val inst = tm.getInstance(item.entity)

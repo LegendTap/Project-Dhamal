@@ -129,4 +129,216 @@ class InfrastructureGraphTest {
             assertTrue("Dangling edge toId ${edge.toId}", edge.toId in nodeIds)
         }
     }
+
+    @Test
+    fun testSeparateVerdictsAndMultiFailureFloodCoverage() {
+        val graph = InfrastructureGraph()
+        val audit = graph.verifyNoVerticalSoftLock()
+        assertTrue("Expected zero soft-lock failures across expanded matrix, got: ${audit.failures}", audit.allPassed)
+        assertTrue("Expected >= 168 scenarios (prior 120 + floods + multi-failure), got ${audit.entries.size}", audit.entries.size >= 168)
+        assertEquals(audit.entries.size, audit.softLockPassCount)
+
+        // Flooded primary bus MUST have poweredPass=false yet remain safe via verified passive physical bypass
+        val floodedVent = audit.entries.first { it.scenario == "BUS_FLOOD:BUS_IND_VENT" && it.verticalLinkId == "VL_VENT_STAIRS" }
+        assertFalse("Flooded primary bus must not claim POWERED_PASS", floodedVent.poweredPass)
+        assertTrue("Passive stairs bypass must keep EMERGENCY_PASS", floodedVent.emergencyPass)
+        assertTrue("Verified physical route must keep PHYSICAL_ACCESS_PASS", floodedVent.physicalAccessPass)
+        assertTrue("Combined SOFTLOCK_PASS must hold", floodedVent.passed)
+
+        println(
+            "INFRA_VERDICTS: total=${audit.entries.size} POWERED_PASS=${audit.poweredPassCount} " +
+                "EMERGENCY_PASS=${audit.emergencyPassCount} PHYSICAL_ACCESS_PASS=${audit.physicalAccessPassCount} " +
+                "SOFTLOCK_PASS=${audit.softLockPassCount} FAILURES=${audit.failures.size}"
+        )
+    }
+
+    @Test
+    fun testBareHasManualBypassTrueWithoutValidSpecFailsWhenUnpowered() {
+        val graph = InfrastructureGraph()
+        val link = com.example.world.blueprint.StratumSystem.activeConnections.first { it.id == "VL_VENT_STAIRS" }
+        // Strip bypass spec even though link.hasManualBypass == true
+        val report = graph.verifyNoVerticalSoftLock(
+            verticalLinks = listOf(link),
+            bypassSpecs = emptyMap(),
+            scenarios = listOf(com.example.world.infra.SoftLockScenario("VENT_FLOODED", floodedBuses = setOf("BUS_IND_VENT")))
+        )
+        assertFalse("hasManualBypass=true alone MUST NOT pass without valid physical bypass spec", report.allPassed)
+        val entry = report.entries.single()
+        assertFalse(entry.poweredPass)
+        assertFalse(entry.emergencyPass)
+        assertFalse(entry.physicalAccessPass)
+        assertTrue(entry.failureDetail.contains("hasManualBypass=true"))
+    }
+
+    @Test
+    fun testBlockedBypassTerminationFailsPhysicalAccessAndSoftLock() {
+        val graph = InfrastructureGraph()
+        val link = com.example.world.blueprint.StratumSystem.activeConnections.first { it.id == "VL_VENT_STAIRS" }
+        val report = graph.verifyNoVerticalSoftLock(
+            verticalLinks = listOf(link),
+            scenarios = listOf(
+                com.example.world.infra.SoftLockScenario(
+                    name = "VENT_FLOODED_AND_EXIT_BLOCKED",
+                    floodedBuses = setOf("BUS_IND_VENT"),
+                    blockedRouteNodes = setOf("VENT_MEGA_CHIMNEY_T3")
+                )
+            )
+        )
+        assertFalse("Obstructed/disconnected bypass termination MUST fail", report.allPassed)
+        assertFalse(report.entries.single().emergencyPass)
+        assertFalse(report.entries.single().physicalAccessPass)
+    }
+
+    @Test
+    fun testBreakerOnUnreachableBranchOrRequiresBrokenLinkIsRejected() {
+        val graph = InfrastructureGraph()
+        val link = com.example.world.blueprint.StratumSystem.activeConnections.first { it.id == "VL_VENT_STAIRS" }
+        val fakeSpec = mapOf(
+            "VL_VENT_STAIRS" to com.example.world.infra.VerticalBypassSpec(
+                verticalLinkId = "VL_VENT_STAIRS",
+                bypassRouteNodeIds = emptyList(),
+                isPassivePhysicalBypass = false,
+                independentFromBusId = "BUS_IND_VENT",
+                controlAccess = listOf(
+                    // Breaker requires traversing the failed link or sits on an unrelated node
+                    com.example.world.infra.ControlAccessSpec("BRK_IND_VENT", "VENT_MEGA_CHIMNEY", "BUS_IND_GEN", requiresAccessToLink = true),
+                    com.example.world.infra.ControlAccessSpec("BRK_HUB_ALPHA", "CENTRAL_METRO_STATION", "BUS_HUB_CORE", requiresAccessToLink = false)
+                )
+            )
+        )
+        val report = graph.verifyNoVerticalSoftLock(
+            verticalLinks = listOf(link),
+            bypassSpecs = fakeSpec,
+            scenarios = listOf(com.example.world.infra.SoftLockScenario("VENT_FLOODED", floodedBuses = setOf("BUS_IND_VENT")))
+        )
+        assertFalse(report.allPassed)
+        assertFalse("Breaker across broken link or unreachable from trapped side must not satisfy reachability", report.entries.single().trappedSideBreakerReachable)
+    }
+
+    @Test
+    fun testPoweredBypassDependingOnFailedBusFailsEmergencyPass() {
+        val graph = InfrastructureGraph()
+        val link = com.example.world.blueprint.StratumSystem.activeConnections.first { it.id == "VL_VENT_STAIRS" }
+        // Bypass claims to be powered by BUS_IND_VENT (the SAME bus that failed!)
+        val dependentSpec = mapOf(
+            "VL_VENT_STAIRS" to com.example.world.infra.VerticalBypassSpec(
+                verticalLinkId = "VL_VENT_STAIRS",
+                bypassRouteNodeIds = listOf("VENT_MEGA_CHIMNEY", "VENT_MEGA_CHIMNEY_T3"),
+                bypassPowerBusId = "BUS_IND_VENT",
+                isPassivePhysicalBypass = false,
+                independentFromBusId = "BUS_IND_VENT"
+            )
+        )
+        val report = graph.verifyNoVerticalSoftLock(
+            verticalLinks = listOf(link),
+            bypassSpecs = dependentSpec,
+            scenarios = listOf(com.example.world.infra.SoftLockScenario("VENT_FLOODED", floodedBuses = setOf("BUS_IND_VENT")))
+        )
+        assertFalse("Bypass powered by failed bus MUST NOT pass", report.allPassed)
+        assertFalse(report.entries.single().emergencyPass)
+
+        // Transitive dependency: BUS_FLOOD_EAST depends on BUS_FLOOD_NORTH
+        assertTrue(graph.busDependsOn("BUS_FLOOD_EAST", "BUS_FLOOD_NORTH"))
+        assertTrue(graph.busDependsOn("BUS_FLOOD_EAST", "BUS_IND_GEN"))
+        assertFalse(graph.busDependsOn("BUS_CITY_CORE", "BUS_FLOOD_NORTH"))
+    }
+
+    @Test
+    fun testDisconnectedBypassEndpointsRejected() {
+        val graph = InfrastructureGraph()
+        val link = com.example.world.blueprint.StratumSystem.activeConnections.first { it.id == "VL_VENT_STAIRS" }
+        val wrongEndpointSpec = mapOf(
+            "VL_VENT_STAIRS" to com.example.world.infra.VerticalBypassSpec(
+                verticalLinkId = "VL_VENT_STAIRS",
+                bypassRouteNodeIds = listOf("VENT_MEGA_CHIMNEY", "NON_EXISTENT_NODE"),
+                isPassivePhysicalBypass = true,
+                independentFromBusId = "BUS_IND_VENT"
+            )
+        )
+        val report = graph.verifyNoVerticalSoftLock(
+            verticalLinks = listOf(link),
+            bypassSpecs = wrongEndpointSpec,
+            scenarios = listOf(com.example.world.infra.SoftLockScenario("VENT_FLOODED", floodedBuses = setOf("BUS_IND_VENT")))
+        )
+        assertFalse("Bypass ending at wrong/non-existent node MUST fail", report.allPassed)
+    }
+
+    @Test
+    fun testEntryNodeUnreachableFromHubFailsPhysicalAccess() {
+        val graph = InfrastructureGraph()
+        val link = com.example.world.blueprint.StratumSystem.activeConnections.first { it.id == "VL_VENT_STAIRS" }
+        val report = graph.verifyNoVerticalSoftLock(
+            verticalLinks = listOf(link),
+            scenarios = listOf(
+                com.example.world.infra.SoftLockScenario(
+                    name = "VENT_ISOLATED_AND_FLOODED",
+                    floodedBuses = setOf("BUS_IND_VENT"),
+                    blockedRouteEdges = setOf("R_SVC_VENT")
+                )
+            )
+        )
+        assertFalse("Unreachable entry node must fail PHYSICAL_ACCESS_PASS", report.allPassed)
+        assertFalse(report.entries.single().physicalAccessPass)
+    }
+
+    @Test
+    fun testBreakerDependingOnFailedBusNotCountedAsIndependentRecovery() {
+        val graph = InfrastructureGraph()
+        val link = com.example.world.blueprint.StratumSystem.activeConnections.first { it.id == "VL_VENT_STAIRS" }
+        val spec = mapOf(
+            "VL_VENT_STAIRS" to com.example.world.infra.VerticalBypassSpec(
+                verticalLinkId = "VL_VENT_STAIRS",
+                bypassRouteNodeIds = emptyList(),
+                isPassivePhysicalBypass = false,
+                independentFromBusId = "BUS_IND_VENT",
+                controlAccess = listOf(
+                    // Breaker sits on trapped side, NOT open, NOT flagged requiresAccessToLink,
+                    // BUT fed by BUS_IND_VENT (which depends on failed BUS_IND_GEN!)
+                    com.example.world.infra.ControlAccessSpec("BRK_IND_VENT", "VENT_MEGA_CHIMNEY_T3", "BUS_IND_VENT")
+                )
+            )
+        )
+        val report = graph.verifyNoVerticalSoftLock(
+            verticalLinks = listOf(link),
+            bypassSpecs = spec,
+            scenarios = listOf(com.example.world.infra.SoftLockScenario("GEN_FLOODED", floodedBuses = setOf("BUS_IND_GEN")))
+        )
+        assertFalse("Breaker fed by bus dependent on failed upstream bus must not count", report.entries.single().trappedSideBreakerReachable)
+    }
+
+    @Test
+    fun testMultiFailureBusOffPlusOpenBreakerDropsPoweredPass() {
+        val graph = InfrastructureGraph()
+        val report = graph.verifyNoVerticalSoftLock(
+            scenarios = listOf(
+                com.example.world.infra.SoftLockScenario(
+                    name = "SPIRE_OFF_AND_BREAKER_OPEN",
+                    offlineBuses = setOf("BUS_SPIRE_SPINE"),
+                    openBreakers = setOf("BRK_SPIRE_MAIN")
+                )
+            )
+        )
+        val spire = report.entries.first { it.verticalLinkId == "VL_SPIRE_HOIST" }
+        assertFalse("Offline bus + open breaker must NOT report POWERED_PASS", spire.poweredPass)
+        assertTrue("Verified passive helical gallery bypass keeps SOFTLOCK_PASS", spire.passed)
+        assertTrue(spire.emergencyPass && spire.physicalAccessPass)
+    }
+
+    @Test
+    fun testLinkWithoutManualBypassFlagCannotPassViaPassiveBypassSpec() {
+        val graph = InfrastructureGraph()
+        val base = com.example.world.blueprint.StratumSystem.activeConnections.first { it.id == "VL_VENT_STAIRS" }
+        val noBypassLink = base.copy(hasManualBypass = false)
+        val report = graph.verifyNoVerticalSoftLock(
+            verticalLinks = listOf(noBypassLink),
+            scenarios = listOf(com.example.world.infra.SoftLockScenario("VENT_FLOODED", floodedBuses = setOf("BUS_IND_VENT")))
+        )
+        assertFalse("Link with hasManualBypass=false and flooded primary bus must fail", report.allPassed)
+        val entry = report.entries.single()
+        assertFalse(entry.poweredPass)
+        assertFalse(entry.emergencyPass)
+        assertFalse(entry.physicalAccessPass)
+    }
 }
+
+

@@ -141,17 +141,29 @@ class TransitControllerTest {
                 )
             )
         )
-        // Power loss / flood overload on real BUS_FLOOD_NORTH refuses T1->T2 vertical tier shift
+        // Power loss / flood overload on real BUS_FLOOD_NORTH refuses T1->T2 vertical shift at RESERVOIR_TERMINAL
         assertEquals(
             TransitFailureReason.ELEVATOR_POWER_LOSS,
             ctrl.validate(
                 TransitRequest(
-                    destinationStationId = "CENTRAL_METRO_STATION",
+                    destinationStationId = "RESERVOIR_TERMINAL",
                     targetTier = RenderTier.T2,
                     floodedBuses = setOf("BUS_FLOOD_NORTH")
                 )
             )
         )
+        // CENTRAL_METRO_STATION->T2 without specifying destinationNodeId/verticalConnectionId resolves ONLY to
+        // VL_STAGE2_COLLAPSED_STUB (INT_WEST) which is COLLAPSED — must NOT silently pick VL_RESERVOIR_STAIRS
+        assertEquals(
+            TransitFailureReason.CONNECTION_COLLAPSED,
+            ctrl.validate(
+                TransitRequest(
+                    destinationStationId = "CENTRAL_METRO_STATION",
+                    targetTier = RenderTier.T2
+                )
+            )
+        )
+        assertEquals("VL_STAGE2_COLLAPSED_STUB", ctrl.lastResolvedVerticalConnectionId)
     }
 
     @Test

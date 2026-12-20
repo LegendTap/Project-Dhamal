@@ -1,11 +1,15 @@
 package com.example.world.infra
 
 import com.example.world.blueprint.RouteGraph
+import com.example.world.blueprint.RouteStatus
+import com.example.world.blueprint.RouteType
 import com.example.world.blueprint.StratumSystem
+import com.example.world.blueprint.VerticalConnection
 import com.example.world.blueprint.VerticalLinkState
 
 /**
  * Deterministic power/hydraulic/interlock infrastructure graph covering all 12 primary buses.
+ * Pure Kotlin: zero android.*, Filament, float trig/sqrt/hypot, Random, or nanoTime dependencies.
  *
  * Solver Fixed-Point Semantics (order-independent, converges with cycles):
  * 1. State precedence for buses:
@@ -14,9 +18,15 @@ import com.example.world.blueprint.VerticalLinkState
  *    - Else if fed by at least one active POWERED substation through closed breakers -> POWERED.
  *    - Else if fed by an intact emergency backup diesel/battery bank -> EMERGENCY.
  *    - Else -> DARK.
- * 2. Because the transition operator is monotone over {DARK < EMERGENCY < POWERED} with
- *    deterministic flood-overload override, iterating until no node changes always converges
- *    to a unique fixed point independent of node/edge order.
+ * 2. Soft-lock validation separates four independent verdicts:
+ *    - POWERED_PASS: primary bus & required elevator drive are POWERED.
+ *    - EMERGENCY_PASS: primary is on EMERGENCY, OR a real, valid, unobstructed bypass/alternate
+ *      route exists that is independent of the failed primary bus.
+ *    - PHYSICAL_ACCESS_PASS: entry side is reachable from CENTRAL_METRO_STATION AND the far/trapped
+ *      side can physically reach the hub, entry side, an unobstructed bypass, or an independent
+ *      closed control breaker on the actual RouteGraph.
+ *    - SOFTLOCK_PASS (passed): POWERED_PASS || (EMERGENCY_PASS && PHYSICAL_ACCESS_PASS).
+ *    A bare `hasManualBypass = true` flag or unrelated breaker sharing a busId string is NOT sufficient.
  */
 enum class PowerState(val rank: Int) {
     DARK(0),
@@ -56,10 +66,36 @@ data class InfraEdgeDef(
     val isEmergencyLink: Boolean = false
 )
 
+data class ControlAccessSpec(
+    val breakerId: String,
+    val hostNodeId: String,
+    val feedBusId: String,
+    val requiresAccessToLink: Boolean = false
+)
+
+data class VerticalBypassSpec(
+    val verticalLinkId: String,
+    val requiredDriveNodeId: String? = null,
+    val bypassRouteNodeIds: List<String>,
+    val bypassPowerBusId: String? = null,
+    val isPassivePhysicalBypass: Boolean = true,
+    val independentFromBusId: String,
+    val controlAccess: List<ControlAccessSpec> = emptyList()
+)
+
 data class InfraSolvedState(
     val busStates: Map<String, PowerState>,
     val nodeStates: Map<String, PowerState>,
     val iterationsToConverge: Int
+)
+
+data class SoftLockScenario(
+    val name: String,
+    val offlineBuses: Set<String> = emptySet(),
+    val openBreakers: Set<String> = emptySet(),
+    val floodedBuses: Set<String> = emptySet(),
+    val blockedRouteNodes: Set<String> = emptySet(),
+    val blockedRouteEdges: Set<String> = emptySet()
 )
 
 data class VerticalSoftLockEntry(
@@ -72,8 +108,12 @@ data class VerticalSoftLockEntry(
     val hasManualBypass: Boolean,
     val emergencyOperable: Boolean,
     val trappedSideBreakerReachable: Boolean,
+    val poweredPass: Boolean,
+    val emergencyPass: Boolean,
+    val physicalAccessPass: Boolean,
     val passed: Boolean,
-    val scenario: String
+    val scenario: String,
+    val failureDetail: String = "OK"
 )
 
 data class SoftLockAuditReport(
@@ -81,6 +121,10 @@ data class SoftLockAuditReport(
     val failures: List<VerticalSoftLockEntry>
 ) {
     val allPassed: Boolean get() = failures.isEmpty()
+    val poweredPassCount: Int get() = entries.count { it.poweredPass }
+    val emergencyPassCount: Int get() = entries.count { it.emergencyPass }
+    val physicalAccessPassCount: Int get() = entries.count { it.physicalAccessPass }
+    val softLockPassCount: Int get() = entries.count { it.passed }
 }
 
 class InfrastructureGraph(
@@ -90,6 +134,10 @@ class InfrastructureGraph(
 ) {
     private val nodeById: Map<String, InfraNodeDef> = LinkedHashMap<String, InfraNodeDef>().apply {
         for (n in nodes.sortedBy { it.id }) put(n.id, n)
+    }
+
+    private val busById: Map<String, PowerBusDef> = LinkedHashMap<String, PowerBusDef>().apply {
+        for (b in buses.sortedBy { it.busId }) put(b.busId, b)
     }
 
     /**
@@ -130,7 +178,6 @@ class InfrastructureGraph(
                     continue
                 }
                 if (b.busId in offlineBuses) {
-                    // Check if any non-flooded upstream feeder can hold it on EMERGENCY
                     val hasUpstream = b.primaryFeeds.any { feeder ->
                         val st = busState[feeder]
                         st == PowerState.POWERED || st == PowerState.EMERGENCY
@@ -181,7 +228,7 @@ class InfrastructureGraph(
                 val dst = nodeById[e.toId] ?: continue
                 if (src.type == InfraNodeType.BREAKER && src.id in openBreakers) {
                     if (!e.isEmergencyLink && nodeState[dst.id] == PowerState.POWERED) {
-                        nodeState[dst.id] = if (buses.firstOrNull { it.busId == dst.busId }?.hasEmergencyBackup == true) {
+                        nodeState[dst.id] = if (busById[dst.busId]?.hasEmergencyBackup == true) {
                             PowerState.EMERGENCY
                         } else {
                             PowerState.DARK
@@ -217,33 +264,176 @@ class InfrastructureGraph(
     }
 
     /**
-     * Audits all 6 active vertical bridges across nominal state, every single-bus outage,
-     * and every single-breaker trip. Never permits a permanent soft-lock.
+     * Checks whether [busId] transitively depends on [failedBusId] via primaryFeeds (with cycle guard).
      */
-    fun verifyNoVerticalSoftLock(): SoftLockAuditReport {
+    fun busDependsOn(busId: String, failedBusId: String): Boolean {
+        if (busId == failedBusId) return true
+        val visited = HashSet<String>()
+        val queue = ArrayDeque<String>()
+        queue.addLast(busId)
+        visited.add(busId)
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            val def = busById[cur] ?: continue
+            for (feeder in def.primaryFeeds) {
+                if (feeder == failedBusId) return true
+                if (visited.add(feeder)) queue.addLast(feeder)
+            }
+        }
+        return false
+    }
+
+    /**
+     * Pure-Kotlin BFS reachability across RouteGraph excluding collapsed/restricted/blocked edges
+     * and blocked nodes.
+     */
+    fun computeReachableGraphNodes(
+        startNodeId: String,
+        activeVerticalLinks: List<VerticalConnection>,
+        excludedEdgeIds: Set<String> = emptySet(),
+        blockedNodeIds: Set<String> = emptySet(),
+        allowRestricted: Boolean = true
+    ): Set<String> {
+        if (startNodeId in blockedNodeIds || RouteGraph.getNode(startNodeId) == null) return emptySet()
+        val adj = LinkedHashMap<String, MutableList<String>>()
+        for (n in RouteGraph.nodes) adj[n.id] = ArrayList()
+        for (r in RouteGraph.routes) {
+            if (r.status == RouteStatus.COLLAPSED) continue
+            if (!allowRestricted && r.type == RouteType.RESTRICTED_ACCESS) continue
+            if (r.routeId in excludedEdgeIds) continue
+            if (r.fromNode in blockedNodeIds || r.toNode in blockedNodeIds) continue
+            adj.getValue(r.fromNode).add(r.toNode)
+            adj.getValue(r.toNode).add(r.fromNode)
+        }
+        for (vl in activeVerticalLinks) {
+            if (vl.state != VerticalLinkState.ACTIVE) continue
+            if (vl.id in excludedEdgeIds) continue
+            if (vl.fromNode in blockedNodeIds || vl.toNode in blockedNodeIds) continue
+            adj.getValue(vl.fromNode).add(vl.toNode)
+            adj.getValue(vl.toNode).add(vl.fromNode)
+        }
+        val visited = LinkedHashSet<String>()
+        val q = ArrayDeque<String>()
+        q.addLast(startNodeId)
+        visited.add(startNodeId)
+        while (q.isNotEmpty()) {
+            val cur = q.removeFirst()
+            for (nb in adj.getValue(cur)) {
+                if (visited.add(nb)) q.addLast(nb)
+            }
+        }
+        return visited
+    }
+
+    /**
+     * Audits all active vertical bridges across nominal state, every single-bus outage,
+     * every single-breaker trip, and representative multi-failure/flood scenarios.
+     * Separately reports POWERED_PASS, EMERGENCY_PASS, PHYSICAL_ACCESS_PASS, and SOFTLOCK_PASS.
+     */
+    fun verifyNoVerticalSoftLock(
+        verticalLinks: List<VerticalConnection> = StratumSystem.activeConnections,
+        bypassSpecs: Map<String, VerticalBypassSpec> = defaultBypassSpecs(),
+        scenarios: List<SoftLockScenario> = buildDefaultScenarios()
+    ): SoftLockAuditReport {
         val fullBridgeIds = RouteGraph.analyzeTopology().bridgesFull.filter { it.isVertical }.map { it.edgeId }.toSet()
         val noRestBridgeIds = RouteGraph.findBridgesWithoutRestricted().filter { it.isVertical }.map { it.edgeId }.toSet()
-        val activeLinks = StratumSystem.verticalConnections.filter { it.state == VerticalLinkState.ACTIVE }
-        val breakerIds = nodes.filter { it.type == InfraNodeType.BREAKER }.map { it.id }.sorted()
-        val entries = ArrayList<VerticalSoftLockEntry>()
+        val knownRouteNodes = RouteGraph.nodes.map { it.id }.toSet()
+        val entries = ArrayList<VerticalSoftLockEntry>(scenarios.size * verticalLinks.size)
 
-        // Scenarios: NOMINAL + every single bus failure + every single breaker trip
-        val scenarios = ArrayList<Triple<String, Set<String>, Set<String>>>()
-        scenarios.add(Triple("NOMINAL", emptySet(), emptySet()))
-        for (b in buses.sortedBy { it.busId }) {
-            scenarios.add(Triple("BUS_OFF:${b.busId}", setOf(b.busId), emptySet()))
-        }
-        for (brk in breakerIds) {
-            scenarios.add(Triple("BREAKER_OPEN:$brk", emptySet(), setOf(brk)))
-        }
+        for (sc in scenarios) {
+            val solved = solve(
+                offlineBuses = sc.offlineBuses,
+                openBreakers = sc.openBreakers,
+                floodedBuses = sc.floodedBuses
+            )
+            val failedPrimaryBuses = sc.offlineBuses + sc.floodedBuses
 
-        for ((scenarioName, offBuses, openBrks) in scenarios) {
-            val solved = solve(offlineBuses = offBuses, openBreakers = openBrks)
-            for (vl in activeLinks) {
+            for (vl in verticalLinks) {
+                val spec = bypassSpecs[vl.id]
                 val busSt = solved.busStates[vl.powerBus] ?: PowerState.DARK
-                val emergencyOperable = busSt == PowerState.POWERED || busSt == PowerState.EMERGENCY
-                val sideBreakerReachable = breakerIds.any { it !in openBrks && nodeById[it]?.busId == vl.powerBus }
-                val passed = vl.hasManualBypass || emergencyOperable || sideBreakerReachable
+                val driveSt = spec?.requiredDriveNodeId?.let { solved.nodeStates[it] } ?: busSt
+
+                val poweredPass = busSt == PowerState.POWERED && driveSt == PowerState.POWERED
+                val primaryEmergencyOperable =
+                    (busSt == PowerState.POWERED || busSt == PowerState.EMERGENCY) &&
+                        (driveSt == PowerState.POWERED || driveSt == PowerState.EMERGENCY)
+
+                // Check graph alternate route independent of vl.id and blocked items
+                val reachableFromToWithoutLink = computeReachableGraphNodes(
+                    startNodeId = vl.toNode,
+                    activeVerticalLinks = verticalLinks,
+                    excludedEdgeIds = sc.blockedRouteEdges + vl.id,
+                    blockedNodeIds = sc.blockedRouteNodes,
+                    allowRestricted = true
+                )
+                val alternateGraphRouteExists =
+                    vl.fromNode in reachableFromToWithoutLink || "CENTRAL_METRO_STATION" in reachableFromToWithoutLink
+
+                // Validate explicit manual/emergency bypass strictly — never trust hasManualBypass boolean alone
+                val bypassValid = if (spec != null && spec.bypassRouteNodeIds.size >= 2) {
+                    val endpointsMatch = spec.bypassRouteNodeIds.first() == vl.fromNode &&
+                        spec.bypassRouteNodeIds.last() == vl.toNode
+                    val allNodesExist = spec.bypassRouteNodeIds.all { it in knownRouteNodes }
+                    val unobstructed = spec.bypassRouteNodeIds.none { it in sc.blockedRouteNodes }
+                    val powerOk = if (spec.isPassivePhysicalBypass) {
+                        true
+                    } else {
+                        val bBus = spec.bypassPowerBusId
+                        bBus != null &&
+                            bBus != vl.powerBus &&
+                            bBus !in failedPrimaryBuses &&
+                            !busDependsOn(bBus, vl.powerBus) &&
+                            (solved.busStates[bBus] == PowerState.POWERED || solved.busStates[bBus] == PowerState.EMERGENCY)
+                    }
+                    endpointsMatch && allNodesExist && unobstructed && powerOk && vl.hasManualBypass
+                } else {
+                    false
+                }
+
+                // Physical reachability from the safe hub to entry side
+                val reachableFromHubWithoutLink = computeReachableGraphNodes(
+                    startNodeId = "CENTRAL_METRO_STATION",
+                    activeVerticalLinks = verticalLinks,
+                    excludedEdgeIds = sc.blockedRouteEdges + vl.id,
+                    blockedNodeIds = sc.blockedRouteNodes,
+                    allowRestricted = true
+                )
+                val entryReachableFromHub = vl.fromNode in reachableFromHubWithoutLink
+
+                // Physically reachable recovery control breaker from the trapped/far side (independent of failed bus)
+                val independentBreakerReachable = spec?.controlAccess?.any { ctrl ->
+                    val breakerDef = nodeById[ctrl.breakerId] ?: return@any false
+                    if (breakerDef.type != InfraNodeType.BREAKER) return@any false
+                    if (ctrl.requiresAccessToLink) return@any false
+                    if (ctrl.breakerId in sc.openBreakers) return@any false
+                    if (ctrl.hostNodeId in sc.blockedRouteNodes) return@any false
+                    if (ctrl.hostNodeId !in reachableFromToWithoutLink) return@any false
+                    val feedSt = solved.busStates[ctrl.feedBusId] ?: PowerState.DARK
+                    val independentOfFailure = failedPrimaryBuses.none { failedBus ->
+                        busDependsOn(ctrl.feedBusId, failedBus)
+                    }
+                    val feedAlive = feedSt == PowerState.POWERED || feedSt == PowerState.EMERGENCY
+                    independentOfFailure && feedAlive
+                } ?: false
+
+                val emergencyPass = primaryEmergencyOperable || alternateGraphRouteExists || bypassValid
+                val physicalAccessPass = entryReachableFromHub && (
+                    alternateGraphRouteExists || bypassValid || independentBreakerReachable
+                    )
+                val passed = poweredPass || (emergencyPass && physicalAccessPass)
+
+                val detail = when {
+                    passed -> "OK"
+                    !entryReachableFromHub -> "Entry node ${vl.fromNode} unreachable from CENTRAL_METRO_STATION"
+                    !emergencyPass && vl.hasManualBypass && spec == null ->
+                        "hasManualBypass=true but no physical bypass route spec modeled"
+                    !emergencyPass && vl.hasManualBypass && !bypassValid ->
+                        "Manual bypass route obstructed, disconnected, or dependent on failed bus ${vl.powerBus}"
+                    !emergencyPass -> "Primary bus ${vl.powerBus}=$busSt and no valid emergency route or bypass"
+                    !physicalAccessPass -> "No alternate graph path, unobstructed bypass, or independent reachable breaker from ${vl.toNode}"
+                    else -> "Soft-lock detected"
+                }
+
                 entries.add(
                     VerticalSoftLockEntry(
                         verticalLinkId = vl.id,
@@ -253,15 +443,39 @@ class InfrastructureGraph(
                         isGraphBridgeFull = vl.id in fullBridgeIds,
                         isGraphBridgeNoRestricted = vl.id in noRestBridgeIds,
                         hasManualBypass = vl.hasManualBypass,
-                        emergencyOperable = emergencyOperable,
-                        trappedSideBreakerReachable = sideBreakerReachable,
+                        emergencyOperable = primaryEmergencyOperable,
+                        trappedSideBreakerReachable = independentBreakerReachable,
+                        poweredPass = poweredPass,
+                        emergencyPass = emergencyPass,
+                        physicalAccessPass = physicalAccessPass,
                         passed = passed,
-                        scenario = scenarioName
+                        scenario = sc.name,
+                        failureDetail = detail
                     )
                 )
             }
         }
         return SoftLockAuditReport(entries = entries, failures = entries.filter { !it.passed })
+    }
+
+    fun buildDefaultScenarios(): List<SoftLockScenario> {
+        val scenarios = ArrayList<SoftLockScenario>()
+        scenarios.add(SoftLockScenario("NOMINAL"))
+        for (b in buses.sortedBy { it.busId }) {
+            scenarios.add(SoftLockScenario("BUS_OFF:${b.busId}", offlineBuses = setOf(b.busId)))
+        }
+        val breakerIds = nodes.filter { it.type == InfraNodeType.BREAKER }.map { it.id }.sorted()
+        for (brk in breakerIds) {
+            scenarios.add(SoftLockScenario("BREAKER_OPEN:$brk", openBreakers = setOf(brk)))
+        }
+        // Multi-failure & flood scenarios across active vertical buses
+        for (b in listOf("BUS_SPIRE_SPINE", "BUS_FLOOD_NORTH", "BUS_BUNKER_MAIN", "BUS_IND_VENT", "BUS_BUNKER_RIFT", "BUS_CITY_CORE")) {
+            scenarios.add(SoftLockScenario("BUS_FLOOD:$b", floodedBuses = setOf(b)))
+        }
+        scenarios.add(SoftLockScenario("MULTI:BUS_IND_GEN_OFF+BRK_IND_VENT_OPEN", offlineBuses = setOf("BUS_IND_GEN"), openBreakers = setOf("BRK_IND_VENT")))
+        scenarios.add(SoftLockScenario("MULTI:BUS_HUB_CORE_OFF+BRK_SPIRE_MAIN_OPEN", offlineBuses = setOf("BUS_HUB_CORE"), openBreakers = setOf("BRK_SPIRE_MAIN")))
+        scenarios.add(SoftLockScenario("MULTI:BUS_FLOOD_NORTH_FLOOD+BRK_IND_FEED_OPEN", floodedBuses = setOf("BUS_FLOOD_NORTH"), openBreakers = setOf("BRK_IND_FEED")))
+        return scenarios
     }
 
     companion object {
@@ -278,6 +492,75 @@ class InfrastructureGraph(
             "BUS_BUNKER_RIFT",
             "BUS_ABN_SOUTH",
             "BUS_CITY_CORE"
+        )
+
+        fun defaultBypassSpecs(): Map<String, VerticalBypassSpec> = linkedMapOf(
+            "VL_SPIRE_HOIST" to VerticalBypassSpec(
+                verticalLinkId = "VL_SPIRE_HOIST",
+                requiredDriveNodeId = "ELEV_SPIRE_HOIST",
+                bypassRouteNodeIds = listOf("TRANSIT_SPIRE", "TRANSIT_SPIRE_T4"),
+                bypassPowerBusId = null,
+                isPassivePhysicalBypass = true, // helical inspection galleries alongside hoist cables
+                independentFromBusId = "BUS_SPIRE_SPINE",
+                controlAccess = listOf(
+                    ControlAccessSpec("BRK_SPIRE_MAIN", "TRANSIT_SPIRE", "BUS_SPIRE_SPINE")
+                )
+            ),
+            "VL_RESERVOIR_STAIRS" to VerticalBypassSpec(
+                verticalLinkId = "VL_RESERVOIR_STAIRS",
+                requiredDriveNodeId = null,
+                bypassRouteNodeIds = listOf("RESERVOIR_COMPLEX", "RESERVOIR_T2"),
+                bypassPowerBusId = null,
+                isPassivePhysicalBypass = true, // passive spiral staircase
+                independentFromBusId = "BUS_FLOOD_NORTH",
+                controlAccess = listOf(
+                    ControlAccessSpec("BRK_IND_FEED", "RESERVOIR_COMPLEX", "BUS_IND_GEN")
+                )
+            ),
+            "VL_BUNKER_LIFT" to VerticalBypassSpec(
+                verticalLinkId = "VL_BUNKER_LIFT",
+                requiredDriveNodeId = "ELEV_BUNKER_LIFT",
+                bypassRouteNodeIds = listOf("BUNKER_CORE", "BUNKER_CORE_T4"),
+                bypassPowerBusId = null,
+                isPassivePhysicalBypass = true, // parallel emergency escape stairwell
+                independentFromBusId = "BUS_BUNKER_MAIN",
+                controlAccess = listOf(
+                    ControlAccessSpec("BRK_BUNKER_LAB", "BUNKER_CORE_T4", "BUS_BUNKER_LAB")
+                )
+            ),
+            "VL_VENT_STAIRS" to VerticalBypassSpec(
+                verticalLinkId = "VL_VENT_STAIRS",
+                requiredDriveNodeId = null,
+                bypassRouteNodeIds = listOf("VENT_MEGA_CHIMNEY", "VENT_MEGA_CHIMNEY_T3"),
+                bypassPowerBusId = null,
+                isPassivePhysicalBypass = true, // exterior spiral service stairs
+                independentFromBusId = "BUS_IND_VENT",
+                controlAccess = listOf(
+                    ControlAccessSpec("BRK_IND_VENT", "VENT_MEGA_CHIMNEY", "BUS_IND_VENT")
+                )
+            ),
+            "VL_FAULT_DROP" to VerticalBypassSpec(
+                verticalLinkId = "VL_FAULT_DROP",
+                requiredDriveNodeId = null,
+                bypassRouteNodeIds = listOf("FAULTLINE_CAVERN", "FAULTLINE_CAVERN_T3"),
+                bypassPowerBusId = null,
+                isPassivePhysicalBypass = true, // cantilevered maintenance ladderway inside rift
+                independentFromBusId = "BUS_BUNKER_RIFT",
+                controlAccess = listOf(
+                    ControlAccessSpec("BRK_CITY_SOUTH", "BURIED_CITY_PLAZA", "BUS_CITY_CORE")
+                )
+            ),
+            "VL_CITADEL_RAMPS" to VerticalBypassSpec(
+                verticalLinkId = "VL_CITADEL_RAMPS",
+                requiredDriveNodeId = null,
+                bypassRouteNodeIds = listOf("UNDERGROUND_CITADEL", "UNDERGROUND_CITADEL_T2"),
+                bypassPowerBusId = null,
+                isPassivePhysicalBypass = true, // passive stepped concrete ramps
+                independentFromBusId = "BUS_CITY_CORE",
+                controlAccess = listOf(
+                    ControlAccessSpec("BRK_CITY_SOUTH", "UNDERGROUND_CITADEL", "BUS_CITY_CORE")
+                )
+            )
         )
 
         fun defaultBuses(): List<PowerBusDef> = listOf(

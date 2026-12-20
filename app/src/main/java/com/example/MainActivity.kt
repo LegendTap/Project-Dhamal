@@ -668,13 +668,8 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             }
         }
 
-        // 2. Update World Chunks & Camera-Relative Double->Float Transforms
-        worldChunkManager.update(
-            dt = dt,
-            playerWorldX = playerController.worldX,
-            playerWorldY = playerController.worldY,
-            playerWorldZ = playerController.worldZ
-        )
+        // 2. Update World Chunks, Authoritative Transit Pose & Camera-Relative Transforms
+        worldChunkManager.update(dt = dt, controller = playerController)
 
         // 3. Update Stalker AI & Survival-Horror Threat Feedback
         val stalkerTick = if (!inputBlocked) {
@@ -730,7 +725,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         }
 
         // 4. Apply Camera, Lighting, Stalker/Beacon Renderers, Audio & Remote Player Pool
-        playerController.applyToFilamentCamera(camera, worldChunkManager.currentTrainPose)
+        playerController.applyToFilamentCamera(camera, worldChunkManager.lastAuthoritativeTrainPose)
         lightingRig.update(dt, playerController, worldChunkManager, materialFactory, settingsManager)
         stalkerRenderer.update(
             stalker = stalker,
@@ -750,7 +745,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         )
 
         audioEngine.anomalyIntensity = combinedThreat
-        audioEngine.transitIntensity = if (worldChunkManager.isTransitMode) 1.0f else 0.0f
+        audioEngine.transitIntensity = worldChunkManager.transitController.audioTransitIntensity
         audioEngine.stalkerIntensity = stalkerTick.proximityIntensity
         audioEngine.isStalkerChasing = stalkerTick.currentState == StalkerState.CHASE
 

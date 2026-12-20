@@ -65,14 +65,17 @@ class Phase5A5ReadinessTest {
 
     @Test
     fun testMovedCaveEastWallCollidersAndSwayClearances() {
-        // Actual FirstPersonController.PLAYER_RADIUS = 0.24 m (diameter = 0.48 m).
-        val playerRadius = 0.24
-        val eastWallN = AabbCollider(-1.26, -0.60, -76.0, -36.0, "cave_east_wall_n")
-        val eastWallS = AabbCollider(-1.26, -0.60, 36.0, 76.0, "cave_east_wall_s")
-        val stationNorthW = AabbCollider(-1.80, 17.80, -36.40, -35.70, "station_north_w")
-        val stationSouth = AabbCollider(-1.80, 42.90, 35.80, 36.40, "station_south")
-        val platformEdge1 = AabbCollider(-1.82, -1.48, -36.20, -16.87, "platform_edge_1")
-        val platformEdge5 = AabbCollider(-1.82, -1.48, 16.87, 36.20, "platform_edge_5")
+        val playerRadius = com.example.player.FirstPersonController.PLAYER_RADIUS
+        val spec = com.example.world.StationGeometryLayout.buildCentralMetroSpec(
+            com.example.world.WorldChunkManager.DOORWAY_BAYS_Z
+        )
+        val byTag = spec.staticColliders.associateBy { it.tag }
+        val eastWallN = byTag.getValue("cave_east_wall_n")
+        val eastWallS = byTag.getValue("cave_east_wall_s")
+        val stationNorthW = byTag.getValue("station_north_w")
+        val stationSouth = byTag.getValue("station_south")
+        val platformEdge1 = byTag.getValue("platform_edge_1")
+        val platformEdge5 = byTag.getValue("platform_edge_5")
 
         // Shifted walls must NOT overlap the train swept volume (including peak sway)
         assertFalse(TransitController.overlapsTrainSweptVolume(eastWallN))
@@ -82,7 +85,7 @@ class Phase5A5ReadinessTest {
         // worst-case peak sway east clearance = 0.502 m, west clearance = 4.562 m.
         val dockedClearance = TransitController.computeWallClearanceForPose(0f, 0.0)
         assertEquals(0.515, dockedClearance.clearanceXEast, 1e-3)
-        assertTrue(dockedClearance.clearanceXEast > playerRadius * 2.0) // honest measurement
+        assertTrue(dockedClearance.clearanceXEast > playerRadius * 2.0)
         val peakSwayEast = TransitController.computeWallClearanceForPose(TransitController.MAX_SWAY_PEAK_X, -30.0)
         val peakSwayWest = TransitController.computeWallClearanceForPose(-TransitController.MAX_SWAY_PEAK_X, -30.0)
         assertTrue("Peak sway east clearance (${peakSwayEast.clearanceXEast}) must stay positive", peakSwayEast.clearanceXEast > 0.49)

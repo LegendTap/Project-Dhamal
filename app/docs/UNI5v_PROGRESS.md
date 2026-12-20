@@ -6,16 +6,18 @@
 |---|---|---|
 | Phase 0 — Train & Wall Fix | DONE (device QA pending) | East cave wall/piers/portal columns shifted outward (`>= 0.50 m` clearance at peak sway); monotonic forward-only `60.0 m` (`5 × 12.0 m`) period-locked cave-loop wrap with repeating scrolling cave sleeve hiding station during `CRUISE`/`STAGING`/wrap; `Object_10`/`Object_11` restored to `maskThreshold=0.78f` + polygon offset `(0,0)` so windows stay see-through; swept AABB overlap check; POS DBG-only clearance readout |
 | Phase 5A — Foundation & Asset Governance | DONE | `ASSET_ALLOWLIST.json` + `AssetAllowlistTest`; `PortabilityGateTest` asset-isolation locks; `docs/ASSET_PIPELINE.md`; `SubwayCarAssetCache` deprecation fix + SHA-256 timing; `SubwayCarAssetCacheTest` (Robolectric); expanded `InfrastructureGraphTest` |
-| Phase 5B — Next | PENDING | Ready to start (also consider registering `BUS_IND_VENT` in `InfrastructureGraph.defaultBuses()` — currently unmodeled, passes soft-lock audit solely via `manualBypass=true`) |
+| Pre-5B Corrective Pass | DONE (device QA pending) | Destination-specific vertical connection resolution (`TransitController.kt` + `VerticalRouteIntegrityTest.kt`); graph-backed soft-lock audit separating `POWERED_PASS`/`EMERGENCY_PASS`/`PHYSICAL_ACCESS_PASS`/`SOFTLOCK_PASS` (`InfrastructureGraph.kt`, 174 scenarios, 0 failures); single-source `StationGeometryLayout.kt` + `StationGeometryAuditTest.kt`; authoritative `TrainPose` wrap continuity & diagnostics (`TransitWrapTelemetry.kt`, `FirstPersonController.kt`, `WorldChunkManager.kt`, `MainActivity.kt`, `TransitWrapContinuityTest.kt`) |
+| Phase 5B — Next | PENDING | Waiting for user authorization after corrective pass review |
 
 ## Verified Baseline & Gate Output
 
-- **Unit Tests**: `TEST_CLASSES=19 TESTS=68 FAILURES=0 ERRORS=0 SKIPPED=0` (`./gradlew :app:testDebugUnitTest`)
-- **Debug APK**: `app/build/outputs/apk/debug/app-debug.apk`
+- **Unit Tests (`--rerun-tasks --no-daemon`)**: `TEST_CLASSES=26 TESTS=112 FAILURES=0 ERRORS=0 SKIPPED=0` (`BUILD SUCCESSFUL in 1m 12s`, 33/33 tasks executed)
+- **Debug APK (`:app:assembleDebug --no-daemon`)**: `app/build/outputs/apk/debug/app-debug.apk` (`95,738,422` B, `BUILD SUCCESSFUL in 20s`)
 - **Atlas Validator**: `python3 tools/validate_atlas.py` -> `VALIDATION_ERRORS=0`, `STATUS=PASS`
-- **Landmark AABB Min Gap**: `230.76 m` (`dx=128.0`, `dz=192.0`) between `SUNKEN_WATER_CONTROL` and `SUBMERGED_FREIGHT_PORT` (21/21 landmarks parsed)
-- **File Sizes**: `WorldChunkManager.kt` = `881` lines (`<= 900`), `ChunkLayoutGenerator.kt` = `766` lines (unchanged)
-- **Cache Test**: `GLB=18MB L=2 R=1 T=1 F=0 SHA=59ms`
+- **Landmark AABB Min Gap**: `230.8 m` between `SUNKEN_WATER_CONTROL` and `SUBMERGED_FREIGHT_PORT` (21/21 landmarks parsed)
+- **File Sizes**: `WorldChunkManager.kt` = `882` lines (`<= 900`), `ChunkLayoutGenerator.kt` = `766` lines (unchanged)
+- **Infra Audit**: `total=174 POWERED_PASS=153 EMERGENCY_PASS=174 PHYSICAL_ACCESS_PASS=174 SOFTLOCK_PASS=174 FAILURES=0`
+- **Cache Test**: `GLB=18MB L=2 R=1 T=1 F=0 SHA=58ms`
 - **Runtime Mode**: `BLUEPRINT` (`ChunkLayoutGenerator.generateChunkLayout(coord, worldSeed, worldBlueprint, currentTier)`, `eagerRasterAllTiers = false`)
 
 ## Protected SHA-256 Verification (All Byte-Identical)
