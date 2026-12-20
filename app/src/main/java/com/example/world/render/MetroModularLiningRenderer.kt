@@ -24,8 +24,6 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.Locale
-import kotlin.math.floor
-import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 
@@ -153,6 +151,7 @@ class MetroModularLiningRenderer(
             val floorMat = createMappedInstance(
                 material = pbrMat,
                 name = "MetroFloorMattePbr",
+                texIdPrefix = "suelo_modular",
                 texBytes = floorTexBytes,
                 preset = MetroLiningMaterialPresets.FLOOR
             )
@@ -161,6 +160,7 @@ class MetroModularLiningRenderer(
             val wallAccentMat = createMappedInstance(
                 material = pbrMat,
                 name = "MetroWallAccentMattePbr",
+                texIdPrefix = "paredes_modulares",
                 texBytes = wallAccentTexBytes,
                 preset = MetroLiningMaterialPresets.WALL_ACCENT
             )
@@ -337,139 +337,254 @@ class MetroModularLiningRenderer(
         return Material.Builder().payload(pkg.buffer, pkg.buffer.remaining()).build(engine)
     }
 
+    private data class UploadedTexture(
+        val texture: Texture,
+        val hasMipmaps: Boolean
+    )
+
     private fun createMappedInstance(
         material: Material,
         name: String,
+        texIdPrefix: String,
         texBytes: ExtractedGlbMaterialTextures,
         preset: MetroLiningMaterialPreset
     ): MaterialInstance {
-        val albedoTex = uploadJpegTexture(texBytes.baseColorJpeg, srgb = true)
-        val normalTex = texBytes.normalJpeg?.let { uploadJpegTexture(it, srgb = false) }
-            ?: uploadFlatNormalTexture()
+        val albedo = uploadJpegTexture(
+            texId = "${texIdPrefix}_base_color",
+            bytes = texBytes.baseColorJpeg,
+            srgb = true,
+            wrapRepeat = preset.wrapRepeat
+        )
+        val normal = texBytes.normalJpeg?.let {
+            uploadJpegTexture(
+                texId = "${texIdPrefix}_normal",
+                bytes = it,
+                srgb = false,
+                wrapRepeat = preset.wrapRepeat
+            )
+        } ?: uploadFlatNormalTexture()
 
         val wrap = if (preset.wrapRepeat) TextureSampler.WrapMode.REPEAT else TextureSampler.WrapMode.CLAMP_TO_EDGE
-        val sampler = TextureSampler(
-            TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR,
+        val albedoSampler = TextureSampler(
+            if (albedo.hasMipmaps) TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR else TextureSampler.MinFilter.LINEAR,
             TextureSampler.MagFilter.LINEAR,
             wrap
         )
-        return material.createInstance(name).apply {
-            setParameter("albedoMap", albedoTex, sampler)
-            setParameter("normalMap", normalTex, sampler)
-            setParameter("roughnessVal", preset.roughness)
-            setParameter("reflectanceVal", preset.reflectance)
-            setParameter("normalScale", preset.normalScale)
+        val normalSampler = TextureSampler(
+            if (normal.hasMipmaps) TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR else TextureSampler.MinFilter.LINEAR,
+            TextureSampler.MagFilter.LINEAR,
+            wrap
+        )
+        val inst = material.createInstance(name)
+        try {
+            inst.setParameter("albedoMap", albedo.texture, albedoSampler)
+            inst.setParameter("normalMap", normal.texture, normalSampler)
+            inst.setParameter("roughnessVal", preset.roughness)
+            inst.setParameter("reflectanceVal", preset.reflectance)
+            inst.setParameter("normalScale", preset.normalScale)
+            return inst
+        } catch (err: Throwable) {
+            engine.destroyMaterialInstance(inst)
+            throw err
         }
     }
 
-    private fun uploadJpegTexture(bytes: ByteArray, srgb: Boolean): Texture {
+    private fun toFilamentFormat(fmt: LiningInternalFormat): Texture.InternalFormat = when (fmt) {
+        LiningInternalFormat.SRGB8_A8 -> Texture.InternalFormat.SRGB8_A8
+        LiningInternalFormat.RGBA8 -> Texture.InternalFormat.RGBA8
+    }
+
+    private fun uploadJpegTexture(
+        texId: String,
+        bytes: ByteArray,
+        srgb: Boolean,
+        wrapRepeat: Boolean
+    ): UploadedTexture {
         val opts = BitmapFactory.Options().apply {
             inPreferredConfig = Bitmap.Config.ARGB_8888
             inScaled = false
+            inPremultiplied = false
         }
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-            ?: error("BitmapFactory failed decoding embedded JPEG (${bytes.size} B)")
-        val maxDim = max(bitmap.width, bitmap.height)
-        val mipLevels = (floor(ln(maxDim.toDouble()) / ln(2.0)).toInt() + 1).coerceAtLeast(1)
-        val format = if (srgb) Texture.InternalFormat.SRGB8_A8 else Texture.InternalFormat.RGBA8
+            ?: error("BitmapFactory failed decoding $texId JPEG (${bytes.size} B)")
+        try {
+            val mipSpec = MetroLiningTextureSpecs.forUploadedTexture(
+                id = texId,
+                width = bitmap.width,
+                height = bitmap.height,
+                srgb = srgb,
+                wrapRepeat = wrapRepeat,
+                generateMipmaps = true
+            )
+            val filamentFormat = toFilamentFormat(mipSpec.internalFormat)
+            val formatMipmappable = Texture.isTextureFormatMipmappable(engine, filamentFormat)
 
-        val tex = Texture.Builder()
-            .width(bitmap.width)
-            .height(bitmap.height)
-            .levels(mipLevels)
-            .sampler(Texture.Sampler.SAMPLER_2D)
-            .format(format)
-            .build(engine)
-        TextureHelper.setBitmap(engine, tex, 0, bitmap)
-        tex.generateMipmaps(engine)
-        bitmap.recycle()
-        texturesToDestroy.add(tex)
-        return tex
+            if (formatMipmappable) {
+                var tex: Texture? = null
+                try {
+                    tex = Texture.Builder()
+                        .name(mipSpec.id)
+                        .width(mipSpec.width)
+                        .height(mipSpec.height)
+                        .levels(mipSpec.levels)
+                        .sampler(Texture.Sampler.SAMPLER_2D)
+                        .format(filamentFormat)
+                        .usage(mipSpec.usageFlags)
+                        .build(engine)
+                    TextureHelper.setBitmap(engine, tex, 0, bitmap)
+                    tex.generateMipmaps(engine)
+                    texturesToDestroy.add(tex)
+                    Log.i(
+                        TAG,
+                        "Uploaded $texId ${mipSpec.width}x${mipSpec.height} fmt=${mipSpec.internalFormat} " +
+                            "usage=0x${mipSpec.usageFlags.toString(16)} levels=${mipSpec.levels} wrap=${mipSpec.wrapMode}"
+                    )
+                    return UploadedTexture(tex, hasMipmaps = true)
+                } catch (err: Throwable) {
+                    tex?.let { engine.destroyTexture(it) }
+                    Log.w(
+                        TAG,
+                        "Mipmap upload failed for $texId (${mipSpec.width}x${mipSpec.height}, wrap=${mipSpec.wrapMode}, " +
+                            "fmt=${mipSpec.internalFormat}); falling back to levels(1): ${err.message}"
+                    )
+                }
+            } else {
+                Log.w(
+                    TAG,
+                    "Format ${mipSpec.internalFormat} not mipmappable for $texId on backend=${engine.backend}; " +
+                        "falling back to levels(1)"
+                )
+            }
+
+            val baseSpec = MetroLiningTextureSpecs.forUploadedTexture(
+                id = texId,
+                width = bitmap.width,
+                height = bitmap.height,
+                srgb = srgb,
+                wrapRepeat = wrapRepeat,
+                generateMipmaps = false
+            )
+            val fallbackTex = Texture.Builder()
+                .name("${baseSpec.id}_nomip")
+                .width(baseSpec.width)
+                .height(baseSpec.height)
+                .levels(baseSpec.levels)
+                .sampler(Texture.Sampler.SAMPLER_2D)
+                .format(toFilamentFormat(baseSpec.internalFormat))
+                .usage(baseSpec.usageFlags)
+                .build(engine)
+            texturesToDestroy.add(fallbackTex)
+            TextureHelper.setBitmap(engine, fallbackTex, 0, bitmap)
+            return UploadedTexture(fallbackTex, hasMipmaps = false)
+        } finally {
+            if (!bitmap.isRecycled) bitmap.recycle()
+        }
     }
 
-    private fun uploadFlatNormalTexture(): Texture {
+    private fun uploadFlatNormalTexture(): UploadedTexture {
         val buf = ByteBuffer.allocateDirect(4).apply {
             put(128.toByte()).put(128.toByte()).put(255.toByte()).put(255.toByte())
             flip()
         }
         val tex = Texture.Builder()
+            .name("metro_flat_normal_1x1")
             .width(1).height(1).levels(1)
             .sampler(Texture.Sampler.SAMPLER_2D)
             .format(Texture.InternalFormat.RGBA8)
+            .usage(FilamentTextureUsageFlags.DEFAULT)
             .build(engine)
-        tex.setImage(engine, 0, Texture.PixelBufferDescriptor(buf, Texture.Format.RGBA, Texture.Type.UBYTE))
         texturesToDestroy.add(tex)
-        return tex
+        tex.setImage(engine, 0, Texture.PixelBufferDescriptor(buf, Texture.Format.RGBA, Texture.Type.UBYTE, 1, null, null))
+        return UploadedTexture(tex, hasMipmaps = false)
     }
 
-    private fun loadWallPlainMaterial(): MaterialInstance? = runCatching {
-        val bytes = assetManager.open(MetroModularLiningLayout.WALL_PLAIN_TEXTURE_PATH).use { it.readBytes() }
-        if (bytes.size != MetroModularLiningLayout.WALL_PLAIN_EXPECTED_BYTES) {
-            error("wall_plain.jpg size mismatch: got=${bytes.size} expected=${MetroModularLiningLayout.WALL_PLAIN_EXPECTED_BYTES}")
-        }
-        val sha = MessageDigest.getInstance("SHA-256")
-            .digest(bytes)
-            .joinToString("") { "%02x".format(Locale.ROOT, it) }
-        if (sha != MetroModularLiningLayout.WALL_PLAIN_EXPECTED_SHA256) {
-            error("wall_plain.jpg SHA-256 mismatch: got=$sha")
-        }
+    private fun loadWallPlainMaterial(): MaterialInstance? {
+        var uploadedTex: Texture? = null
+        var compiledMat: Material? = null
+        var createdInst: MaterialInstance? = null
+        return runCatching {
+            val bytes = assetManager.open(MetroModularLiningLayout.WALL_PLAIN_TEXTURE_PATH).use { it.readBytes() }
+            if (bytes.size != MetroModularLiningLayout.WALL_PLAIN_EXPECTED_BYTES) {
+                error("wall_plain.jpg size mismatch: got=${bytes.size} expected=${MetroModularLiningLayout.WALL_PLAIN_EXPECTED_BYTES}")
+            }
+            val sha = MessageDigest.getInstance("SHA-256")
+                .digest(bytes)
+                .joinToString("") { "%02x".format(Locale.ROOT, it) }
+            if (sha != MetroModularLiningLayout.WALL_PLAIN_EXPECTED_SHA256) {
+                error("wall_plain.jpg SHA-256 mismatch: got=$sha")
+            }
 
-        val tex = uploadJpegTexture(bytes, srgb = true)
-        val preset = MetroLiningMaterialPresets.WALL_PLAIN
-        val targetApi = when (engine.backend) {
-            Engine.Backend.VULKAN -> MaterialBuilder.TargetApi.VULKAN
-            else -> MaterialBuilder.TargetApi.OPENGL
-        }
-        val pkg = MaterialBuilder()
-            .name("WallPlainSeamless")
-            .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
-            .shading(MaterialBuilder.Shading.LIT)
-            .platform(MaterialBuilder.Platform.MOBILE)
-            .targetApi(targetApi)
-            .optimization(MaterialBuilder.Optimization.NONE)
-            .require(MaterialBuilder.VertexAttribute.UV0)
-            .samplerParameter(
-                MaterialBuilder.SamplerType.SAMPLER_2D,
-                MaterialBuilder.SamplerFormat.FLOAT,
-                MaterialBuilder.ParameterPrecision.DEFAULT,
-                "albedoMap"
+            val uploaded = uploadJpegTexture(
+                texId = "wall_plain_base_color",
+                bytes = bytes,
+                srgb = true,
+                wrapRepeat = true
             )
-            .material(
-                """
-                void material(inout MaterialInputs material) {
-                    prepareMaterial(material);
-                    vec3 col = texture(materialParams_albedoMap, getUV0()).rgb;
-                    material.baseColor = vec4(col, 1.0);
-                    material.metallic = 0.0;
-                    material.roughness = ${preset.roughness};
-                    material.reflectance = ${preset.reflectance};
-                }
-                """.trimIndent()
+            uploadedTex = uploaded.texture
+            val preset = MetroLiningMaterialPresets.WALL_PLAIN
+            val targetApi = when (engine.backend) {
+                Engine.Backend.VULKAN -> MaterialBuilder.TargetApi.VULKAN
+                else -> MaterialBuilder.TargetApi.OPENGL
+            }
+            val pkg = MaterialBuilder()
+                .name("WallPlainSeamless")
+                .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
+                .shading(MaterialBuilder.Shading.LIT)
+                .platform(MaterialBuilder.Platform.MOBILE)
+                .targetApi(targetApi)
+                .optimization(MaterialBuilder.Optimization.NONE)
+                .require(MaterialBuilder.VertexAttribute.UV0)
+                .samplerParameter(
+                    MaterialBuilder.SamplerType.SAMPLER_2D,
+                    MaterialBuilder.SamplerFormat.FLOAT,
+                    MaterialBuilder.ParameterPrecision.DEFAULT,
+                    "albedoMap"
+                )
+                .material(
+                    """
+                    void material(inout MaterialInputs material) {
+                        prepareMaterial(material);
+                        vec3 col = texture(materialParams_albedoMap, getUV0()).rgb;
+                        material.baseColor = vec4(col, 1.0);
+                        material.metallic = 0.0;
+                        material.roughness = ${preset.roughness};
+                        material.reflectance = ${preset.reflectance};
+                    }
+                    """.trimIndent()
+                )
+                .build()
+            check(pkg.isValid) { "Failed compiling WallPlainSeamless material" }
+
+            compiledMat = Material.Builder().payload(pkg.buffer, pkg.buffer.remaining()).build(engine)
+            createdInst = compiledMat.createInstance("WallPlainSeamlessInst")
+            val sampler = TextureSampler(
+                if (uploaded.hasMipmaps) TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR else TextureSampler.MinFilter.LINEAR,
+                TextureSampler.MagFilter.LINEAR,
+                TextureSampler.WrapMode.REPEAT
             )
-            .build()
-        check(pkg.isValid) { "Failed compiling WallPlainSeamless material" }
+            createdInst.setParameter("albedoMap", uploaded.texture, sampler)
 
-        val mat = Material.Builder().payload(pkg.buffer, pkg.buffer.remaining()).build(engine)
-        val inst = mat.createInstance("WallPlainSeamlessInst")
-        val sampler = TextureSampler(
-            TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR,
-            TextureSampler.MagFilter.LINEAR,
-            TextureSampler.WrapMode.REPEAT
-        )
-        inst.setParameter("albedoMap", tex, sampler)
-
-        wallPlainMaterial = mat
-        wallPlainMaterialInstance = inst
-        inst
-    }.getOrElse { err ->
-        Log.e(TAG, "Failed loading WALL_PLAIN texture, continuing without WALL_PLAIN: ${err.message}", err)
-        null
+            wallPlainMaterial = compiledMat
+            wallPlainMaterialInstance = createdInst
+            createdInst
+        }.getOrElse { err ->
+            createdInst?.let { engine.destroyMaterialInstance(it) }
+            compiledMat?.let { engine.destroyMaterial(it) }
+            uploadedTex?.let { tex ->
+                if (texturesToDestroy.remove(tex)) engine.destroyTexture(tex)
+            }
+            Log.e(TAG, "Failed loading WALL_PLAIN texture, continuing without WALL_PLAIN: ${err.message}", err)
+            null
+        }
     }
 
     fun setLiningEnabled(enabled: Boolean): Boolean {
         liningEnabled = enabled
         if (enabled && (builtForEngineGeneration != engineGeneration || snapshot.status != "OK")) {
+            destroyEntitiesAndMaterialsOnly()
+            builtForEngineGeneration = -1L
             loadAttempted = false
+            snapshot = snapshot.copy(status = "LOADING", error = null)
             buildAndAttachForCurrentEngine(initiallyVisible = !hiddenForCruise)
         } else {
             syncAttachment()
@@ -525,16 +640,23 @@ class MetroModularLiningRenderer(
         receiveShadows: Boolean
     ): WorldRenderEntity {
         val entity = EntityManager.get().create()
-        RenderableManager.Builder(1)
-            .boundingBox(mesh.boundingBox)
-            .geometry(0, RenderableManager.PrimitiveType.TRIANGLES, mesh.vertexBuffer, mesh.indexBuffer, 0, mesh.indexCount)
-            .material(0, material)
-            .castShadows(castShadows)
-            .receiveShadows(receiveShadows)
-            .build(engine, entity)
-        val item = WorldRenderEntity(entity, mesh, 0.0, 0.0, 0.0, castShadows)
-        liningEntities.add(item)
-        return item
+        try {
+            RenderableManager.Builder(1)
+                .boundingBox(mesh.boundingBox)
+                .geometry(0, RenderableManager.PrimitiveType.TRIANGLES, mesh.vertexBuffer, mesh.indexBuffer, 0, mesh.indexCount)
+                .material(0, material)
+                .castShadows(castShadows)
+                .receiveShadows(receiveShadows)
+                .build(engine, entity)
+            val item = WorldRenderEntity(entity, mesh, 0.0, 0.0, 0.0, castShadows)
+            liningEntities.add(item)
+            return item
+        } catch (err: Throwable) {
+            engine.destroyEntity(entity)
+            EntityManager.get().destroy(entity)
+            mesh.destroy(engine)
+            throw err
+        }
     }
 
     private fun uploadQuads(quads: List<LiningQuadSpec>): GeneratedMesh {
@@ -582,15 +704,22 @@ class MetroModularLiningRenderer(
             .attribute(VertexBuffer.VertexAttribute.TANGENTS, 1, VertexBuffer.AttributeType.FLOAT4, 0, 16)
             .attribute(VertexBuffer.VertexAttribute.UV0, 2, VertexBuffer.AttributeType.FLOAT2, 0, 8)
             .build(engine)
-        vb.setBufferAt(engine, 0, posBuf)
-        vb.setBufferAt(engine, 1, tanBuf)
-        vb.setBufferAt(engine, 2, uvBuf)
+        var ib: IndexBuffer? = null
+        try {
+            vb.setBufferAt(engine, 0, posBuf)
+            vb.setBufferAt(engine, 1, tanBuf)
+            vb.setBufferAt(engine, 2, uvBuf)
 
-        val ib = IndexBuffer.Builder()
-            .indexCount(idxCount)
-            .bufferType(IndexBuffer.Builder.IndexType.UINT)
-            .build(engine)
-        ib.setBuffer(engine, idxBuf)
+            ib = IndexBuffer.Builder()
+                .indexCount(idxCount)
+                .bufferType(IndexBuffer.Builder.IndexType.UINT)
+                .build(engine)
+            ib.setBuffer(engine, idxBuf)
+        } catch (err: Throwable) {
+            ib?.let { engine.destroyIndexBuffer(it) }
+            engine.destroyVertexBuffer(vb)
+            throw err
+        }
 
         val cx = (minX + maxX) * 0.5f
         val cy = (minY + maxY) * 0.5f

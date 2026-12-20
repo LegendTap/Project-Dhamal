@@ -3,10 +3,14 @@ package com.example
 import com.example.world.StationGeometryLayout
 import com.example.world.TransitController
 import com.example.world.WorldChunkManager
+import com.example.world.render.FilamentTextureUsageFlags
 import com.example.world.render.FloorLiningLifecycleState
 import com.example.world.render.FloorVisibilityPolicy
+import com.example.world.render.LiningInternalFormat
+import com.example.world.render.LiningWrapMode
 import com.example.world.render.MetroLiningMaterialPresets
 import com.example.world.render.MetroLiningTangentMath
+import com.example.world.render.MetroLiningTextureSpecs
 import com.example.world.render.MetroLiningVertexLayout
 import com.example.world.render.MetroModularAssetCache
 import com.example.world.render.MetroModularGlbTextureExtractor
@@ -232,6 +236,59 @@ class MetroModularHotfixTest {
         assertEquals(0.032f, southSign.pixelSizeM, 1e-5f)
         val signBottom = southSign.y - (7 * southSign.pixelSizeM) * 0.5
         assertTrue("SOUTH SEALED bottom ($signBottom) must clear 3.80 m shutter collar", signBottom >= 3.80)
+    }
+
+    @Test
+    fun testTextureUploadSpecsEnforceGenMipmappableFormatsAndFallback() {
+        val specs = MetroLiningTextureSpecs.ALL_FIVE_TEXTURES
+        assertEquals(5, specs.size)
+
+        for (spec in specs) {
+            if (spec.generateMipmaps) {
+                assertTrue(
+                    "${spec.id} must set GEN_MIPMAPPABLE (0x200)",
+                    (spec.usageFlags and FilamentTextureUsageFlags.GEN_MIPMAPPABLE) != 0
+                )
+                assertTrue(
+                    "${spec.id} must include UPLOADABLE and SAMPLEABLE",
+                    (spec.usageFlags and FilamentTextureUsageFlags.DEFAULT) == FilamentTextureUsageFlags.DEFAULT
+                )
+                assertTrue("${spec.id} must allocate levels > 1", spec.levels > 1)
+                assertEquals(FilamentTextureUsageFlags.DEFAULT_MIPMAPPABLE, spec.usageFlags)
+            }
+            if (spec.id.contains("base_color")) {
+                assertEquals("${spec.id} albedo must be SRGB8_A8", LiningInternalFormat.SRGB8_A8, spec.internalFormat)
+            } else if (spec.id.contains("normal")) {
+                assertEquals("${spec.id} normal must be linear RGBA8", LiningInternalFormat.RGBA8, spec.internalFormat)
+            }
+        }
+
+        val byId = specs.associateBy { it.id }
+        assertEquals(11, byId.getValue("suelo_modular_base_color").levels)
+        assertEquals(11, byId.getValue("suelo_modular_normal").levels)
+        assertEquals(10, byId.getValue("paredes_modulares_base_color").levels)
+        assertEquals(10, byId.getValue("paredes_modulares_normal").levels)
+
+        val wallPlain = byId.getValue("wall_plain_base_color")
+        assertEquals(316, wallPlain.width)
+        assertEquals(1064, wallPlain.height)
+        assertEquals(11, wallPlain.levels)
+        assertEquals(LiningInternalFormat.SRGB8_A8, wallPlain.internalFormat)
+        assertEquals(LiningWrapMode.REPEAT, wallPlain.wrapMode)
+
+        // Safe fallback spec disables mip generation cleanly without requesting GEN_MIPMAPPABLE
+        val fallback = MetroLiningTextureSpecs.forUploadedTexture(
+            id = "wall_plain_base_color",
+            width = 316,
+            height = 1064,
+            srgb = true,
+            wrapRepeat = true,
+            generateMipmaps = false
+        )
+        assertEquals(1, fallback.levels)
+        assertEquals(FilamentTextureUsageFlags.DEFAULT, fallback.usageFlags)
+        assertEquals(0, fallback.usageFlags and FilamentTextureUsageFlags.GEN_MIPMAPPABLE)
+        assertFalse(fallback.generateMipmaps)
     }
 
     private fun assertJpegSoi(bytes: ByteArray) {

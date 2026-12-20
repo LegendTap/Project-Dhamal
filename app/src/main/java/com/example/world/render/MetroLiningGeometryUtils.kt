@@ -183,3 +183,76 @@ object FloorVisibilityPolicy {
         )
     }
 }
+
+/**
+ * Pure-Kotlin mirror of Filament 1.82.0 `Texture.Usage` bitmasks (verified via `javap` on
+ * `filament-android-1.82.0-api.jar`) so JVM tests enforce mipmap usage preconditions directly.
+ */
+object FilamentTextureUsageFlags {
+    const val COLOR_ATTACHMENT = 1
+    const val UPLOADABLE = 8
+    const val SAMPLEABLE = 16
+    const val DEFAULT = UPLOADABLE or SAMPLEABLE // 24
+    const val GEN_MIPMAPPABLE = 512 // 0x200
+    const val DEFAULT_MIPMAPPABLE = DEFAULT or GEN_MIPMAPPABLE // 536
+}
+
+enum class LiningInternalFormat {
+    SRGB8_A8,
+    RGBA8
+}
+
+enum class LiningWrapMode {
+    CLAMP_TO_EDGE,
+    REPEAT
+}
+
+data class TextureUploadSpec(
+    val id: String,
+    val width: Int,
+    val height: Int,
+    val usageFlags: Int,
+    val levels: Int,
+    val internalFormat: LiningInternalFormat,
+    val wrapMode: LiningWrapMode,
+    val generateMipmaps: Boolean
+)
+
+object MetroLiningTextureSpecs {
+    fun computeFullMipLevels(width: Int, height: Int): Int {
+        var dim = maxOf(width, height).coerceAtLeast(1)
+        var levels = 1
+        while (dim > 1) {
+            dim = dim ushr 1
+            levels++
+        }
+        return levels
+    }
+
+    fun forUploadedTexture(
+        id: String,
+        width: Int,
+        height: Int,
+        srgb: Boolean,
+        wrapRepeat: Boolean,
+        generateMipmaps: Boolean = true
+    ): TextureUploadSpec = TextureUploadSpec(
+        id = id,
+        width = width,
+        height = height,
+        usageFlags = if (generateMipmaps) FilamentTextureUsageFlags.DEFAULT_MIPMAPPABLE else FilamentTextureUsageFlags.DEFAULT,
+        levels = if (generateMipmaps) computeFullMipLevels(width, height) else 1,
+        internalFormat = if (srgb) LiningInternalFormat.SRGB8_A8 else LiningInternalFormat.RGBA8,
+        wrapMode = if (wrapRepeat) LiningWrapMode.REPEAT else LiningWrapMode.CLAMP_TO_EDGE,
+        generateMipmaps = generateMipmaps
+    )
+
+    val ALL_FIVE_TEXTURES: List<TextureUploadSpec> = listOf(
+        forUploadedTexture("suelo_modular_base_color", 1024, 1024, srgb = true, wrapRepeat = false),
+        forUploadedTexture("suelo_modular_normal", 1024, 1024, srgb = false, wrapRepeat = false),
+        forUploadedTexture("paredes_modulares_base_color", 512, 512, srgb = true, wrapRepeat = false),
+        forUploadedTexture("paredes_modulares_normal", 512, 512, srgb = false, wrapRepeat = false),
+        forUploadedTexture("wall_plain_base_color", 316, 1064, srgb = true, wrapRepeat = true)
+    )
+}
+
