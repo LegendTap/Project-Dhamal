@@ -4,6 +4,7 @@ import com.example.player.FirstPersonController
 import com.example.world.ChunkLayoutGenerator
 import com.example.world.DistrictType
 import com.example.world.WorldChunkManager
+import com.example.world.render.TrainExteriorFixPolicy
 import com.google.android.filament.ColorGrading
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
@@ -29,6 +30,7 @@ class LightingRig(
     private val toneMapper = ToneMapper.ACES()
 
     private val pointLightPool = IntArray(POOL_SIZE)
+    private val platformTrainFixtureEntities = IntArray(TrainExteriorFixPolicy.PLATFORM_FIXTURE_LIGHTS.size)
     private val lightFlickerSeeds = FloatArray(POOL_SIZE) { idx -> (idx + 1) * 1.73f }
     private val assignedAnchors = arrayOfNulls<LightCandidate>(POOL_SIZE)
 
@@ -119,6 +121,22 @@ class LightingRig(
             pointLightPool[i] = entity
         }
 
+        // Dedicated platform-fixture SPOT lights reserved OUTSIDE pointLightPool so LOW preset keeps them active.
+        TrainExteriorFixPolicy.PLATFORM_FIXTURE_LIGHTS.forEachIndexed { idx, spec ->
+            val entity = EntityManager.get().create()
+            LightManager.Builder(LightManager.Type.SPOT)
+                .color(spec.colorR, spec.colorG, spec.colorB)
+                .intensity(spec.intensity)
+                .falloff(spec.falloffM)
+                .position(spec.worldX.toFloat(), spec.worldY.toFloat(), spec.worldZ.toFloat())
+                .direction(spec.dirX, spec.dirY, spec.dirZ)
+                .spotLightCone(spec.innerConeRad, spec.outerConeRad)
+                .castShadows(false)
+                .build(engine, entity)
+            scene.addEntity(entity)
+            platformTrainFixtureEntities[idx] = entity
+        }
+
         updateColorGrading(exposure = 0.0f, contrast = 1.06f, saturation = 0.88f)
     }
 
@@ -132,7 +150,8 @@ class LightingRig(
         controller: FirstPersonController,
         worldManager: WorldChunkManager,
         materialFactory: MaterialFactory,
-        settingsManager: GraphicsSettingsManager
+        settingsManager: GraphicsSettingsManager,
+        trainFixEnabled: Boolean = true
     ) {
         elapsedTime += dt
         val lm = engine.lightManager
@@ -353,6 +372,26 @@ class LightingRig(
             }
         }
 
+        // Dedicated reserved platform fixture lights aimed at the docked train east side (active even on LOW).
+        TrainExteriorFixPolicy.PLATFORM_FIXTURE_LIGHTS.forEachIndexed { idx, spec ->
+            val inst = lm.getInstance(platformTrainFixtureEntities[idx])
+            if (inst != 0) {
+                if (!worldManager.isTransitMode && trainFixEnabled) {
+                    lm.setPosition(
+                        inst,
+                        (spec.worldX - px).toFloat(),
+                        (spec.worldY - py).toFloat(),
+                        (spec.worldZ - pz).toFloat()
+                    )
+                    lm.setDirection(inst, spec.dirX, spec.dirY, spec.dirZ)
+                    lm.setIntensity(inst, spec.intensity)
+                } else {
+                    lm.setIntensity(inst, 0f)
+                    lm.setPosition(inst, 0f, -500f, 0f)
+                }
+            }
+        }
+
         val normalizedFlicker = if (activeCount > 0) {
             (avgTubeFlicker / activeCount).coerceIn(0.45f, 1.0f)
         } else {
@@ -409,6 +448,11 @@ class LightingRig(
         EntityManager.get().destroy(ambientBounceEntity)
 
         pointLightPool.forEach { entity ->
+            scene.remove(entity)
+            engine.destroyEntity(entity)
+            EntityManager.get().destroy(entity)
+        }
+        platformTrainFixtureEntities.forEach { entity ->
             scene.remove(entity)
             engine.destroyEntity(entity)
             EntityManager.get().destroy(entity)

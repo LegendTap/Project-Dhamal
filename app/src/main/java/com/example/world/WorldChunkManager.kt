@@ -124,6 +124,7 @@ class WorldChunkManager(
     private val passingTunnelLights = ArrayList<WorldRenderEntity>()
     val testModularPreview = com.example.world.render.TestModularPreviewRenderer(engine, scene, assetManager)
     val metroModularLining = com.example.world.render.MetroModularLiningRenderer(engine, scene, assetManager, engineGeneration)
+    private val trainExteriorFix = com.example.world.render.TrainExteriorFixController(engine)
     val wrapTelemetry = TransitWrapTelemetry()
     var lastAuthoritativeTrainPose: TrainPose = TrainPose(TRAIN_ORIGIN_X, 0.0, 0.0, 0f, 0.0, 0f, 0f)
         private set
@@ -716,6 +717,7 @@ class WorldChunkManager(
             assetLoader = loader
             resourceLoader = resLoader
             trainGlbAsset = asset
+            trainExteriorFix.attachToAsset(asset)
 
             Log.i(TAG, "Loaded train GLB from cache: ${SubwayCarAssetCache.debugSummary()}")
             buildTrainInteriorPropsAndColliders()
@@ -727,19 +729,12 @@ class WorldChunkManager(
     }
 
     private fun buildTrainInteriorPropsAndColliders() {
-        // Outer doorway bays (-16.83..-15.03, 15.03..16.83) = 1.80 m;
-        // Inner doorway bays (-4.86..-3.07, 3.07..4.86) = 1.79 m.
+        com.example.world.render.TrainDoorVisualBuilder.buildDoors(
+            engine, assetManager, materials, renderAssembler, trainGlbAsset, trainExteriorFix,
+            trainGlbScale, trainGlbCenterX, trainGlbMinY, trainGlbCenterZ,
+            DOORWAY_BAYS_Z, trainSlidingDoors, trainAttachedStatics
+        )
         DOORWAY_BAYS_Z.forEach { (zMin, zMax) ->
-            val centerZ = (zMin + zMax) * 0.5
-            val bayWidth = (zMax - zMin).toFloat() + 0.14f
-            val platformDoorMesh = MeshGenerator.buildSingleBox(engine, 0.06f, 2.48f, bayWidth, 0.45f)
-            val platformDoorEnt = createRenderable(platformDoorMesh, materials.railMetalInstance, castShadows = false)
-            trainSlidingDoors.add(TrainAttachedEntity(platformDoorEnt, platformDoorMesh, 1.98, 1.78, centerZ + 1.92) to centerZ)
-
-            val offSideDoorMesh = MeshGenerator.buildSingleBox(engine, 0.06f, 2.48f, bayWidth, 0.45f)
-            val offSideDoorEnt = createRenderable(offSideDoorMesh, materials.railMetalInstance, castShadows = false)
-            trainAttachedStatics.add(TrainAttachedEntity(offSideDoorEnt, offSideDoorMesh, -1.98, 1.78, centerZ))
-
             trainDoorColliders.add(AabbCollider(1.66, 2.08, zMin - 0.06, zMax + 0.06, "train_door_bay"))
         }
 
@@ -802,6 +797,12 @@ class WorldChunkManager(
         )
     }
 
+    val trainExteriorFixSnapshot: com.example.world.render.TrainExteriorFixSnapshot
+        get() = trainExteriorFix.snapshot()
+
+    fun setTrainExteriorFixEnabled(enabled: Boolean): com.example.world.render.TrainExteriorFixSnapshot =
+        trainExteriorFix.setEnabled(enabled)
+
     fun setMetroLiningEnabled(enabled: Boolean): com.example.world.render.MetroLiningDebugSnapshot {
         metroModularLining.setLiningEnabled(enabled)
         syncReplaceableFloorAttachment()
@@ -827,6 +828,7 @@ class WorldChunkManager(
         clearStagedChunks()
         metroModularLining.destroy()
         testModularPreview.destroy()
+        trainExteriorFix.destroy()
         streamer.destroy()
         trainGlbAsset?.let { scene.removeEntities(it.entities); assetLoader?.destroyAsset(it) }
         trainGlbAsset = null

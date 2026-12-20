@@ -87,7 +87,6 @@ class MetroModularRoleCatalogTest {
             setOf(
                 ModularPieceRole.PLATFORM_EDGE_FLOOR,
                 ModularPieceRole.PLAIN_FLOOR,
-                ModularPieceRole.WALL_ACCENT,
                 ModularPieceRole.WALL_PLAIN
             ),
             gameplayQuads.map { it.role }.toSet()
@@ -139,34 +138,62 @@ class MetroModularRoleCatalogTest {
     }
 
     @Test
-    fun testTactileStripNeverWithinHalfMeterOfDoorwaysOrPortals() {
+    fun testTactileStripIsContinuousAcrossDoorBaysAndCarvesOnlyPortalExclusions() {
         val margin = MetroModularLiningLayout.DOORWAY_PORTAL_CLEARANCE_M
         assertEquals(0.50f, margin, 1e-5f)
 
         val doorways = WorldChunkManager.DOORWAY_BAYS_Z
         val edgeRuns = MetroModularLiningLayout.buildCentralMetroEdgeRuns(doorways)
         val edgeQuads = MetroModularLiningLayout.buildPlatformEdgeFloorQuads(edgeRuns)
+        assertEquals("Central Metro edge strip must be 1 continuous run across all door bays", 1, edgeRuns.size)
+        assertEquals(-36.0f, edgeRuns.first().zStart, 1e-4f)
+        assertEquals(36.0f, edgeRuns.first().zEnd, 1e-4f)
 
+        // Confirm every train doorway bay is covered continuously by tactile strip (zero carve-out)
+        val tactile = edgeQuads.filter { it.subTag == "rail_edge_w_1_tactile" }.sortedBy { it.minZ }
+        for ((zMin, zMax) in doorways) {
+            val zMid = ((zMin + zMax) * 0.5).toFloat()
+            assertTrue(
+                "Tactile strip must continue across doorway bay [$zMin, $zMax]",
+                tactile.any { it.minZ <= zMid && it.maxZ >= zMid }
+            )
+        }
+
+        // Confirm east/north portals and BAR_SOUTH_SHUTTER remain >= 0.50 m away
         for (q in edgeQuads) {
-            // Check every doorway bay +/- 0.50 m
-            for ((zMin, zMax) in doorways) {
-                assertFalse(
-                    "Strip quad [${q.minZ}, ${q.maxZ}] violated 0.50m margin around doorway [$zMin, $zMax]",
-                    MetroModularLiningLayout.overlaps(
-                        q.minZ, q.maxZ,
-                        zMin.toFloat() - margin, zMax.toFloat() + margin
-                    )
-                )
+            assertTrue("Strip too close to east portal", abs(42.50f - q.maxX) >= margin)
+            assertTrue("Strip too close to north portal", abs(17.80f - q.maxX) >= margin)
+            assertTrue("Strip too close to south shutter", abs(17.60f - q.maxX) >= margin)
+        }
+
+        // Explicit station portal/stair carve-outs still carve cleanly with 0.50 m margin and world-aligned pocket UVs
+        val portalEx = listOf(-2.0f to 2.0f)
+        val carvedRuns = MetroModularLiningLayout.buildCentralMetroEdgeRuns(doorways, portalExclusionsZ = portalEx)
+        val carvedQuads = MetroModularLiningLayout.buildPlatformEdgeFloorQuads(carvedRuns)
+        assertEquals(2, carvedRuns.size)
+        for (q in carvedQuads) {
+            assertFalse(
+                "Carved strip violated 0.50m margin around portal exclusion",
+                MetroModularLiningLayout.overlaps(q.minZ, q.maxZ, -2.50f, 2.50f)
+            )
+        }
+        val plainWithPocket = MetroModularLiningLayout.buildPlainFloorQuads(doorways, portalExclusionsZ = portalEx)
+        val pocketQuads = plainWithPocket.filter { it.subTag == "doorway_plain_tile" }
+        assertTrue("Portal exclusion must fill plain floor pocket", pocketQuads.isNotEmpty())
+        val innerX = MetroModularLiningLayout.FLOOR_MIN_X + MetroModularLiningLayout.EDGE_STRIP_TOTAL_WIDTH_M
+        for (p in pocketQuads) {
+            val neighbor = plainWithPocket.firstOrNull {
+                it.subTag == "plain_tile" && abs(it.minX - innerX) < 1e-3f &&
+                    it.minZ <= p.minZ + 1e-3f && it.maxZ >= p.maxZ - 1e-3f
             }
-            // Check east portal (x=42.5, z in [-2.2, 2.2]) >= 0.50 m away in XY/XZ plane
-            val distToEastPortal = abs(42.50f - q.maxX)
-            assertTrue("Strip too close to east portal: $distToEastPortal m", distToEastPortal >= margin)
-            // Check north portal (x in [17.8, 22.2], z=-36.0) >= 0.50 m away
-            val distToNorthPortal = abs(17.80f - q.maxX)
-            assertTrue("Strip too close to north portal: $distToNorthPortal m", distToNorthPortal >= margin)
-            // Check BAR_SOUTH_SHUTTER (x in [17.6, 22.4], z=35.88) >= 0.50 m away
-            val distToSouthShutter = abs(17.60f - q.maxX)
-            assertTrue("Strip too close to south shutter: $distToSouthShutter m", distToSouthShutter >= margin)
+            if (neighbor != null && abs(p.maxX - innerX) < 1e-3f) {
+                // World-space UV phase at the join must match identically (zero stretch or seam)
+                val pSlopeU = (p.u1 - p.u0) / (p.maxZ - p.minZ)
+                val nSlopeU = (neighbor.u1 - neighbor.u0) / (neighbor.maxZ - neighbor.minZ)
+                assertEquals("Pocket Z UV scale mismatch", nSlopeU, pSlopeU, 1e-3f)
+                val expectedU0 = neighbor.u0 + nSlopeU * (p.minZ - neighbor.minZ)
+                assertEquals("Pocket Z UV phase mismatch at minZ=${p.minZ}", expectedU0, p.u0, 1e-3f)
+            }
         }
     }
 
@@ -175,7 +202,7 @@ class MetroModularRoleCatalogTest {
         val edgeRuns = MetroModularLiningLayout.buildCentralMetroEdgeRuns(WorldChunkManager.DOORWAY_BAYS_Z)
         val edgeQuads = MetroModularLiningLayout.buildPlatformEdgeFloorQuads(edgeRuns)
 
-        assertEquals(5, edgeRuns.size)
+        assertEquals(1, edgeRuns.size)
         for (run in edgeRuns) {
             val tactile = edgeQuads
                 .filter { it.subTag == "${run.tag}_tactile" }
@@ -187,7 +214,7 @@ class MetroModularRoleCatalogTest {
             for (i in 0 until tactile.size - 1) {
                 val a = tactile[i]
                 val b = tactile[i + 1]
-                // Zero spatial gap across tile joins & cell boundaries
+                // Zero spatial gap across tile joins, door bays & cell boundaries
                 assertEquals(
                     "Gap in strip run ${run.tag} between tile $i and ${i + 1}",
                     a.maxZ, b.minZ, 1e-4f
@@ -225,31 +252,19 @@ class MetroModularRoleCatalogTest {
     }
 
     @Test
-    fun testStage2WallAccentMouthsOnlyAndWallPlainLongRunsClearPortalsShutterAndCorridors() {
+    fun testStage2UnifiedWallPlainWorldAlignedBrickHeightAndPhaseClearPortalsShutterAndCorridors() {
         val accentQuads = MetroModularLiningLayout.buildWallAccentQuads()
         val plainQuads = MetroModularLiningLayout.buildWallPlainQuads()
-        assertTrue(accentQuads.isNotEmpty())
+        assertTrue("Blurry WALL_ACCENT panels must be unified into WALL_PLAIN", accentQuads.isEmpty())
         assertTrue(plainQuads.isNotEmpty())
 
-        // WALL_ACCENT strictly limited to the 6 station-mouth panels + 3 matching portal/shutter lintels
-        val expectedMouthTags = setOf("east_mouth_n", "east_mouth_s", "north_mouth_w", "north_mouth_e", "south_mouth_w", "south_mouth_e")
-        val expectedLintelTags = setOf("east_lintel", "north_lintel", "south_lintel")
+        // All 9 perimeter segments (6 runs + 3 matching lintels) use crisp WALL_PLAIN
         assertEquals(
-            expectedMouthTags + expectedLintelTags,
-            accentQuads.map { it.subTag }.toSet()
-        )
-        for (seg in MetroModularLiningLayout.WALL_ACCENT_SEGMENTS) {
-            if (seg.tag in expectedMouthTags) {
-                assertEquals(MetroModularLiningLayout.TILE_REPEAT_M, seg.spanEnd - seg.spanStart, 1e-3f)
-            } else {
-                val expectedSpan = if (seg.tag == "south_lintel") 5.8f else 6.0f
-                assertEquals(expectedSpan, seg.spanEnd - seg.spanStart, 1e-3f)
-            }
-        }
-
-        // WALL_PLAIN strictly handles long runs with repeating UVs sized to 1.80x physical tile constants
-        assertEquals(
-            setOf("east_plain_n", "east_plain_s", "north_plain_w", "north_plain_e", "south_plain_w", "south_plain_e"),
+            setOf(
+                "east_plain_n", "east_plain_s", "east_lintel",
+                "north_plain_w", "north_plain_e", "north_lintel",
+                "south_plain_w", "south_plain_e", "south_lintel"
+            ),
             plainQuads.map { it.subTag }.toSet()
         )
         assertEquals(
@@ -257,32 +272,45 @@ class MetroModularRoleCatalogTest {
             MetroModularLiningLayout.WALL_PLAIN_TILE_HEIGHT_M,
             1e-4f
         )
+
+        val tileW = MetroModularLiningLayout.WALL_PLAIN_TILE_WIDTH_M
+        val tileH = MetroModularLiningLayout.WALL_PLAIN_TILE_HEIGHT_M
         for (q in plainQuads) {
             assertEquals(ModularPieceRole.WALL_PLAIN, q.role)
+            // Identical brick scale & world-aligned V phase across ALL adjacent panels, mouths, and lintels
+            val expectedVBottom = -q.minY / tileH
+            val expectedVTop = -q.maxY / tileH
+            assertEquals("WALL_PLAIN world-aligned vBottom mismatch on ${q.subTag}", expectedVBottom, q.v0, 1e-4f)
+            assertEquals("WALL_PLAIN world-aligned vTop mismatch on ${q.subTag}", expectedVTop, q.v2, 1e-4f)
             val spanM = if (q.subTag.startsWith("east_")) (q.maxZ - q.minZ) else (q.maxX - q.minX)
-            val expectedDeltaU = spanM / MetroModularLiningLayout.WALL_PLAIN_TILE_WIDTH_M
-            assertEquals("WALL_PLAIN repeating U mismatch on ${q.subTag}", expectedDeltaU, q.u1 - q.u0, 1e-3f)
-            val expectedVBottom = (q.maxY - q.minY) / MetroModularLiningLayout.WALL_PLAIN_TILE_HEIGHT_M
-            assertEquals("WALL_PLAIN vTop must be 0", 0f, q.v2, 1e-4f)
-            assertEquals("WALL_PLAIN vBottom must match height ratio", expectedVBottom, q.v0, 1e-3f)
+            val expectedDeltaU = spanM / tileW
+            assertEquals("WALL_PLAIN brick width scale mismatch on ${q.subTag}", expectedDeltaU, q.u1 - q.u0, 1e-3f)
         }
 
-        // Verify zero overlap between WALL_ACCENT and WALL_PLAIN along every wall face
-        for (a in MetroModularLiningLayout.WALL_ACCENT_SEGMENTS) {
-            for (p in MetroModularLiningLayout.WALL_PLAIN_SEGMENTS) {
-                if (a.axisAlongZ == p.axisAlongZ && abs(a.fixedCoord - p.fixedCoord) < 1e-3f &&
-                    a.normalX == p.normalX && a.normalZ == p.normalZ
-                ) {
-                    assertFalse(
-                        "WALL_ACCENT '${a.tag}' overlapped WALL_PLAIN '${p.tag}'",
-                        MetroModularLiningLayout.overlaps(a.spanStart, a.spanEnd, p.spanStart, p.spanEnd)
-                    )
-                }
-            }
-        }
+        // Verify exact continuous mortar-phase continuity where lintel meets adjacent wall runs
+        val eastN = plainQuads.first { it.subTag == "east_plain_n" && abs(it.maxZ - (-3.0f)) < 1e-3f }
+        val eastLintel = plainQuads.first { it.subTag == "east_lintel" }
+        val eastS = plainQuads.first { it.subTag == "east_plain_s" && abs(it.minZ - 3.0f) < 1e-3f }
+        assertEquals("East N -> lintel U seam", eastN.u1, eastLintel.u0, 1e-4f)
+        assertEquals("East lintel -> S U seam", eastLintel.u1, eastS.u0, 1e-4f)
+        assertEquals("East N -> lintel top V seam", eastN.v2, eastLintel.v2, 1e-4f)
 
-        // Shared clearance, ground/soffit-height, normal, and corridor checks for both wall roles
-        for (q in accentQuads + plainQuads) {
+        val northW = plainQuads.first { it.subTag == "north_plain_w" }
+        val northLintel = plainQuads.first { it.subTag == "north_lintel" }
+        val northE = plainQuads.first { it.subTag == "north_plain_e" }
+        assertEquals("North W -> lintel U seam", northW.u1, northLintel.u0, 1e-4f)
+        assertEquals("North lintel -> E U seam", northLintel.u1, northE.u0, 1e-4f)
+        assertEquals("North W -> lintel top V seam", northW.v2, northLintel.v2, 1e-4f)
+
+        val southE = plainQuads.first { it.subTag == "south_plain_e" }
+        val southLintel = plainQuads.first { it.subTag == "south_lintel" }
+        val southW = plainQuads.first { it.subTag == "south_plain_w" }
+        assertEquals("South E -> lintel U seam", southE.u1, southLintel.u0, 1e-4f)
+        assertEquals("South lintel -> W U seam", southLintel.u1, southW.u0, 1e-4f)
+        assertEquals("South E -> lintel top V seam", southE.v2, southLintel.v2, 1e-4f)
+
+        // Shared clearance, ground/soffit-height, normal, and corridor checks
+        for (q in plainQuads) {
             assertTrue("Wall normal must be unit length", MetroModularLiningLayout.normalLengthError(q) < 1e-4f)
             val isLintel = q.subTag.endsWith("_lintel")
             val expectedBaseY = when (q.subTag) {

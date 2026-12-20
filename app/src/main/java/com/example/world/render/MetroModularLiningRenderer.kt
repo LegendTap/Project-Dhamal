@@ -144,9 +144,7 @@ class MetroModularLiningRenderer(
             val floorTexBytes = MetroModularGlbTextureExtractor.extractByMaterialName(
                 buffer, MetroModularRoleCatalog.KEY_PLATFORM_FLOOR
             )
-            val wallAccentTexBytes = MetroModularGlbTextureExtractor.extractByMaterialName(
-                buffer, MetroModularRoleCatalog.KEY_WALL_TILE_MAT
-            )
+            val accentQuads = MetroModularLiningLayout.buildWallAccentQuads()
 
             MaterialBuilder.init()
             val pbrMat = compileMappedPbrMaterial()
@@ -161,26 +159,9 @@ class MetroModularLiningRenderer(
             )
             floorMaterialInstance = floorMat
 
-            val wallAccentCrop = TextureCropRect(
-                x = MetroLiningMaterialPresets.WALL_ACCENT_CROP_X,
-                y = MetroLiningMaterialPresets.WALL_ACCENT_CROP_Y,
-                width = MetroLiningMaterialPresets.WALL_ACCENT_CROP_W,
-                height = MetroLiningMaterialPresets.WALL_ACCENT_CROP_H
-            )
-            val wallAccentMat = createMappedInstance(
-                material = pbrMat,
-                name = "MetroWallAccentMattePbr",
-                texIdPrefix = "paredes_modulares",
-                texBytes = wallAccentTexBytes,
-                preset = MetroLiningMaterialPresets.WALL_ACCENT,
-                cropRect = wallAccentCrop
-            )
-            wallAccentMaterialInstance = wallAccentMat
-
             val usedRoles = LinkedHashSet<ModularPieceRole>()
             usedRoles.add(ModularPieceRole.PLATFORM_EDGE_FLOOR)
             usedRoles.add(ModularPieceRole.PLAIN_FLOOR)
-            usedRoles.add(ModularPieceRole.WALL_ACCENT)
             val cellSet = LinkedHashSet<Int>()
 
             // Stage 1: PLATFORM_EDGE_FLOOR + PLAIN_FLOOR batched per 16 m cell.
@@ -201,14 +182,34 @@ class MetroModularLiningRenderer(
                 error("No floor lining entities generated")
             }
 
-            // Stage 2A: WALL_ACCENT strictly on 6 station mouths.
+            // Stage 2A: WALL_ACCENT (empty when unified onto crisp WALL_PLAIN — zero wasted uploads/draw calls).
             var wallAccentTris = 0
-            val accentByCell = MetroModularLiningLayout.buildWallAccentQuads().groupBy { it.cellZIndex }
-            for ((cellIdx, quads) in accentByCell.toSortedMap()) {
-                if (quads.isEmpty()) continue
-                cellSet.add(cellIdx)
-                wallAccentTris += quads.size * 2
-                wallEntities.add(addLiningEntity(uploadQuads(quads), wallAccentMat, castShadows = false, receiveShadows = true))
+            if (accentQuads.isNotEmpty()) {
+                val wallAccentTexBytes = MetroModularGlbTextureExtractor.extractByMaterialName(
+                    buffer, MetroModularRoleCatalog.KEY_WALL_TILE_MAT
+                )
+                val wallAccentCrop = TextureCropRect(
+                    x = MetroLiningMaterialPresets.WALL_ACCENT_CROP_X,
+                    y = MetroLiningMaterialPresets.WALL_ACCENT_CROP_Y,
+                    width = MetroLiningMaterialPresets.WALL_ACCENT_CROP_W,
+                    height = MetroLiningMaterialPresets.WALL_ACCENT_CROP_H
+                )
+                val wallAccentMat = createMappedInstance(
+                    material = pbrMat,
+                    name = "MetroWallAccentMattePbr",
+                    texIdPrefix = "paredes_modulares",
+                    texBytes = wallAccentTexBytes,
+                    preset = MetroLiningMaterialPresets.WALL_ACCENT,
+                    cropRect = wallAccentCrop
+                )
+                wallAccentMaterialInstance = wallAccentMat
+                usedRoles.add(ModularPieceRole.WALL_ACCENT)
+                for ((cellIdx, quads) in accentQuads.groupBy { it.cellZIndex }.toSortedMap()) {
+                    if (quads.isEmpty()) continue
+                    cellSet.add(cellIdx)
+                    wallAccentTris += quads.size * 2
+                    wallEntities.add(addLiningEntity(uploadQuads(quads), wallAccentMat, castShadows = false, receiveShadows = true))
+                }
             }
 
             // Stage 2B: WALL_PLAIN long runs using allowlisted seamless textures/wall_plain.jpg.

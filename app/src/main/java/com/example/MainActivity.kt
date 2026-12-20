@@ -178,6 +178,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private val hudDebugExpanded = mutableStateOf(false)
     private val hudModularPreview = mutableStateOf(com.example.world.render.TestModularDebugSnapshot())
     private val hudMetroLining = mutableStateOf(com.example.world.render.MetroLiningDebugSnapshot())
+    private val hudTrainFix = mutableStateOf(com.example.world.render.TrainExteriorFixSnapshot())
     private val hudFrameLabel = mutableStateOf("WORLD")
     private val hudCarSection = mutableStateOf("--")
     private val hudWorldCoords = mutableStateOf("1.20, 0.00, 3.90")
@@ -320,6 +321,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         hudAssetCacheStatus.value = worldChunkManager.assetCacheSummary()
         hudTrainClearance.value = worldChunkManager.trainClearanceDebugLine()
         hudMetroLining.value = worldChunkManager.metroModularLining.snapshot
+        hudTrainFix.value = worldChunkManager.trainExteriorFixSnapshot
         settingsManager.applyToFilamentView(
             view = filamentView,
             engine = engine,
@@ -402,6 +404,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         debugExpanded = hudDebugExpanded.value,
                         modularPreview = hudModularPreview.value,
                         metroLining = hudMetroLining.value,
+                        trainFix = hudTrainFix.value,
                         frameLabel = hudFrameLabel.value,
                         carSection = hudCarSection.value,
                         worldCoords = hudWorldCoords.value,
@@ -475,6 +478,10 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         onToggleMetroLining = {
                             val next = !hudMetroLining.value.enabled
                             hudMetroLining.value = worldChunkManager.setMetroLiningEnabled(next)
+                        },
+                        onToggleTrainFix = {
+                            val next = !hudTrainFix.value.enabled
+                            hudTrainFix.value = worldChunkManager.setTrainExteriorFixEnabled(next)
                         },
                         onToggleSectorMap = {
                             hudShowSectorMap.value = !hudShowSectorMap.value
@@ -746,7 +753,10 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
 
         // 4. Apply Camera, Lighting, Stalker/Beacon Renderers, Audio & Remote Player Pool
         playerController.applyToFilamentCamera(camera, worldChunkManager.lastAuthoritativeTrainPose)
-        lightingRig.update(dt, playerController, worldChunkManager, materialFactory, settingsManager)
+        lightingRig.update(
+            dt, playerController, worldChunkManager, materialFactory, settingsManager,
+            trainFixEnabled = hudTrainFix.value.enabled
+        )
         stalkerRenderer.update(
             stalker = stalker,
             breakers = sessionManager.breakers,
@@ -952,6 +962,7 @@ private fun GameHudOverlay(
     debugExpanded: Boolean,
     modularPreview: com.example.world.render.TestModularDebugSnapshot,
     metroLining: com.example.world.render.MetroLiningDebugSnapshot,
+    trainFix: com.example.world.render.TrainExteriorFixSnapshot,
     frameLabel: String,
     carSection: String,
     worldCoords: String,
@@ -981,6 +992,7 @@ private fun GameHudOverlay(
     onToggleModularPreview: () -> Unit,
     onSelectModularScale: (Float) -> Unit,
     onToggleMetroLining: () -> Unit,
+    onToggleTrainFix: () -> Unit,
     onToggleSectorMap: () -> Unit,
     onOpenSettings: () -> Unit,
     onCloseSettings: () -> Unit,
@@ -1305,6 +1317,22 @@ private fun GameHudOverlay(
                                     text = if (metroLining.enabled && metroLining.status == "OK") "MOD LINING ON" else "MOD LINING OFF",
                                     fontSize = 9.sp,
                                     color = if (metroLining.enabled && metroLining.status == "OK") Color(0xFF7BE0AD) else Color(0xFFD6DEE2)
+                                )
+                            }
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = onToggleTrainFix,
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(48.dp).testTag("train_fix_toggle_button"),
+                                shape = RoundedCornerShape(4.dp),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    if (trainFix.enabled) Color(0xFF7BE0AD) else Color(0xFF475569)
+                                )
+                            ) {
+                                Text(
+                                    text = if (trainFix.enabled) "TRAIN FIX ON" else "TRAIN FIX OFF",
+                                    fontSize = 9.sp,
+                                    color = if (trainFix.enabled) Color(0xFF7BE0AD) else Color(0xFFD6DEE2)
                                 )
                             }
                             if (modularPreview.visible) {

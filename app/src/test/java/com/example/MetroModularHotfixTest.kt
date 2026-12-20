@@ -197,11 +197,11 @@ class MetroModularHotfixTest {
         val plainEdgeQuads = MetroModularLiningLayout.buildPlainFloorQuads(doorways)
             .filter { it.subTag == "doorway_plain_tile" }
 
-        // Along the entire platform edge band x in [-1.50, innerX], tactile+curb runs and doorway plain pockets
-        // must partition [-36, +36] with ZERO gaps and ZERO overlaps (prevents black cutouts & Z-fighting).
+        // Along the entire platform edge band x in [-1.50, innerX], the continuous tactile+curb run
+        // spans [-36, +36] unbroken across all four train-door bays with zero gaps or overlaps.
         val tactileRuns = edgeQuads.filter { it.subTag.endsWith("_tactile") }.map { it.minZ to it.maxZ }
-        val pocketRuns = plainEdgeQuads.map { it.minZ to it.maxZ }
-        val combined = (tactileRuns + pocketRuns).sortedBy { it.first }
+        assertTrue("No doorway plain pockets should cut the Central Metro edge strip", plainEdgeQuads.isEmpty())
+        val combined = tactileRuns.sortedBy { it.first }
         assertEquals(-36.0f, combined.first().first, 1e-3f)
         assertEquals(36.0f, combined.last().second, 1e-3f)
         for (i in 0 until combined.size - 1) {
@@ -235,7 +235,7 @@ class MetroModularHotfixTest {
         assertEquals(5.7695f, MetroModularLiningLayout.WALL_PLAIN_TILE_HEIGHT_M, 1e-3f)
         assertEquals(1.7135f, MetroModularLiningLayout.WALL_PLAIN_TILE_WIDTH_M, 1e-3f)
 
-        // Exact layout totals: 504 tris (466 floor + 22 accent + 16 plain) / 14 draw calls (5 + 5 + 4)
+        // Unified crisp WALL_PLAIN covers all 9 segments (13 quads / 26 tris / 5 cells); 0 WALL_ACCENT draw calls.
         val allQuads = MetroModularLiningLayout.buildAllGameplayQuads(WorldChunkManager.DOORWAY_BAYS_Z)
         val floorQuads = allQuads.filter { it.role == ModularPieceRole.PLATFORM_EDGE_FLOOR || it.role == ModularPieceRole.PLAIN_FLOOR }
         val accentQuads = allQuads.filter { it.role == ModularPieceRole.WALL_ACCENT }
@@ -243,21 +243,21 @@ class MetroModularHotfixTest {
         val floorCells = floorQuads.map { it.cellZIndex }.toSet()
         val accentCells = accentQuads.map { it.cellZIndex }.toSet()
         val plainCells = plainQuads.map { it.cellZIndex }.toSet()
-        assertEquals(466, floorQuads.size * 2)
-        assertEquals(22, accentQuads.size * 2)
-        assertEquals(16, plainQuads.size * 2)
-        assertEquals(504, allQuads.size * 2)
+        assertEquals(0, accentQuads.size)
+        assertEquals(0, accentCells.size)
+        assertEquals(540, floorQuads.size * 2) // 72 continuous edge + 468 world-aligned plain
+        assertEquals(26, plainQuads.size * 2)
+        assertEquals(566, allQuads.size * 2)
         assertEquals(5, floorCells.size)
-        assertEquals(5, accentCells.size)
-        assertEquals(4, plainCells.size)
-        assertEquals(14, floorCells.size + accentCells.size + plainCells.size)
+        assertEquals(5, plainCells.size)
+        assertEquals(10, floorCells.size + accentCells.size + plainCells.size)
 
         // Full exposed non-opening back-wall area coverage check (East + North + South)
-        val eastArea = (accentQuads + plainQuads).filter { it.subTag.startsWith("east_") }
+        val eastArea = plainQuads.filter { it.subTag.startsWith("east_") }
             .sumOf { ((it.maxZ - it.minZ) * (it.maxY - it.minY)).toDouble() }
-        val northArea = (accentQuads + plainQuads).filter { it.subTag.startsWith("north_") }
+        val northArea = plainQuads.filter { it.subTag.startsWith("north_") }
             .sumOf { ((it.maxX - it.minX) * (it.maxY - it.minY)).toDouble() }
-        val southArea = (accentQuads + plainQuads).filter { it.subTag.startsWith("south_") }
+        val southArea = plainQuads.filter { it.subTag.startsWith("south_") }
             .sumOf { ((it.maxX - it.minX) * (it.maxY - it.minY)).toDouble() }
         val expectedEastArea = 72.0 * 9.20 - 6.0 * 4.80 // 633.60 m^2
         val expectedNorthArea = 43.76 * 8.30 - 6.0 * 4.80 // 334.408 m^2
@@ -271,7 +271,7 @@ class MetroModularHotfixTest {
 
         // SOUTH SEALED sign sits cleanly above BAR_SOUTH_SHUTTER collar (3.80 m) and in front of south_lintel (z=35.98)
         val southSign = TrackCaveDetailBuilder.buildTrackCaveDetails().signAnchors.first { it.text == "SOUTH SEALED" }
-        val southLintel = accentQuads.first { it.subTag == "south_lintel" }
+        val southLintel = plainQuads.first { it.subTag == "south_lintel" }
         assertEquals(3.92, southSign.y, 1e-4)
         assertEquals(0.032f, southSign.pixelSizeM, 1e-5f)
         val signBottom = southSign.y - (7 * southSign.pixelSizeM) * 0.5

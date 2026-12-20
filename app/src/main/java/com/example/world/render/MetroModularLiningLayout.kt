@@ -183,33 +183,28 @@ object MetroModularLiningLayout {
     )
 
     /**
-     * Stage 2 WALL_ACCENT runs: 6 full-height mouth panels (5.3335 m wide, y=0 -> soffit)
-     * plus 3 matching lintels above East/North portals and BAR_SOUTH_SHUTTER.
-     * Kept strictly clear of portal openings, shutter collar, and SOUTH SEALED (z=35.70).
+     * Stage 2 WALL_ACCENT is unified into [WALL_PLAIN] so all perimeter wall bays,
+     * station mouths, and lintels share crisp `wall_plain.jpg` resolution, one brick scale
+     * (1.7135 x 5.7695 m, 0.184 m/row), and zero vertical seams.
      */
-    val WALL_ACCENT_SEGMENTS: List<WallRunSegment> = listOf(
-        WallRunSegment("east_mouth_n", axisAlongZ = true, fixedCoord = 42.50f - WALL_INSET_M, normalX = -1f, normalZ = 0f, spanStart = -3.0f - TILE_REPEAT_M, spanEnd = -3.0f, baseY = WALL_BASE_Y, topY = EAST_WALL_TOP_Y),
-        WallRunSegment("east_mouth_s", axisAlongZ = true, fixedCoord = 42.50f - WALL_INSET_M, normalX = -1f, normalZ = 0f, spanStart = 3.0f, spanEnd = 3.0f + TILE_REPEAT_M, baseY = WALL_BASE_Y, topY = EAST_WALL_TOP_Y),
-        WallRunSegment("east_lintel", axisAlongZ = true, fixedCoord = 42.50f - WALL_INSET_M, normalX = -1f, normalZ = 0f, spanStart = -3.0f, spanEnd = 3.0f, baseY = PORTAL_LINTEL_BASE_Y, topY = EAST_WALL_TOP_Y),
-        WallRunSegment("north_mouth_w", axisAlongZ = false, fixedCoord = -36.00f + WALL_INSET_M, normalX = 0f, normalZ = 1f, spanStart = 17.00f - TILE_REPEAT_M, spanEnd = 17.00f, baseY = WALL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y),
-        WallRunSegment("north_mouth_e", axisAlongZ = false, fixedCoord = -36.00f + WALL_INSET_M, normalX = 0f, normalZ = 1f, spanStart = 23.00f, spanEnd = 23.00f + TILE_REPEAT_M, baseY = WALL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y),
-        WallRunSegment("north_lintel", axisAlongZ = false, fixedCoord = -36.00f + WALL_INSET_M, normalX = 0f, normalZ = 1f, spanStart = 17.00f, spanEnd = 23.00f, baseY = PORTAL_LINTEL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y),
-        WallRunSegment("south_mouth_w", axisAlongZ = false, fixedCoord = 36.00f - WALL_INSET_M, normalX = 0f, normalZ = -1f, spanStart = 17.10f - TILE_REPEAT_M, spanEnd = 17.10f, baseY = WALL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y),
-        WallRunSegment("south_mouth_e", axisAlongZ = false, fixedCoord = 36.00f - WALL_INSET_M, normalX = 0f, normalZ = -1f, spanStart = 22.90f, spanEnd = 22.90f + TILE_REPEAT_M, baseY = WALL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y),
-        WallRunSegment("south_lintel", axisAlongZ = false, fixedCoord = 36.00f - WALL_INSET_M, normalX = 0f, normalZ = -1f, spanStart = 17.10f, spanEnd = 22.90f, baseY = SOUTH_SHUTTER_LINTEL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y)
-    )
+    val WALL_ACCENT_SEGMENTS: List<WallRunSegment> = emptyList()
 
     /**
-     * Stage 2 WALL_PLAIN long runs (seamless `textures/wall_plain.jpg`, 0.00% green).
-     * Covers every long wall bay outside the 6 station-mouth accent panels from y=0 to soffit.
+     * Stage 2 WALL_PLAIN full-perimeter runs (seamless `textures/wall_plain.jpg`, 0.00% green).
+     * Covers 100.0% of exposed non-opening back-wall area (East 9.20 m, North/South 8.30 m)
+     * plus the 3 matching lintels above East/North portals and BAR_SOUTH_SHUTTER.
+     * Kept strictly clear of portal openings, shutter collar, and SOUTH SEALED (z=35.70).
      */
     val WALL_PLAIN_SEGMENTS: List<WallRunSegment> = listOf(
-        WallRunSegment("east_plain_n", axisAlongZ = true, fixedCoord = 42.50f - WALL_INSET_M, normalX = -1f, normalZ = 0f, spanStart = -36.0f, spanEnd = -3.0f - TILE_REPEAT_M, baseY = WALL_BASE_Y, topY = EAST_WALL_TOP_Y),
-        WallRunSegment("east_plain_s", axisAlongZ = true, fixedCoord = 42.50f - WALL_INSET_M, normalX = -1f, normalZ = 0f, spanStart = 3.0f + TILE_REPEAT_M, spanEnd = 36.0f, baseY = WALL_BASE_Y, topY = EAST_WALL_TOP_Y),
-        WallRunSegment("north_plain_w", axisAlongZ = false, fixedCoord = -36.00f + WALL_INSET_M, normalX = 0f, normalZ = 1f, spanStart = -1.26f, spanEnd = 17.00f - TILE_REPEAT_M, baseY = WALL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y),
-        WallRunSegment("north_plain_e", axisAlongZ = false, fixedCoord = -36.00f + WALL_INSET_M, normalX = 0f, normalZ = 1f, spanStart = 23.00f + TILE_REPEAT_M, spanEnd = 42.50f, baseY = WALL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y),
-        WallRunSegment("south_plain_w", axisAlongZ = false, fixedCoord = 36.00f - WALL_INSET_M, normalX = 0f, normalZ = -1f, spanStart = -1.26f, spanEnd = 17.10f - TILE_REPEAT_M, baseY = WALL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y),
-        WallRunSegment("south_plain_e", axisAlongZ = false, fixedCoord = 36.00f - WALL_INSET_M, normalX = 0f, normalZ = -1f, spanStart = 22.90f + TILE_REPEAT_M, spanEnd = 42.50f, baseY = WALL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y)
+        WallRunSegment("east_plain_n", axisAlongZ = true, fixedCoord = 42.50f - WALL_INSET_M, normalX = -1f, normalZ = 0f, spanStart = -36.0f, spanEnd = -3.0f, baseY = WALL_BASE_Y, topY = EAST_WALL_TOP_Y),
+        WallRunSegment("east_plain_s", axisAlongZ = true, fixedCoord = 42.50f - WALL_INSET_M, normalX = -1f, normalZ = 0f, spanStart = 3.0f, spanEnd = 36.0f, baseY = WALL_BASE_Y, topY = EAST_WALL_TOP_Y),
+        WallRunSegment("east_lintel", axisAlongZ = true, fixedCoord = 42.50f - WALL_INSET_M, normalX = -1f, normalZ = 0f, spanStart = -3.0f, spanEnd = 3.0f, baseY = PORTAL_LINTEL_BASE_Y, topY = EAST_WALL_TOP_Y),
+        WallRunSegment("north_plain_w", axisAlongZ = false, fixedCoord = -36.00f + WALL_INSET_M, normalX = 0f, normalZ = 1f, spanStart = -1.26f, spanEnd = 17.00f, baseY = WALL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y),
+        WallRunSegment("north_plain_e", axisAlongZ = false, fixedCoord = -36.00f + WALL_INSET_M, normalX = 0f, normalZ = 1f, spanStart = 23.00f, spanEnd = 42.50f, baseY = WALL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y),
+        WallRunSegment("north_lintel", axisAlongZ = false, fixedCoord = -36.00f + WALL_INSET_M, normalX = 0f, normalZ = 1f, spanStart = 17.00f, spanEnd = 23.00f, baseY = PORTAL_LINTEL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y),
+        WallRunSegment("south_plain_w", axisAlongZ = false, fixedCoord = 36.00f - WALL_INSET_M, normalX = 0f, normalZ = -1f, spanStart = -1.26f, spanEnd = 17.10f, baseY = WALL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y),
+        WallRunSegment("south_plain_e", axisAlongZ = false, fixedCoord = 36.00f - WALL_INSET_M, normalX = 0f, normalZ = -1f, spanStart = 22.90f, spanEnd = 42.50f, baseY = WALL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y),
+        WallRunSegment("south_lintel", axisAlongZ = false, fixedCoord = 36.00f - WALL_INSET_M, normalX = 0f, normalZ = -1f, spanStart = 17.10f, spanEnd = 22.90f, baseY = SOUTH_SHUTTER_LINTEL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y)
     )
 
     fun cellIndexForZ(z: Float): Int = when {
@@ -220,9 +215,17 @@ object MetroModularLiningLayout {
         else -> 2
     }
 
-    fun buildCentralMetroEdgeRuns(doorwayBaysZ: List<Pair<Double, Double>>): List<PlatformEdgeRun> {
-        val sortedExclusions = doorwayBaysZ
-            .map { (z0, z1) -> (z0.toFloat() - DOORWAY_PORTAL_CLEARANCE_M) to (z1.toFloat() + DOORWAY_PORTAL_CLEARANCE_M) }
+    /**
+     * Builds rail-facing tactile edge runs along Central Metro `x = -1.50`.
+     * Continuous across all four train-door bays so passengers see an unbroken yellow
+     * safety edge; carve-outs apply ONLY to [portalExclusionsZ] (station portals/stairs).
+     */
+    fun buildCentralMetroEdgeRuns(
+        @Suppress("UNUSED_PARAMETER") doorwayBaysZ: List<Pair<Double, Double>>,
+        portalExclusionsZ: List<Pair<Float, Float>> = emptyList()
+    ): List<PlatformEdgeRun> {
+        val sortedExclusions = portalExclusionsZ
+            .map { (z0, z1) -> (z0 - DOORWAY_PORTAL_CLEARANCE_M) to (z1 + DOORWAY_PORTAL_CLEARANCE_M) }
             .sortedBy { it.first }
 
         val runs = ArrayList<PlatformEdgeRun>(sortedExclusions.size + 1)
@@ -242,11 +245,13 @@ object MetroModularLiningLayout {
         return runs
     }
 
-    fun buildDoorwayClearZones(doorwayBaysZ: List<Pair<Double, Double>>): List<Pair<Float, Float>> =
-        doorwayBaysZ
+    fun buildDoorwayClearZones(
+        portalExclusionsZ: List<Pair<Float, Float>> = emptyList()
+    ): List<Pair<Float, Float>> =
+        portalExclusionsZ
             .map { (z0, z1) ->
-                max(FLOOR_MIN_Z, z0.toFloat() - DOORWAY_PORTAL_CLEARANCE_M) to
-                    min(FLOOR_MAX_Z, z1.toFloat() + DOORWAY_PORTAL_CLEARANCE_M)
+                max(FLOOR_MIN_Z, z0 - DOORWAY_PORTAL_CLEARANCE_M) to
+                    min(FLOOR_MAX_Z, z1 + DOORWAY_PORTAL_CLEARANCE_M)
             }
             .sortedBy { it.first }
 
@@ -309,46 +314,54 @@ object MetroModularLiningLayout {
         return out
     }
 
-    fun buildPlainFloorQuads(doorwayBaysZ: List<Pair<Double, Double>>): List<LiningQuadSpec> {
+    fun buildPlainFloorQuads(
+        @Suppress("UNUSED_PARAMETER") doorwayBaysZ: List<Pair<Double, Double>>,
+        portalExclusionsZ: List<Pair<Float, Float>> = emptyList()
+    ): List<LiningQuadSpec> {
         require(MetroModularRoleCatalog.isAllowedInGameplay(ModularPieceRole.PLAIN_FLOOR))
         val out = ArrayList<LiningQuadSpec>(256)
         val innerX = FLOOR_MIN_X + EDGE_STRIP_TOTAL_WIDTH_M
-        val clearZones = buildDoorwayClearZones(doorwayBaysZ)
+        val clearZones = buildDoorwayClearZones(portalExclusionsZ)
+
+        // Emit world-space-phase-aligned plain tiles so every concourse tile and any
+        // portal-exclusion pocket matches neighbours identically in scale, phase, and brightness.
+        fun emitWorldAlignedBand(
+            cellIdx: Int,
+            subTag: String,
+            xMin: Float,
+            xMax: Float,
+            zMin: Float,
+            zMax: Float
+        ) {
+            var z0 = zMin
+            while (z0 < zMax - 1e-4f) {
+                val rawZPhase = (z0 - FLOOR_MIN_Z) % TILE_REPEAT_M
+                val zPhase = if (TILE_REPEAT_M - rawZPhase < 1e-4f) 0f else rawZPhase
+                val z1 = min(z0 + (TILE_REPEAT_M - zPhase), zMax)
+                val u0 = FLOOR_U_MIN + (FLOOR_U_MAX - FLOOR_U_MIN) * (zPhase / TILE_REPEAT_M)
+                val u1 = FLOOR_U_MIN + (FLOOR_U_MAX - FLOOR_U_MIN) * ((zPhase + (z1 - z0)) / TILE_REPEAT_M)
+
+                var x0 = xMin
+                while (x0 < xMax - 1e-4f) {
+                    val rawXPhase = (x0 - FLOOR_MIN_X) % TILE_STRIP_WIDTH_M
+                    val xPhase = if (TILE_STRIP_WIDTH_M - rawXPhase < 1e-4f) 0f else rawXPhase
+                    val x1 = min(x0 + (TILE_STRIP_WIDTH_M - xPhase), xMax)
+                    val vWest = FLOOR_V_TRACK + (FLOOR_V_EAST - FLOOR_V_TRACK) * (xPhase / TILE_STRIP_WIDTH_M)
+                    val vEast = FLOOR_V_TRACK + (FLOOR_V_EAST - FLOOR_V_TRACK) * ((xPhase + (x1 - x0)) / TILE_STRIP_WIDTH_M)
+                    addFloorQuad(out, ModularPieceRole.PLAIN_FLOOR, cellIdx, subTag, x0, x1, z0, z1, u0, u1, vWest, vEast)
+                    x0 = x1
+                }
+                z0 = z1
+            }
+        }
 
         for ((cellIdx, bandMinZ, bandMaxZ) in CELL_BANDS) {
-            var zStart = bandMinZ
-            while (zStart < bandMaxZ - 1e-4f) {
-                val zEnd = min(zStart + TILE_REPEAT_M, bandMaxZ)
-                val zFrac = (zEnd - zStart) / TILE_REPEAT_M
-                val uMax = FLOOR_U_MIN + (FLOOR_U_MAX - FLOOR_U_MIN) * zFrac
-
-                var xStart = innerX
-                while (xStart < FLOOR_MAX_X - 1e-4f) {
-                    val xEnd = min(xStart + TILE_STRIP_WIDTH_M, FLOOR_MAX_X)
-                    val xFrac = (xEnd - xStart) / TILE_STRIP_WIDTH_M
-                    addFloorQuad(
-                        out, ModularPieceRole.PLAIN_FLOOR, cellIdx, "plain_tile",
-                        xStart, xEnd, zStart, zEnd,
-                        FLOOR_U_MIN, uMax,
-                        FLOOR_V_TRACK, FLOOR_V_TRACK + (FLOOR_V_EAST - FLOOR_V_TRACK) * xFrac
-                    )
-                    xStart = xEnd
-                }
-                zStart = zEnd
-            }
-
+            emitWorldAlignedBand(cellIdx, "plain_tile", innerX, FLOOR_MAX_X, bandMinZ, bandMaxZ)
             for ((czMin, czMax) in clearZones) {
                 val z0 = max(czMin, bandMinZ)
                 val z1 = min(czMax, bandMaxZ)
                 if (z1 - z0 <= 1e-4f) continue
-                val zFrac = ((z1 - z0) / TILE_REPEAT_M).coerceAtMost(1f)
-                val xFrac = EDGE_STRIP_TOTAL_WIDTH_M / TILE_STRIP_WIDTH_M
-                addFloorQuad(
-                    out, ModularPieceRole.PLAIN_FLOOR, cellIdx, "doorway_plain_tile",
-                    FLOOR_MIN_X, innerX, z0, z1,
-                    FLOOR_U_MIN, FLOOR_U_MIN + (FLOOR_U_MAX - FLOOR_U_MIN) * zFrac,
-                    FLOOR_V_TRACK, FLOOR_V_TRACK + (FLOOR_V_EAST - FLOOR_V_TRACK) * xFrac
-                )
+                emitWorldAlignedBand(cellIdx, "doorway_plain_tile", FLOOR_MIN_X, innerX, z0, z1)
             }
         }
         return out
@@ -407,8 +420,10 @@ object MetroModularLiningLayout {
     ) {
         val baseY = seg.baseY
         val topY = seg.topY
-        val vTop = 0f
-        val vBottom = (topY - baseY) / tileHeightM
+        // World-aligned vertical V so y=0 shares the exact same mortar row across East/North/South walls,
+        // station mouths, and lintels (v decreases upward so bricks stay right-side up with REPEAT wrap).
+        val vTop = -topY / tileHeightM
+        val vBottom = -baseY / tileHeightM
         if (seg.axisAlongZ) {
             for ((cellIdx, bandMinZ, bandMaxZ) in CELL_BANDS) {
                 val cStart = max(seg.spanStart, bandMinZ)
@@ -416,8 +431,8 @@ object MetroModularLiningLayout {
                 if (cEnd - cStart <= 1e-4f) continue
                 val x = seg.fixedCoord
                 if (repeating) {
-                    val u0 = (cStart - seg.spanStart) / tileWidthM
-                    val u1 = (cEnd - seg.spanStart) / tileWidthM
+                    val u0 = cStart / tileWidthM
+                    val u1 = cEnd / tileWidthM
                     out.add(
                         LiningQuadSpec(
                             role = role, cellZIndex = cellIdx, subTag = seg.tag,
@@ -451,15 +466,16 @@ object MetroModularLiningLayout {
             val cellIdx = cellIndexForZ(seg.fixedCoord)
             val z = seg.fixedCoord
             if (repeating) {
-                val uLen = (seg.spanEnd - seg.spanStart) / tileWidthM
+                val uStart = seg.spanStart / tileWidthM
+                val uEnd = seg.spanEnd / tileWidthM
                 if (seg.normalZ > 0f) {
                     out.add(
                         LiningQuadSpec(
                             role = role, cellZIndex = cellIdx, subTag = seg.tag,
-                            x0 = seg.spanStart, y0 = baseY, z0 = z, u0 = 0f, v0 = vBottom,
-                            x1 = seg.spanEnd, y1 = baseY, z1 = z, u1 = uLen, v1 = vBottom,
-                            x2 = seg.spanEnd, y2 = topY, z2 = z, u2 = uLen, v2 = vTop,
-                            x3 = seg.spanStart, y3 = topY, z3 = z, u3 = 0f, v3 = vTop,
+                            x0 = seg.spanStart, y0 = baseY, z0 = z, u0 = uStart, v0 = vBottom,
+                            x1 = seg.spanEnd, y1 = baseY, z1 = z, u1 = uEnd, v1 = vBottom,
+                            x2 = seg.spanEnd, y2 = topY, z2 = z, u2 = uEnd, v2 = vTop,
+                            x3 = seg.spanStart, y3 = topY, z3 = z, u3 = uStart, v3 = vTop,
                             nx = seg.normalX, ny = 0f, nz = seg.normalZ, tx = 1f, ty = 0f, tz = 0f
                         )
                     )
@@ -467,10 +483,10 @@ object MetroModularLiningLayout {
                     out.add(
                         LiningQuadSpec(
                             role = role, cellZIndex = cellIdx, subTag = seg.tag,
-                            x0 = seg.spanEnd, y0 = baseY, z0 = z, u0 = 0f, v0 = vBottom,
-                            x1 = seg.spanStart, y1 = baseY, z1 = z, u1 = uLen, v1 = vBottom,
-                            x2 = seg.spanStart, y2 = topY, z2 = z, u2 = uLen, v2 = vTop,
-                            x3 = seg.spanEnd, y3 = topY, z3 = z, u3 = 0f, v3 = vTop,
+                            x0 = seg.spanEnd, y0 = baseY, z0 = z, u0 = -uEnd, v0 = vBottom,
+                            x1 = seg.spanStart, y1 = baseY, z1 = z, u1 = -uStart, v1 = vBottom,
+                            x2 = seg.spanStart, y2 = topY, z2 = z, u2 = -uStart, v2 = vTop,
+                            x3 = seg.spanEnd, y3 = topY, z3 = z, u3 = -uEnd, v3 = vTop,
                             nx = seg.normalX, ny = 0f, nz = seg.normalZ, tx = -1f, ty = 0f, tz = 0f
                         )
                     )

@@ -163,32 +163,36 @@ class MaterialFactory(private val engine: Engine) {
                 void material(inout MaterialInputs material) {
                     prepareMaterial(material);
                     vec2 uv = mod(getUV0(), 32.0);
-                    vec2 tileScale = vec2(8.0, 4.0);
+                    // Horizontal 2:1 running-bond metro brick (~0.42 m x 0.21 m at uvScale=0.40)
+                    // aligned with concourse WALL_PLAIN bricks (0.37 m x 0.184 m).
+                    vec2 tileScale = vec2(6.0, 12.0);
                     vec2 tilePos = uv * tileScale;
+                    float rowIdx = floor(tilePos.y);
+                    tilePos.x += mod(rowIdx, 2.0) * 0.5;
                     vec2 tileId = mod(floor(tilePos), 64.0);
                     vec2 cell = fract(tilePos);
 
                     float edgeX = min(cell.x, 1.0 - cell.x);
                     float edgeY = min(cell.y, 1.0 - cell.y);
-                    float grout = 1.0 - smoothstep(0.02, 0.088, min(edgeX, edgeY));
+                    float grout = 1.0 - smoothstep(0.02, 0.065, min(edgeX, edgeY * 2.0));
 
-                    float perTileTone = 0.84 + 0.22 * hash21(tileId);
-                    float drip = vNoise(vec2(uv.x * 8.0, uv.y * 1.4));
-                    float grimeMask = clamp(drip * 0.72 + vNoise(uv * 15.0) * 0.45, 0.0, 1.0);
+                    float perTileTone = 0.90 + 0.12 * hash21(tileId);
+                    float drip = vNoise(vec2(uv.x * 3.0, uv.y * 0.9));
+                    float grimeMask = clamp(drip * 0.58 + vNoise(uv * 4.5) * 0.18, 0.0, 1.0);
                     grimeMask *= clamp(materialParams.grimeAmount, 0.0, 1.0);
 
                     vec3 cleanTile = materialParams.tileTint * perTileTone;
-                    vec3 grimeColor = vec3(0.075, 0.080, 0.070);
-                    vec3 groutColor = mix(materialParams.tileTint * 0.42, vec3(0.085, 0.090, 0.088), 0.55);
+                    vec3 grimeColor = vec3(0.095, 0.098, 0.090);
+                    vec3 groutColor = mix(materialParams.tileTint * 0.52, vec3(0.11, 0.11, 0.105), 0.45);
 
-                    vec3 surface = mix(cleanTile, grimeColor, grimeMask * 0.68);
-                    surface = mix(surface, groutColor, grout * 0.82);
+                    vec3 surface = mix(cleanTile, grimeColor, grimeMask * 0.52);
+                    surface = mix(surface, groutColor, grout * 0.72);
 
                     material.baseColor = vec4(clamp(surface, 0.015, 0.52), 1.0);
                     material.metallic = 0.0;
-                    material.roughness = clamp(mix(0.32, 0.90, max(grout, grimeMask * 0.85)), 0.08, 0.98);
-                    material.reflectance = clamp(mix(0.45, 0.22, grout), 0.05, 0.95);
-                    material.ambientOcclusion = clamp(1.0 - grout * 0.30, 0.15, 1.0);
+                    material.roughness = clamp(mix(0.68, 0.92, max(grout, grimeMask * 0.70)), 0.08, 0.98);
+                    material.reflectance = clamp(mix(0.32, 0.22, grout), 0.05, 0.95);
+                    material.ambientOcclusion = clamp(1.0 - grout * 0.22, 0.15, 1.0);
                 }
             """.trimIndent()
         )
@@ -300,8 +304,8 @@ class MaterialFactory(private val engine: Engine) {
         )
         tileWallInstance = registerInstance(
             metroTilesMaterial.createInstance("MetroTiles").apply {
-                setParameter("tileTint", 0.25f, 0.28f, 0.26f)
-                setParameter("grimeAmount", 0.84f)
+                setParameter("tileTint", 0.30f, 0.31f, 0.29f)
+                setParameter("grimeAmount", 0.55f)
             }
         )
         rustedMetalInstance = registerInstance(
