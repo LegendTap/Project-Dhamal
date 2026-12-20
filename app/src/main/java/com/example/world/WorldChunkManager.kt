@@ -10,20 +10,18 @@ import com.example.world.blueprint.RenderTier
 import com.example.world.blueprint.RouteGraph
 import com.example.world.blueprint.WorldBlueprint
 import com.example.world.blueprint.WorldBlueprintGenerator
-import com.example.world.render.RenderTransforms
+import com.example.world.render.WindowGlassPolicy
+import com.example.world.render.WorldRenderAssembler
 import com.example.world.streaming.StreamingQuality
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
 import com.google.android.filament.MaterialInstance
-import com.google.android.filament.RenderableManager
 import com.google.android.filament.Scene
 import com.google.android.filament.gltfio.AssetLoader
 import com.google.android.filament.gltfio.FilamentAsset
 import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
 import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
 
 data class AabbCollider(
     val minX: Double,
@@ -129,6 +127,7 @@ class WorldChunkManager(
     private var stationHiddenForCruise: Boolean = false
     private var stagingSwapStarted: Boolean = false
     private val stagedAttachQueue = ArrayDeque<ChunkCoord>()
+    val renderAssembler = WorldRenderAssembler(engine, scene)
 
     val streamer = WorldChunkStreamer(
         engine = engine,
@@ -218,6 +217,7 @@ class WorldChunkManager(
             engine, scene, materials, DOORWAY_BAYS_Z,
             staticEntities, staticWorldColliders, dockedPlatformBarrierColliders, stationLightAnchors
         )
+        staticWorldColliders.addAll(renderAssembler.buildAndRegisterTrackCaveDetails(materials, visible = true))
         buildTransitPassingLights()
         StationGeometryBuilder.buildTransitCaveSleeve(engine, scene, materials, transitCaveModules)
         worldColliderCache.invalidate()
@@ -266,6 +266,7 @@ class WorldChunkManager(
                 all.add(c)
             }
         }
+        all.addAll(renderAssembler.getLandmarkColliders())
         all
     }
 
@@ -455,6 +456,7 @@ class WorldChunkManager(
         if (hideStation != stationHiddenForCruise) {
             stationHiddenForCruise = hideStation
             StationGeometryBuilder.setEntitiesAttached(scene, staticEntities, !hideStation)
+            renderAssembler.setAuxiliaryVisibility(!hideStation)
             StationGeometryBuilder.setEntitiesAttached(scene, transitCaveModules, hideStation)
         }
         if (frame.isActive) {
@@ -474,6 +476,10 @@ class WorldChunkManager(
         } else {
             passingTunnelLights.forEach { it.worldZ = 220.0 }
             streamer.tick(fallbackX, fallbackZ, worldSeed, worldBlueprint, currentTier, activeQuality, false)
+            if (renderAssembler.stepLandmarkStreaming(fallbackX, fallbackZ, materials, visible = !hideStation)) {
+                worldColliderCache.invalidate()
+            }
+            renderAssembler.syncBorderCollars(streamer.chunkLayouts.keys, materials, visible = !hideStation)
         }
         // Single authoritative TrainPose snapshot shared across player, camera, and world render transforms
         val authPose = currentTrainPose
@@ -545,6 +551,7 @@ class WorldChunkManager(
         if (stationHiddenForCruise) {
             stationHiddenForCruise = false
             StationGeometryBuilder.setEntitiesAttached(scene, staticEntities, true)
+            renderAssembler.setAuxiliaryVisibility(true)
             StationGeometryBuilder.setEntitiesAttached(scene, transitCaveModules, false)
         }
         passingTunnelLights.forEach { it.worldZ = 220.0 }
@@ -669,21 +676,9 @@ class WorldChunkManager(
                     rm.setReceiveShadows(rInst, true)
                 }
             }
-            // Restore original SubwayCar_Internal_2 maskCutoff (0.78f): tex 14 has 0.00% <0.40 alpha and 7.83%
-            // dark glass in [0.40, 0.78), so 0.42f frosted the windows opaque. Solid walls sit at >=0.95 (83.3%).
-            var restoredGlassPrims = 0
-            for (glassName in listOf("Object_10", "Object_11")) {
-                for (entity in asset.getEntitiesByName(glassName)) {
-                    val rInst = rm.getInstance(entity)
-                    if (rInst == 0) continue
-                    for (p in 0 until rm.getPrimitiveCount(rInst)) {
-                        val mi = rm.getMaterialInstanceAt(rInst, p)
-                        mi.setMaskThreshold(GLB_WINDOW_MASK_THRESHOLD)
-                        mi.setPolygonOffset(0f, 0f)
-                        restoredGlassPrims++
-                    }
-                }
-            }
+            // Apply empirically verified WindowGlassPolicy (0.78f -> 0.915f) on Object_10/Object_11.
+            // Preserves depthWrite on the shared material (83.29% opaque walls) while stripping [0.75, 0.915) grime teeth.
+            val restoredGlassPrims = renderAssembler.applyTrainWindowGlassPolicy(asset)
             Log.i(TAG, "gltfio parsed subway_car.glb in ${gltfioParseMs}ms; glass maskThreshold=$GLB_WINDOW_MASK_THRESHOLD ($restoredGlassPrims prims)")
 
             val bbox = asset.boundingBox
@@ -776,68 +771,27 @@ class WorldChunkManager(
     }
 
     private fun applyCameraRelativeTransforms(camX: Double, camY: Double, camZ: Double, pose: TrainPose = currentTrainPose) {
-        val tm = engine.transformManager
-        val matrix = FloatArray(16)
-
-        fun updateWorldEntity(item: WorldRenderEntity) {
-            val inst = tm.getInstance(item.entity)
-            if (inst == 0) return
-            RenderTransforms.setTranslation(matrix, (item.worldX - camX).toFloat(), (item.worldY - camY).toFloat(), (item.worldZ - camZ).toFloat())
-            tm.setTransform(inst, matrix)
-        }
-
-        fun updateTrainAttached(item: TrainAttachedEntity) {
-            val inst = tm.getInstance(item.entity)
-            if (inst == 0) return
-            val c = cos(pose.yawRad.toDouble()); val s = sin(pose.yawRad.toDouble())
-            val wx = pose.originX + c * item.localX + s * item.localZ
-            val wz = pose.originZ - s * item.localX + c * item.localZ
-            RenderTransforms.setYawTranslation(
-                matrix, (wx - camX).toFloat() + pose.swayOffsetX,
-                (pose.originY + item.localY - camY).toFloat(), (wz - camZ).toFloat(), pose.yawRad
-            )
-            tm.setTransform(inst, matrix)
-        }
-
-        trainGlbAsset?.let { asset ->
-            val rootInst = tm.getInstance(asset.root)
-            if (rootInst != 0) {
-                RenderTransforms.setPivotScaleYawTranslation(
-                    matrix, (pose.originX - camX).toFloat() + pose.swayOffsetX,
-                    (pose.originY - camY).toFloat(), (pose.originZ - camZ).toFloat(),
-                    trainGlbRotY + pose.yawRad, trainGlbScale,
-                    -trainGlbCenterX, -trainGlbMinY, -trainGlbCenterZ
-                )
-                tm.setTransform(rootInst, matrix)
-            }
-        }
-
-        if (!stationHiddenForCruise) staticEntities.forEach(::updateWorldEntity)
-        testModularPreview.setTemporarilyHidden(stationHiddenForCruise)
-        if (!stationHiddenForCruise) testModularPreview.updateTransforms(camX, camY, camZ)
-        if (stationHiddenForCruise) transitCaveModules.forEach(::updateWorldEntity)
-        trainAttachedStatics.forEach(::updateTrainAttached)
-        trainSlidingDoors.forEach { (doorItem, _) -> updateTrainAttached(doorItem) }
-        passingTunnelLights.forEach(::updateWorldEntity)
-        streamer.forEachRenderEntity(::updateWorldEntity)
+        renderAssembler.applyAllTransforms(
+            camX = camX, camY = camY, camZ = camZ, pose = pose,
+            stationHiddenForCruise = stationHiddenForCruise,
+            staticEntities = staticEntities,
+            transitCaveModules = transitCaveModules,
+            trainAttachedStatics = trainAttachedStatics,
+            trainSlidingDoors = trainSlidingDoors,
+            passingTunnelLights = passingTunnelLights,
+            trainGlbAsset = trainGlbAsset,
+            trainGlbRotY = trainGlbRotY,
+            trainGlbScale = trainGlbScale,
+            trainGlbCenterX = trainGlbCenterX,
+            trainGlbMinY = trainGlbMinY,
+            trainGlbCenterZ = trainGlbCenterZ,
+            testModularPreview = testModularPreview,
+            forEachStreamedEntity = streamer::forEachRenderEntity
+        )
     }
 
-    private fun createRenderable(mesh: GeneratedMesh, material: MaterialInstance, castShadows: Boolean): Int {
-        val entity = EntityManager.get().create()
-        RenderableManager.Builder(1)
-            .boundingBox(mesh.boundingBox)
-            .geometry(0, RenderableManager.PrimitiveType.TRIANGLES, mesh.vertexBuffer, mesh.indexBuffer, 0, mesh.indexCount)
-            .material(0, material).castShadows(castShadows).receiveShadows(true).build(engine, entity)
-        scene.addEntity(entity)
-        return entity
-    }
-
-    private fun destroyEntity(entity: Int, mesh: GeneratedMesh) {
-        scene.remove(entity); engine.destroyEntity(entity)
-        EntityManager.get().destroy(entity); mesh.destroy(engine)
-    }
-
-    private fun destroyRenderEntities(list: List<WorldRenderEntity>) = list.forEach { destroyEntity(it.entity, it.mesh) }
+    private fun createRenderable(mesh: GeneratedMesh, material: MaterialInstance, castShadows: Boolean): Int =
+        renderAssembler.createRenderable(mesh, material, castShadows)
 
     fun destroy() {
         clearStagedChunks()
@@ -848,11 +802,12 @@ class WorldChunkManager(
         resourceLoader?.destroy(); resourceLoader = null
         assetLoader?.destroy(); assetLoader = null
         materialProvider?.destroy(); materialProvider = null
-        destroyRenderEntities(staticEntities); staticEntities.clear()
-        destroyRenderEntities(transitCaveModules); transitCaveModules.clear()
-        trainAttachedStatics.forEach { destroyEntity(it.entity, it.mesh) }; trainAttachedStatics.clear()
-        trainSlidingDoors.forEach { (item, _) -> destroyEntity(item.entity, item.mesh) }; trainSlidingDoors.clear()
-        destroyRenderEntities(passingTunnelLights); passingTunnelLights.clear()
+        renderAssembler.destroyRenderEntities(staticEntities); staticEntities.clear()
+        renderAssembler.destroyRenderEntities(transitCaveModules); transitCaveModules.clear()
+        trainAttachedStatics.forEach { renderAssembler.destroyEntity(it.entity, it.mesh) }; trainAttachedStatics.clear()
+        trainSlidingDoors.forEach { (item, _) -> renderAssembler.destroyEntity(item.entity, item.mesh) }; trainSlidingDoors.clear()
+        renderAssembler.destroyRenderEntities(passingTunnelLights); passingTunnelLights.clear()
+        renderAssembler.destroy()
     }
 
     companion object {
@@ -869,7 +824,7 @@ class WorldChunkManager(
         const val TRACK_CAVE_NORTH_INNER_Z = -75.70
         const val TRANSIT_NOSE_SAFETY_MARGIN = 2.0
         const val MAX_TRANSIT_NORTH_DISPLACEMENT = TransitController.MAX_TRANSIT_NORTH_DISPLACEMENT
-        const val GLB_WINDOW_MASK_THRESHOLD = 0.78f
+        const val GLB_WINDOW_MASK_THRESHOLD = WindowGlassPolicy.SOLID_MASK_THRESHOLD
 
         /** Measured doorway bays: outer 1.80 m (-16.83..-15.03, 15.03..16.83), inner 1.79 m (-4.86..-3.07, 3.07..4.86). */
         val DOORWAY_BAYS_Z = listOf(

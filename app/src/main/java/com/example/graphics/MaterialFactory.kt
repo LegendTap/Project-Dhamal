@@ -26,6 +26,7 @@ class MaterialFactory(private val engine: Engine) {
     val rustedMetalMaterial: Material
     val fluorescentTubeMaterial: Material
     val silhouetteMaterial: Material
+    val glassTintMaterial: Material
 
     val concreteInstance: MaterialInstance
     val concreteFloorInstance: MaterialInstance
@@ -35,6 +36,9 @@ class MaterialFactory(private val engine: Engine) {
     val fluorescentInstance: MaterialInstance
     val emergencyLightInstance: MaterialInstance
     val statusGreenLedInstance: MaterialInstance
+    val signageAmberInstance: MaterialInstance
+    val signageCyanInstance: MaterialInstance
+    val glassTintInstance: MaterialInstance
     val silhouetteInstance: MaterialInstance
 
     private val floodedConcreteWalls: MaterialInstance
@@ -272,6 +276,8 @@ class MaterialFactory(private val engine: Engine) {
             """.trimIndent()
         )
 
+        glassTintMaterial = compileTransparentGlassMaterial(targetApi)
+
         // Base & ABANDONED_METRO MaterialInstances (muted aged tile tint & damp concrete)
         concreteInstance = registerInstance(
             brutalistConcreteMaterial.createInstance("ConcreteWalls").apply {
@@ -319,6 +325,29 @@ class MaterialFactory(private val engine: Engine) {
             fluorescentTubeMaterial.createInstance("BreakerLed").apply {
                 setParameter("emissiveColor", 0.22f, 0.88f, 0.45f)
                 setParameter("flickerIntensity", 1.2f)
+            }
+        )
+        signageAmberInstance = registerInstance(
+            fluorescentTubeMaterial.createInstance("SignageAmber").apply {
+                setParameter("emissiveColor", 0.96f, 0.74f, 0.26f)
+                setParameter("flickerIntensity", 1.35f)
+            }
+        )
+        signageCyanInstance = registerInstance(
+            fluorescentTubeMaterial.createInstance("SignageCyan").apply {
+                setParameter("emissiveColor", 0.42f, 0.88f, 0.86f)
+                setParameter("flickerIntensity", 1.25f)
+            }
+        )
+        glassTintInstance = registerInstance(
+            glassTintMaterial.createInstance("GlassTintBlend").apply {
+                setParameter(
+                    "tintColor",
+                    com.example.world.render.WindowGlassPolicy.BLEND_GLASS_TINT_R,
+                    com.example.world.render.WindowGlassPolicy.BLEND_GLASS_TINT_G,
+                    com.example.world.render.WindowGlassPolicy.BLEND_GLASS_TINT_B
+                )
+                setParameter("opacity", com.example.world.render.WindowGlassPolicy.BLEND_GLASS_ALPHA)
             }
         )
         silhouetteInstance = registerInstance(
@@ -464,6 +493,42 @@ class MaterialFactory(private val engine: Engine) {
             .build(engine)
 
         Log.i(TAG, "Compiled runtime procedural PBR material: $name")
+        materials.add(material)
+        return material
+    }
+
+    private fun compileTransparentGlassMaterial(targetApi: MaterialBuilder.TargetApi): Material {
+        val builder = MaterialBuilder()
+            .name("ArchitecturalGlassBlend")
+            .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
+            .shading(MaterialBuilder.Shading.LIT)
+            .blending(MaterialBuilder.BlendingMode.TRANSPARENT)
+            .depthWrite(com.example.world.render.WindowGlassPolicy.BLEND_GLASS_DEPTH_WRITE)
+            .doubleSided(true)
+            .platform(MaterialBuilder.Platform.MOBILE)
+            .targetApi(targetApi)
+            .optimization(MaterialBuilder.Optimization.NONE)
+            .uniformParameter(MaterialBuilder.UniformType.FLOAT3, "tintColor")
+            .uniformParameter(MaterialBuilder.UniformType.FLOAT, "opacity")
+            .material(
+                """
+                void material(inout MaterialInputs material) {
+                    prepareMaterial(material);
+                    float a = clamp(materialParams.opacity, 0.02, 0.45);
+                    material.baseColor = vec4(materialParams.tintColor * a, a);
+                    material.metallic = 0.0;
+                    material.roughness = 0.12;
+                    material.reflectance = 0.55;
+                }
+                """.trimIndent()
+            )
+        val pkg = builder.build()
+        check(pkg.isValid) { "Failed to compile ArchitecturalGlassBlend" }
+        val buffer = pkg.buffer
+        val material = Material.Builder()
+            .payload(buffer, buffer.remaining())
+            .build(engine)
+        Log.i(TAG, "Compiled runtime BLEND glass material (depthWrite=${com.example.world.render.WindowGlassPolicy.BLEND_GLASS_DEPTH_WRITE})")
         materials.add(material)
         return material
     }

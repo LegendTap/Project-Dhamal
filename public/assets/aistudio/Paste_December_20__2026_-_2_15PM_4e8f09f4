@@ -1,0 +1,167 @@
+[UNI 5v — PHASE 5B] — PROJECT: UNKNOWN
+PHYSICAL WORLD REALIZATION, ALL 21 LANDMARKS, WINDOW BLEND FIX & GEOGRAPHICAL INTEGRITY
+
+ROLE: Principal World Architect, Graphics Engineer, Procedural Systems Lead, and Mobile Performance Engineer.
+STATUS: AUTHORIZED FOR IMPLEMENTATION.
+PREVIOUS GATE: Pre-5B corrective pass verified green — 112/112 tests across 26 classes, validate_atlas.py VALIDATION_ERRORS=0 STATUS=PASS, 174/174 soft-lock scenarios passing, APK 95,738,422 B, 8/8 listed protected files byte-identical, playerTrainRelErrorM=0.0, finalDockErrorM=0.0.
+PRIMARY OBJECTIVE: Transform the authoritative 4.096 km × 4.096 km atlas into one coherent, persistent, procedurally generated, traversable underground civilization — while landing the two user-approved pull-ins: (1) train window BLEND transparency fix on Object_10/Object_11, and (2) resolving all 9 unmodeled atlas sub-buses.
+
+This is an implementation task. Documentation-only completion is not acceptable.
+ZERO stubs. ZERO `// TODO`. ZERO fake placeholder boxes or empty shells. ZERO invented sizes/hashes. ZERO git commands. ZERO bodycam/stamina regressions. ZERO claims about phone FPS, VRAM, or visual quality without real device testing.
+
+---
+
+### 0. HARD BASELINE, PROTECTED FILES & CONSTRAINTS
+
+1. **Protected Files (verify and print actual `sha256sum` + exact byte size for ALL 9 before and after):**
+   - `app/src/main/assets/models/subway_car.glb` (`19878656 B`): `1379dff304236bbb73691238414e76e742a566ca61f94cd29fabc142d14d15d1`
+   - `app/src/main/assets/models/test_modular.glb` (`1086368 B`): `0fb5ef51ca033864b8a7d44c3b136bff2f908a2eb1511c7705f0e58403fb1876` (debug-only behind `POS DBG`; `1.0667×` locked strictly as wide station/platform deck reference — 3 tiles ≈ `16.0005 m` — NOT for `4.4 × 3.6 m` corridors; do NOT promote into gameplay until its 12× 1024 px JPEGs are resized from ~64 MiB est. to ~512 px / ~16 MiB est.)
+   - `app/src/test/java/com/example/GoldenMasterBaselineTest.kt` (`7488 B`): `adb91f828f0f179d2be3f47f85a86a562ee0ab0eaab6156925219cab363ca63a`
+   - `app/src/main/java/com/example/game/SectorMapOverlay.kt` (`22591 B`): `040ad9ed229487c8ddc3e49079dd680312ea5bdf5e4ee3ae70d5de842143cd1e` (reserved for Phase 5C dual-scale upgrade)
+   - `app/src/main/res/values/strings.xml` (`1365 B`): `f6c6bc33ea7b847c2082b2053a2f4b12dd2932d1bc464a44b62bcf11360c93cd`
+   - `app/src/test/java/com/example/GameplaySystemsTest.kt` (`6437 B`): `8b9ad14dc086f7dd25974cdf7478baa8d9acb990e7ea937458e3163746f645d2`
+   - `app/src/main/java/com/example/game/StalkerEntity.kt` (`23415 B`): `7ac614cb699d90b8a71fc3e395495678caa3df8e1702bc382f655d3c3eee3dcd`
+   - `app/src/main/java/com/example/game/StalkerRenderer.kt` (`10022 B`): `57edacd97e5585091f863c96484d1ca9d05a2e4a7994da093bec2f0dfb18d863`
+   - `app/build.gradle.kts` (`5701 B`): `d48bcc9fc76fb57787c76fcfd625200c89f5c6399bced0ded744a6222dd45a55`
+   - Three historical Golden Master hashes immutable:
+     - `GOLDEN_CONSTANTS_SHA256=3fe2d172981610ecedfb9616cea6b98a2fca21ba5dd9ebc3064b90aef4661a48`
+     - `GOLDEN_PORTAL_CHUNKS_SHA256=f0f140d3188ca2c7aeddbda26951e767416eaa9b9a29298af08020b2f9890447`
+     - `GOLDEN_NEIGHBORHOOD_9X9_SHA256=43cbccc3e0f922d869c972c8d37e93ef17db06898b1fa1cbbc1cd12335ff2de7`
+2. **Engine, Platform & Asset Rules:**
+   - Kotlin, Filament `1.82.0`, Java 11 bytecode, `minSdk 26`, `targetSdk 34`, `compileSdk 37`, Vulkan with GLES 3.2 fallback.
+   - Because this game is sideloaded for Tap and friends, Play Store download-size caps do NOT matter — **phone RAM, VRAM, load time, streaming stutter, and frame pacing do**.
+   - Keep `ASSET_ALLOWLIST.json` valid (`AssetAllowlistTest` green), `Metro.glb` permanently absent (`GroundContactGuardTest` green), zero new external assets, zero external image textures, and zero bundled `.filamat`. Reuse existing PBR base materials via `MaterialInstance` overrides.
+   - Keep pure-Kotlin packages (`world/blueprint`, `world/state`, `world/infra`, `world/query`, `world/topology`, `world/streaming`) free of `android.*`, `com.google.android.filament.*`, asset refs (`assets/`, `.glb`, `SubwayCarAssetCache`, `ASSET_ALLOWLIST`), and float-trig determinism leaks (`PortabilityGateTest` green).
+   - Mirror the `StationGeometryLayout.kt` → `StationGeometryBuilder.kt` split: keep all `*Layout` / `*Catalog` / `*Resolver` / `*Profile` geometry descriptors pure Kotlin (JVM-testable), and confine Filament buffer/entity creation to thin uploaders under `app/src/main/java/com/example/world/render/`.
+3. **File-Size Caps & Real Package Paths:**
+   - Real existing paths under `app/src/main/java/com/example/world/`: `TransitController.kt` (886), `StationGeometryLayout.kt` (361), `StationGeometryBuilder.kt` (187), `TransitWrapTelemetry.kt` (170), `WorldChunkManager.kt` (882), `ChunkLayoutGenerator.kt` (766).
+   - **`WorldChunkManager.kt ≤ 900` lines** (extract `WorldRenderAssembler.kt` FIRST so it drops below ~820 lines before wiring Phase 5B!).
+   - **`ChunkLayoutGenerator.kt ≤ 766` lines** (preserve unless a minimal read hook is strictly required).
+4. **Minimalist FPP Lock:** Normal FPP, icon-only HUD, `showDebugCoords = false` default, `POS DBG` `MIN / FULL` (`MIN` default), unlimited sprint, ZERO `hud_rec_label`, `stamina`, `exhausted`, `bodycam`, `BODYCAM`, `scanline`, radial vignette, glitch tear bands, exposure strobing, or camera roll jitter. `SpatialDeceptionHook` affects world state/signage/doors/lamps only.
+
+---
+
+### 1. STAGE 5B-0 — PRE-FLIGHT AUDIT, WINDOW FIX, 9 SUB-BUSES & HOUSEKEEPING
+
+#### A. Pre-Flight Read & Baseline Record
+Inspect the **actual current files on disk** (re-locate line numbers; never trust stale reports):
+- Docs: `README.md`, `WORLD_ARCHITECTURE.md`, `docs/UNI5v_PROGRESS.md`, `docs/MASTER_GEOGRAPHICAL_ATLAS.md`, `docs/GEOLOGY_AND_DEPTH.md`, `docs/LANDMARK_REGISTRY.md`, `docs/RAILWAY_NETWORK.md`, `docs/WORLD_HISTORY.md`, `app/docs/ASSET_PIPELINE.md` (check actual repo location), `docs/TEST_MODULAR_AUDIT.md` (if present), `app/src/main/assets/ASSET_ALLOWLIST.json`.
+- Code: `WorldBlueprint.kt`, `WorldBlueprintGenerator.kt`, `WorldQueryService.kt`, `ReservationRaster.kt`, `RegionCatalog.kt`, `GeologyCatalog.kt`, `StratumSystem.kt`, `RouteGraph.kt`, `InfrastructureGraph.kt`, `WorldStateStore.kt`, `ChunkLayoutGenerator.kt`, `ChunkTopologyModels.kt`, `CanonicalEdgeResolver.kt`, `EnvironmentalPass.kt`, `ChunkGeometryBuilder.kt`, `MeshGenerator.kt`, `WorldChunkManager.kt`, `WorldChunkStreamer.kt`, `StreamingPlanner.kt`, `StationGeometryLayout.kt`, `StationGeometryBuilder.kt`, `TransitController.kt`, `MaterialFactory.kt`, `LightingRig.kt`, `CreditsDialog.kt`, relevant tests.
+- Record baseline: test & class counts, atlas status, APK status/size, `WorldChunkManager.kt` & `ChunkLayoutGenerator.kt` line counts, asset manifest, 9 protected hashes, blueprint fingerprint, region/landmark counts, streaming & runtime mode.
+
+#### B. Headroom Extraction & User-Approved Fixes
+1. **Extract `app/src/main/java/com/example/world/render/WorldRenderAssembler.kt` FIRST:** Move chunk/border/cave/signage/landmark render-binding orchestration out of `WorldChunkManager.kt` so it drops safely under ~820 lines before wiring Phase 5B.
+2. **Train Window `BLEND` Transparency Fix (`Object_10`/`Object_11`, DO NOT edit `subway_car.glb`):**
+   - `95653.jpg` showed torn dark grime teeth along top/bottom window edges under `ALPHA_MODE_MASK` (`0.78f`; earlier `0.42f` looked frosted/closed).
+   - Confirm whether the horizontal black center mullion shares the same material/texture as the glass panes.
+   - Replace hard `ALPHA_MODE_MASK` cutout snapping with smooth **`BLEND` transparency** (`depthWrite = false`, sorted after opaque interior seats and before fog/HUD as Filament `1.82.0` supports) OR a clean low-opacity tinted glass `MaterialInstance` override removing jagged edges without refrosting, while keeping the mullion bar solid/dark and preserving clear sightlines to the East Portal, pillars, and wall signs.
+   - Keep `setPolygonOffset(0f, 0f)` unless strictly justified across Vulkan/GLES drivers. Add a JVM unit test verifying the material parameter configuration (NOT fake pixel output), and mark actual Vulkan + GLES 3.2 appearance as **device-pending**.
+3. **Resolve ALL 9 Unmodeled Atlas Sub-Buses NOW (keep `BUS_IND_VENT` intact!):**
+   - Audit and model: `BUS_ABN_CORE` (incl. collapsed `VL_STAGE2_COLLAPSED_STUB`), `BUS_ABN_DEEP`, `BUS_ABN_WEST`, `BUS_CITY_EAST`, `BUS_CITY_WEST`, `BUS_FLOOD_PORT`, `BUS_FLOOD_WEST`, `BUS_IND_CARGO`, `BUS_IND_WEST` (`12 + 9 = 21` buses total).
+   - Ground EVERY bus in the actual atlas/docs/region topology: stable ID, geographical scope, parent source/substation, distribution path, downstream consumers, landmark/route connections, normal state, emergency state, transitive `busDependsOn()` dependencies, and failure behaviour. Do **NOT** invent fake generators or meaningless empty shells to silence missing-ID checks — if any route truly lacks enough authoritative info to define its topology, stop/report that exact unresolved ID honestly.
+   - Synchronize `docs/RAILWAY_NETWORK.md`, `WORLD_ARCHITECTURE.md`, `tools/validate_atlas.py`, and `atlas_parity.json` (if bus metadata lives there) without changing any golden hash, region partition, landmark footprint, or route length.
+   - Add a **strict full-atlas foreign-key check** in `InfrastructureGraphTest.kt` + `tools/validate_atlas.py` covering routes, vertical links (incl. collapsed stub), landmarks, and barriers; re-run all soft-lock scenarios (old 174 + any new ones; report exact `POWERED_PASS`, `EMERGENCY_PASS`, `PHYSICAL_ACCESS_PASS`, `SOFTLOCK_PASS`, `FAILURES`).
+4. **Housekeeping & Discrepancy Checks (report verbatim):**
+   - **`60.0 m` vs `64.0 m` wrap discrepancy:** Print the live wrap constants from `TransitController.kt` and state clearly which distance runs today.
+   - **4-bay doorway boarding test past `platform_edge_1..5`:** `platform_edge_1..5` (`minX = -1.82`) and `station_north_w`/`station_south` (`-1.80`) sit `0.038–0.058 m` west of peak east train sway (`-1.762`). Add a test proving the player capsule (`PLAYER_RADIUS = 0.24 m`) walks cleanly across **all 4 docked doorway bays** between east platform and Car 1 / Car 2 (`carFloorY = -0.0117 m`) with zero invisible lip — while staying blocked between doorways and at cave ends.
+   - Print `app/src/main/assets/ASSET_ALLOWLIST.json` **verbatim**.
+   - Verify `CreditsDialog.kt` accurately credits Alex Murias (`Unikosplay`, CC-BY-4.0, "Modified") for `test_modular.glb` only (zero stale `Metro.glb` reference).
+   - Check `95620.jpg` vertical white bar (~93% screen width) and `95651.jpg` diagonal white streak behind top-right Map/Warning icons (e.g., Compose `verticalScroll` bar vs. ceiling fixture geometry; disable scrollbar indicator if it's from `POS DBG`).
+   - Note that the missing `google-services.json` Gradle warning stays harmless offline (do not edit `app/build.gradle.kts`).
+
+---
+
+### 2. STAGE 5B-1 TO 5B-4 — PHASE 5B ARCHITECTURE & FULL WORLD REALIZATION
+
+Do not build 21 disconnected boxes. Consume the authoritative blueprint verbatim — do NOT move landmarks, alter railway routes, or invent a second geography.
+
+#### Stage 5B-1 — Pure-Kotlin Realization Foundation (`world/render/` descriptors + resolvers)
+Create focused components reusing `MeshGenerator` (no incompatible second mesh pipeline!) and matching existing classes where equivalent functionality exists:
+1. **Complete 21-Landmark Realization Matrix** (read verbatim from `docs/LANDMARK_REGISTRY.md` & `LandmarkCatalog.kt` BEFORE writing geometry): ID, category (hero/major), region, tier (`T0–T4`), coords, horizontal footprint, vertical extent (`floor/roof/structural limits`, separate from tier!), architectural family, required components, entrances/exits, rail/station link, power/water/ventilation link, geology constraints, collision needs, reservation bounds, Ring 0/1/2 representation, dependencies, required tests.
+2. **`LandmarkGeometryCatalog.kt`**: Reusable procedural primitives/compositions built on `MeshGenerator` — structural & reinforced columns, beams/crossbeams, reinforced & load-bearing walls, curved/vaulted ceilings, floor slabs, elevated platforms, foundations, stairs, ramps, service corridors, arches, heavy industrial frames, pipes/conduits, cable trays, ventilation ducts, shaft walls, flood barriers, retaining walls, large chamber supports, maintenance gantries, industrial foundations. Emit valid finite positions, indices, CCW winding, unit normals, tangent frames (for normal-mapped PBR materials, finite & orthogonal), UVs, bounds, and material IDs — zero degenerate triangles or needless duplicate vertices.
+3. **`LandmarkPlacementResolver.kt`**: Deterministic registry coords, orientation, horizontal footprint, vertical extent, tier, neighboring chunks, geological constraints, rail proximity, infrastructure links, reservation conflicts, entrance/exit placement. **Stop and report** if any registry entry is physically impossible instead of silently moving it.
+4. **`LandmarkDetailProfile.kt`**: Explicit profiles for **Hero** vs **Major** across **Ring 0** (full detail + collision + entrances/exits + local infra), **Ring 1** (simplified silhouettes, reduced detail, no unnecessary gameplay collision), and **Ring 2** (topology/geography metadata only — zero heavy geometry).
+5. **`RegionArchitectureProfile.kt`** (ALL 6 regions: `CENTRAL_METRO_CORE`, `ABANDONED_METRO`, `INDUSTRIAL_NETWORK`, `FLOODED_INFRASTRUCTURE`, `DEEP_BUNKER`, `BURIED_CITY`): distinct structural language (NOT just material colour!), typical room/chamber proportions, wall & ceiling construction, support spacing, density, exposed infrastructure, rail & vertical integration, geological adaptation, landmark architectural families, construction-era (`eraStack`) continuity, and transition rules.
+6. **Geological Constraint Integration** (all **8 authoritative `GeologicalVolume`s**): chamber span vs stability/support bracing, water source & containment for flooded zones, depth/rock lining for deep bunkers, natural irregular rock vs human-modified faces for caverns, excavation linings where rails meet geological barriers — without breaking mandatory rail routes or vertical links.
+7. **Reservation & Traversal Pipeline (enforced order):** registry → coords/tier → geology → rail/infra reservations → neighbors → entrances/exits → footprint/bounds check → geometry → collision → traversal check → commit to streamer. Never overwrite a mandatory railway, portal, station, vertical link, or protected corridor.
+
+#### Stage 5B-2 — Realize ALL 21 Landmarks (`LandmarkBuilder.kt` + family builders)
+Read all 21 IDs verbatim from `docs/LANDMARK_REGISTRY.md` / `LandmarkCatalog.kt` — never hardcode an approximate list:
+- **9 `TIER_1_HERO` Landmarks:** Preserve `CENTRAL_METRO_STATION` untouched (`44 × 72 × 9.20 m`). Build distinct, individually recognizable, multi-bay architectural compositions (NOT one resized room generator!) for the remaining 8 hero landmarks matching their real function and geology (e.g., turbine drums & crane gantries, octagonal cistern basins & suspended steel grates, concentric blast rings & containment monolith, stepped window-grid colonnades & civic plinth, spiral gallery shaft & freight hoist, plus the 3 other registered hero landmarks verbatim).
+- **12 `TIER_2_MAJOR` Landmarks:** Individually proportioned functional architecture (maintenance installations, switchgear/breaker galleries, pump/water-control halls, freight ports, depots, ventilation stacks, acoustic chambers, civic archives, geological interfaces — matched strictly to the registry, NOT 12 identical rectangles!).
+- **Strict Completion Definition:** A landmark is `COMPLETE` ONLY with deterministic placement, real structural geometry, matched collision, valid geology, physically traversable entrances/exits, zero mandatory-route obstruction, Ring 0/1/2 support, deterministic regen, and passing tests. Otherwise mark it honestly `PARTIAL` or `BLOCKED`!
+
+#### Stage 5B-3 — Regional Borders, 5 Corridor Profiles, West Track Strip & Stencil Signage
+1. **`RegionalTransitionResolver.kt` + `RegionBorderBuilder.kt`:**
+   - Resolve transitions from **actual world `(x, z)` position**, NOT just chunk center — a single `64 m` chunk spanning two regions must render exact per-position regional architecture with zero seams, floating walls, overlapping shells, missing slabs, duplicate colliders, or sudden width mismatches!
+   - Emit physical transition bulkheads (airlock collars, drainage sluice arches, steel-to-concrete cuts, checkpoint surrounds) at `regionBorderGate` / cross-region links with corridor-matched collider openings. Cache transition decisions (no heavy per-frame recalculation).
+2. **`CorridorProfileBuilder.kt` (5 Functional Corridor Profiles mapped cleanly onto the 6 regions):**
+   - `METRO_PASSENGER`: cut-and-cover tiled rectangle (**strictly preserving `4.4 × 3.6 m`** on mandatory routes!), conduit cable trays, recessed fluorescent bays.
+   - `INDUSTRIAL_SERVICE`: ribbed I-beam gantry vault (`5.2 × 4.6 m` trunk clearance), twin overhead ducts, crane rail ledges.
+   - `FLOODED_MAINTENANCE`: arched storm-drain culvert, recessed side drainage gutters, raised steel grating walkway above water level, tide-line stain band.
+   - `REINFORCED_BUNKER`: chamfered octagonal blast ribs, heavy armoured door surrounds, floor power-cable trenches.
+   - `BURIED_URBAN`: tall stepped colonnade street-canyon (`6.4–8.5 m` vault illusion), recessed dark window niche grids, cracked curbstone plinths.
+   - **Rail overlays:** `METRO_MAIN` twin steel rails, concrete sleepers, third-rail hazard strip, distance-indexed `KM` stanchions; `RAIL_SECONDARY` rusted dead-end spurs with steel buffer stops.
+   - Collision-safe transition collars wherever two profiles meet.
+3. **`TrackCaveDetailBuilder.kt` (`6.475 m` West Pit Strip + Future Perimeter Sockets):**
+   - **Reconcile existing `StationGeometryLayout` `-10.60` west curb FIRST** (exact `x, y, z` vs. west wall `-12.500` and train west edge `-6.025` / peak sway `-6.038`). Do NOT bury siding rails or catwalks inside solid curb concrete! Place raised service gallery/alcoves/signals/hanging cables cleanly in `[-12.500, -10.60]` and dark secondary maintenance siding rail + sleepers / drainage floor in `[-10.60, -6.038]`, staying clear of peak sway `-6.038`.
+   - Build future perimeter sockets:
+     - `SOUTH_PORTAL` (`z = 36.0, x ∈ [17.0, 23.0]`): recessed sealed heavy blast shutter (`BAR_SOUTH_SHUTTER`), frame collar, stencil toward `BURIED_CITY`.
+     - `WEST_EXPANSION` (`y = -6.0 m` sub-platform underpass clearing `-0.78 m` rail bed by `5.22 m` beyond `x = -12.5`): descending shaft/portal shell + sealed west cave spur bulkhead (`BAR_WEST_UNDERPASS_GATE`).
+4. **`ProceduralSignageBuilder.kt` (Pure-Code Horizontal-Run-Merged Stencil/LED Quads):**
+   - 5×7 / crisp geometric bitmap-to-quad rasterizer merging horizontal lit runs per row (zero image textures, zero Android `Bitmap`/`Canvas` fonts, tight triangle count).
+   - World signs (`"CENTRAL METRO"`, `"STN-01"`, `"NORTH INTERCHANGE"`, `"DEPTH -920M"`, `"KM 1.4"`, `"RESTRICTED"`, `"UNDERPASS SEALED"`, region headers, landmark/shaft labels) + `SpatialDeceptionHook` (`SIGNAGE_TEXT_GLITCH`, `WRONG_KM_MARKER`) with exact rollback.
+5. **Tie Physical Infrastructure Rooms to Real Graph IDs:** Substations, breaker rooms, pump rooms, cable galleries, ventilation equipment, and emergency power bays inside landmarks must link to real `InfrastructureGraph` IDs — zero purely decorative dead power props claiming to represent systems.
+
+#### Stage 5B-4 — Ring 0 / Ring 1 / Ring 2 Streaming Integration (NO Separate Streamer!)
+- Integrate directly into existing `WorldChunkStreamer.kt` / `StreamingPlanner.kt` via `WorldRenderAssembler.kt`:
+  - **Ring 0:** Full geometry, colliders, entrances/exits, local infrastructure, signage.
+  - **Ring 1:** Simplified silhouettes & landmarks (no unnecessary gameplay collision; respects adaptive degrade / `LOW`).
+  - **Ring 2:** Pure topology/geographical identity only (zero heavy meshes).
+- **Hard lifecycle rules:** Async topology generation, **≤ 1 heavy GPU upload per frame**, proper cancellation, epoch protection, zero stale commits, zero duplicate GPU uploads, zero invalid Filament handles across `Engine` recreation (Vulkan ↔ GLES), clean unload disposal, **zero eager instantiation of all 21 landmarks at startup**, and deterministic output independent of chunk load order!
+- Batch compatible geometry intelligently while keeping sane culling boundaries (do not emit one gigantic monolithic mesh for an entire multi-chunk landmark).
+
+---
+
+### 3. ANTI-TRUNCATION STAGE GATE & STOP CONDITIONS
+
+- **Execute Stage 5B-0 → 5B-1 → 5B-2 (Hero first, then Major) → 5B-3 → 5B-4 → 5B-5.**
+- If output budget gets tight, **STOP cleanly at a finished, compiling, tested stage boundary** (e.g., after `5B-0 + 5B-1 + 5B-3`, or after `Hero 9` before `Major 12`), run tests + `assembleDebug` + `validate_atlas.py`, mark unbuilt landmarks `PARTIAL` or `BLOCKED`, and give the exact resume command (`CONTINUE PHASE 5B-2 MAJOR` etc.). Never truncate files or fake completion!
+- **Mandatory STOP & REPORT Conditions:** Landmark contradicts atlas geography; mandatory railway/portal obstructed; no valid traversal path; geology makes structure impossible; vertical link becomes inaccessible; unavoidable cross-chunk seam; render/collider mismatch; streaming handle leak/invalid ownership; determinism break; protected file or golden hash drift; unapproved external asset required; invariant weakened.
+
+---
+
+### 4. STAGE 5B-5 — TESTS, VALIDATION & BUILD GATE
+
+Do NOT weaken any existing test. Add/update focused suites checking **actual production emitted geometry** (zero duplicated formula literals!):
+1. **`LandmarkRegistry & Placement Tests`:** all 21 entries resolve, stable IDs, valid region/tier/footprint/vertical extent, realization status assigned, zero unintended overlap, deterministic placement, reservation & neighbor chunk consistency, orientation & coords.
+2. **`Geological Compatibility Tests`:** all 8 geological volumes represented, landmark/geology pairing, flooding/water containment, depth vs tier distinction, zero unsupported contradictions.
+3. **`Traversal & Clearance Tests`:** physical entrance/exit reachability through generated geometry, `PLAYER_RADIUS = 0.24 m` capsule clearance, **4-bay doorway boarding test** past `platform_edge_1..5`, cave-end & between-door blocking, railway/swept-volume clearance, chunk-boundary connectivity, vertical access.
+4. **`Geometry & Signage Tests` (`ProceduralSignageTest`, `CorridorAndCaveGeometryTest`, `LandmarkGeometryTest`):** finite vertex coords, valid indices, non-degenerate triangles, consistent CCW winding, unit normals, valid tangent frames, valid UVs/bounds, zero duplicate surfaces or severe overlaps, collision-to-mesh alignment, signage run-merge ratio + `SpatialDeceptionHook` exact rollback, `TrackCaveDetailBuilder` (`-10.60` curb reconciliation + `-6.038` peak-sway clearance + `SOUTH_PORTAL` + `WEST_EXPANSION`), all 5 corridor profiles + transitions, multi-region single-chunk seam test.
+5. **`Streaming & Lifecycle Tests`:** Ring 0 detailed vs Ring 1 simplified vs Ring 2 topology-only, order-independent determinism, cancellation, stale epoch rejection, clean unload disposal, zero duplicate GPU uploads.
+6. **`InfrastructureGraphTest` + Window Config Test:** `BUS_IND_VENT` intact, all 9 newly modeled regional buses (or reported gaps), **full-atlas zero-dangling-FK check**, updated soft-lock verdict counts, and window `BLEND` material config check.
+
+Run ALL of:
+1. `./gradlew :app:testDebugUnitTest --rerun-tasks --no-daemon`
+2. `./gradlew assembleDebug --no-daemon`
+3. `python3 tools/validate_atlas.py`
+4. `sha256sum` + exact byte sizes for **ALL 9 protected files** + grouped `unzip -l app/build/outputs/apk/debug/app-debug.apk` breakdown + forbidden-string grep + pure-Kotlin isolation check.
+
+---
+
+### 5. REQUIRED FINAL REPORT (ZERO OMISSIONS)
+
+1. **A. Implementation Summary & Manifest:** Every new/modified/untouched file, lines before → after, exact byte size, SHA-256, architectural purpose (confirming `WorldChunkManager.kt ≤ 900` & `ChunkLayoutGenerator.kt ≤ 766`), plus `ASSET_ALLOWLIST.json` verbatim.
+2. **B. Individual 21-Landmark Realization Matrix:** One row per landmark (all 21 individually — NO collective "21 supported" shortcut!): `ID | Region | Tier | Architecture | Geometry | Collision | Entrances/Exits | Rail/Infra | Geology | Streaming R0/R1/R2 | Tests | Status (COMPLETE/PARTIAL/BLOCKED)`.
+3. **C. Regional Architecture & Transitions:** All 6 regions (structural identity, geometry, corridor profiles, geology, infra, position-based border transitions) + 5 corridor profiles + `TrackCaveDetailBuilder` (`-10.60` curb & `-6.038` sway) + signage merge ratio.
+4. **D. Geological Integrity:** All 8 volumes, landmark compatibility, water/flood containment, depth vs tier, unresolved conflicts.
+5. **E. Traversal, Window Fix & Infrastructure:** Live `TransitController` wrap constants (`60.0` vs `64.0 m`), 4-bay boarding test result, `Object_10`/`Object_11` mullion finding & `BLEND` config, `BUS_IND_VENT` + all 9 sub-buses (with exact FK count & soft-lock verdict totals: `POWERED_PASS / EMERGENCY_PASS / PHYSICAL_ACCESS_PASS / SOFTLOCK_PASS / FAILURES`), `95620`/`95651` streak check, `CreditsDialog` check.
+6. **F. Streaming & Performance (Measured vs Estimated):** Ring 0/1/2 behaviour, JVM generation timings (per corridor profile, landmark, chunk batch), vertex/index/triangle/collider counts, material instances, Filament entities, cache hits/misses, resource reuse, memory estimates clearly labeled **ESTIMATED** (never claimed as measured phone RAM/VRAM!).
+7. **G. Tests & Build Output:** **Per-class** test counts across EVERY test class, total tests/classes/failures/skipped, `--rerun-tasks` status, `validate_atlas.py` stdout, APK bytes + `unzip -l` breakdown, build duration, 9 protected hashes, 3 historical golden hashes.
+8. **H. Honest Status Split & Blockers:**
+   - **Proven on JVM / Robolectric / Gradle / APK**
+   - **Pending Tap's Phone QA** (window `BLEND` look on Vulkan & GLES 3.2, doorway boarding feel, left-window west pit strip, `95620`/`95651` streaks, wrap invisibility, landmark silhouettes/seams, signage legibility, real FPS/thermals/RAM)
+   - **Pending Phase 5C** (`MaterialFactory` disk cache + `Optimization.PERFORMANCE`, `LightingRig` `LOW` 2-slot reservation + bus-driven lights, water film Z-fight/`LOW` opaque fallback, `AudioEngine` 5-region synthesis + material footsteps, `TransitSelectorSheet`, dual-scale `SectorMapOverlay`, resized `512 px` `test_modular.glb` station integration)
+   - List every `PARTIAL` / `BLOCKED` landmark, unresolved bus, geometry issue, or unverified assumption + exact resume command if stopped at a stage boundary.
+
+BEGIN UNI 5v PHASE 5B EXECUTION NOW.

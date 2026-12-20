@@ -18,7 +18,7 @@ class InfrastructureGraphTest {
         for (req in InfrastructureGraph.REQUIRED_BUS_IDS) {
             assertTrue("Missing required bus: $req", req in busIds)
         }
-        assertEquals(12, busIds.size)
+        assertEquals(21, busIds.size)
         assertTrue("BUS_IND_VENT must be present", "BUS_IND_VENT" in busIds)
 
         // Nominal solve: all buses POWERED
@@ -107,8 +107,8 @@ class InfrastructureGraphTest {
         assertEquals(PowerState.EMERGENCY, bothOffline.busStates["BUS_FLOOD_NORTH"]) // has backup
         assertEquals(PowerState.EMERGENCY, bothOffline.busStates["BUS_IND_GEN"]) // has backup
 
-        // All 12 buses (including BUS_IND_VENT) remain represented in every solved snapshot
-        assertEquals(12, bothOffline.busStates.size)
+        // All 21 buses (12 primary including BUS_IND_VENT + 9 regional sub-buses) remain represented in every solved snapshot
+        assertEquals(21, bothOffline.busStates.size)
         assertEquals(PowerState.EMERGENCY, bothOffline.busStates["BUS_IND_VENT"])
         val ventTrip = graph.solve(openBreakers = setOf("BRK_IND_VENT"))
         assertEquals(PowerState.DARK, ventTrip.nodeStates["BRK_IND_VENT"])
@@ -338,6 +338,44 @@ class InfrastructureGraphTest {
         assertFalse(entry.poweredPass)
         assertFalse(entry.emergencyPass)
         assertFalse(entry.physicalAccessPass)
+    }
+
+    @Test
+    fun testStrictFullAtlasForeignKeyIntegrityForAll21Buses() {
+        val graph = InfrastructureGraph()
+        val modeledBuses = graph.buses.map { it.busId }.toSet()
+        assertEquals("Expected exactly 21 modeled buses (12 primary + 9 regional sub-buses)", 21, modeledBuses.size)
+
+        // All 39 routes
+        val routes = com.example.world.blueprint.RouteGraph.routes
+        assertEquals("Expected 39 atlas routes", 39, routes.size)
+        for (r in routes) {
+            assertTrue("Route ${r.routeId} references unmodeled bus ${r.powerBus}", r.powerBus in modeledBuses)
+        }
+
+        // All 7 vertical links (6 active + VL_STAGE2_COLLAPSED_STUB)
+        val allLinks = com.example.world.blueprint.StratumSystem.verticalConnections
+        assertEquals("Expected 7 vertical connections incl. collapsed stub", 7, allLinks.size)
+        assertTrue(allLinks.any { it.id == "VL_STAGE2_COLLAPSED_STUB" })
+        for (vl in allLinks) {
+            assertTrue("Vertical link ${vl.id} references unmodeled bus ${vl.powerBus}", vl.powerBus in modeledBuses)
+        }
+
+        // All 21 landmarks
+        val landmarks = com.example.world.blueprint.LandmarkCatalog.landmarks
+        assertEquals("Expected 21 landmarks", 21, landmarks.size)
+        for (lm in landmarks) {
+            assertTrue("Landmark ${lm.id} references unmodeled bus ${lm.powerBus}", lm.powerBus in modeledBuses)
+        }
+
+        // Every modeled bus must be backed by >= 1 node and valid primaryFeed references
+        val coveredBuses = graph.nodes.map { it.busId }.toSet()
+        for (bus in graph.buses) {
+            assertTrue("Bus ${bus.busId} has zero equipment nodes", bus.busId in coveredBuses)
+            for (feeder in bus.primaryFeeds) {
+                assertTrue("Bus ${bus.busId} feeder $feeder missing", feeder in modeledBuses)
+            }
+        }
     }
 }
 

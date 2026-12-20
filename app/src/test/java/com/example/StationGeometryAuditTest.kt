@@ -197,4 +197,49 @@ class StationGeometryAuditTest {
         assertEquals(boxByTag.getValue("cave_east_wall_n").minX, sleeveEast.minX, 1e-4)
         assertEquals(TransitController.TRACK_CAVE_BEAM_BOTTOM_Y, sleeveBeam.minY, 1e-4)
     }
+
+    @Test
+    fun testFourBayDoorwayBoardingWalkPastPlatformEdgeColliders() {
+        val unlocked = spec.staticColliders
+        val locked = spec.staticColliders + spec.dockedBarrierColliders
+        val car1CenterX = TransitController.TRAIN_ORIGIN_X
+        val platformX = 0.25
+
+        // Verify exact 5 platform edge piers exist
+        val edgePiers = (1..5).map { colliderByTag.getValue("platform_edge_$it") }
+        assertEquals(5, edgePiers.size)
+
+        // All 4 doorway bays MUST allow continuous capsule sweep from east platform -> train interior
+        // (and back) when unlocked, and MUST block at the platform edge when locked.
+        for ((bayIdx, bay) in WorldChunkManager.DOORWAY_BAYS_Z.withIndex()) {
+            val midZ = (bay.first + bay.second) * 0.5
+            var x = platformX
+            while (x >= car1CenterX + 1.0) {
+                assertFalse(
+                    "Bay $bayIdx (z=$midZ) blocked during unlocked boarding walk at x=$x",
+                    circleHitsAny(x, midZ, playerRadius, unlocked)
+                )
+                x -= 0.12
+            }
+            assertTrue(
+                "Bay $bayIdx (z=$midZ) must block boarding when doors are locked",
+                circleHitsAny(-1.72, midZ, playerRadius, locked)
+            )
+            // Verify actual clear bay width accommodates capsule diameter with >= 1.25 m margin
+            val clearWidth = bay.second - bay.first
+            assertTrue(
+                "Bay $bayIdx clear width $clearWidth too narrow for r=$playerRadius",
+                clearWidth >= playerRadius * 2.0 + 1.25
+            )
+        }
+
+        // Verify player CANNOT walk between doorways (pier midpoints hit platform_edge_1..5)
+        for (pier in edgePiers) {
+            val pierMidZ = (pier.minZ + pier.maxZ) * 0.5
+            assertTrue(
+                "Pier ${pier.tag} (z=$pierMidZ) must block player stepping onto track",
+                circleHitsAny(-1.70, pierMidZ, playerRadius, unlocked)
+            )
+        }
+    }
 }

@@ -480,6 +480,7 @@ class InfrastructureGraph(
 
     companion object {
         val REQUIRED_BUS_IDS: List<String> = listOf(
+            // 12 primary buses (including BUS_IND_VENT)
             "BUS_HUB_CORE",
             "BUS_IND_GEN",
             "BUS_IND_VENT",
@@ -491,7 +492,17 @@ class InfrastructureGraph(
             "BUS_BUNKER_LAB",
             "BUS_BUNKER_RIFT",
             "BUS_ABN_SOUTH",
-            "BUS_CITY_CORE"
+            "BUS_CITY_CORE",
+            // 9 regional sub-buses grounded in LandmarkCatalog & RouteGraph
+            "BUS_IND_WEST",
+            "BUS_IND_CARGO",
+            "BUS_FLOOD_WEST",
+            "BUS_FLOOD_PORT",
+            "BUS_ABN_CORE",
+            "BUS_ABN_WEST",
+            "BUS_ABN_DEEP",
+            "BUS_CITY_WEST",
+            "BUS_CITY_EAST"
         )
 
         fun defaultBypassSpecs(): Map<String, VerticalBypassSpec> = linkedMapOf(
@@ -564,18 +575,33 @@ class InfrastructureGraph(
         )
 
         fun defaultBuses(): List<PowerBusDef> = listOf(
+            // Core & Industrial primary
             PowerBusDef("BUS_HUB_CORE", "Central Metro Core", hasEmergencyBackup = true),
             PowerBusDef("BUS_IND_GEN", "Turbine Power Complex", hasEmergencyBackup = true),
             PowerBusDef("BUS_IND_VENT", "Ventilation Mega Chimney", hasEmergencyBackup = true, primaryFeeds = listOf("BUS_IND_GEN")),
+            // Industrial regional sub-buses
+            PowerBusDef("BUS_IND_WEST", "Grand Industrial Hall Feed", hasEmergencyBackup = true, primaryFeeds = listOf("BUS_IND_GEN")),
+            PowerBusDef("BUS_IND_CARGO", "Freight Cathedral Classification Bus", hasEmergencyBackup = true, primaryFeeds = listOf("BUS_IND_GEN", "BUS_IND_WEST")),
+            // Flooded Infrastructure primary + sub-buses
             PowerBusDef("BUS_FLOOD_NORTH", "Reservoir Pump Ring", hasEmergencyBackup = true, primaryFeeds = listOf("BUS_IND_GEN")),
             PowerBusDef("BUS_FLOOD_EAST", "Sunken Water Control", hasEmergencyBackup = false, primaryFeeds = listOf("BUS_FLOOD_NORTH")),
             PowerBusDef("BUS_FLOOD_DAM", "Aquifer Dam Spillway", hasEmergencyBackup = true, primaryFeeds = listOf("BUS_FLOOD_NORTH", "BUS_IND_GEN")),
+            PowerBusDef("BUS_FLOOD_WEST", "Drowned Interchange Traction", hasEmergencyBackup = true, primaryFeeds = listOf("BUS_FLOOD_NORTH", "BUS_HUB_CORE")),
+            PowerBusDef("BUS_FLOOD_PORT", "Submerged Freight Port Dock", hasEmergencyBackup = false, primaryFeeds = listOf("BUS_FLOOD_NORTH", "BUS_SPIRE_SPINE")),
+            // Deep Bunker & Spire spine
             PowerBusDef("BUS_SPIRE_SPINE", "Transit Spire Hoist Spine", hasEmergencyBackup = true, primaryFeeds = listOf("BUS_HUB_CORE", "BUS_BUNKER_MAIN")),
             PowerBusDef("BUS_BUNKER_MAIN", "Bunker Core Continuity Bus", hasEmergencyBackup = true),
             PowerBusDef("BUS_BUNKER_LAB", "Deep Containment Lab", hasEmergencyBackup = true, primaryFeeds = listOf("BUS_BUNKER_MAIN")),
             PowerBusDef("BUS_BUNKER_RIFT", "Faultline Cavern Relay", hasEmergencyBackup = true, primaryFeeds = listOf("BUS_BUNKER_MAIN", "BUS_CITY_CORE")),
+            // Abandoned Metro primary + sub-buses
             PowerBusDef("BUS_ABN_SOUTH", "West Underpass & Depot", hasEmergencyBackup = true, primaryFeeds = listOf("BUS_HUB_CORE")),
-            PowerBusDef("BUS_CITY_CORE", "Buried City Civic Dome", hasEmergencyBackup = true, primaryFeeds = listOf("BUS_HUB_CORE"))
+            PowerBusDef("BUS_ABN_CORE", "Collapsed Tri-Junction Sector", hasEmergencyBackup = true, primaryFeeds = listOf("BUS_HUB_CORE", "BUS_IND_WEST")),
+            PowerBusDef("BUS_ABN_WEST", "West Rail Marshalling Yard", hasEmergencyBackup = true, primaryFeeds = listOf("BUS_ABN_SOUTH", "BUS_HUB_CORE")),
+            PowerBusDef("BUS_ABN_DEEP", "Acoustic Listening Gallery", hasEmergencyBackup = true, primaryFeeds = listOf("BUS_ABN_SOUTH")),
+            // Buried City primary + sub-buses
+            PowerBusDef("BUS_CITY_CORE", "Buried City Civic Dome", hasEmergencyBackup = true, primaryFeeds = listOf("BUS_HUB_CORE")),
+            PowerBusDef("BUS_CITY_WEST", "Buried Civic Archive Wing", hasEmergencyBackup = true, primaryFeeds = listOf("BUS_CITY_CORE")),
+            PowerBusDef("BUS_CITY_EAST", "Karst Cathedral Survey Line", hasEmergencyBackup = true, primaryFeeds = listOf("BUS_CITY_CORE", "BUS_BUNKER_RIFT"))
         )
 
         fun defaultNodes(): List<InfraNodeDef> = listOf(
@@ -588,10 +614,21 @@ class InfrastructureGraph(
             InfraNodeDef("BRK_IND_FEED", InfraNodeType.BREAKER, "BUS_IND_GEN", "Industrial Feed Breaker"),
             InfraNodeDef("BRK_IND_VENT", InfraNodeType.BREAKER, "BUS_IND_VENT", "Vent Chimney Breaker"),
             InfraNodeDef("LIGHT_VENT_SHAFT", InfraNodeType.LIGHT_BANK, "BUS_IND_VENT", "Ventilation Shaft Emergency Lights"),
+            // Industrial sub-bus equipment
+            InfraNodeDef("BRK_IND_WEST", InfraNodeType.BREAKER, "BUS_IND_WEST", "Grand Hall Gantry Breaker"),
+            InfraNodeDef("LIGHT_IND_HALL", InfraNodeType.LIGHT_BANK, "BUS_IND_WEST", "Industrial Hall Bay Lights"),
+            InfraNodeDef("BRK_IND_CARGO", InfraNodeType.BREAKER, "BUS_IND_CARGO", "Freight Cathedral Breaker"),
+            InfraNodeDef("SIG_FREIGHT_YARD", InfraNodeType.SIGNAL_ARRAY, "BUS_IND_CARGO", "Freight Signal Bridge"),
+            // Flooded primary + sub-bus equipment
             InfraNodeDef("PUMP_RES_NORTH", InfraNodeType.FLOODGATE_PUMP, "BUS_FLOOD_NORTH", "Reservoir Dewatering Pump", requiresPumpDry = true),
             InfraNodeDef("BRK_FLOOD_LOCK", InfraNodeType.BREAKER, "BUS_FLOOD_EAST", "Siphon Lock Breaker"),
             InfraNodeDef("DOOR_SIPHON_LOCK", InfraNodeType.BLAST_DOOR_INTERLOCK, "BUS_FLOOD_EAST", "Siphon Bulkhead Gate", requiresPumpDry = true),
             InfraNodeDef("PUMP_DAM_SPILLWAY", InfraNodeType.FLOODGATE_PUMP, "BUS_FLOOD_DAM", "Spillway Weir Gate", requiresPumpDry = true),
+            InfraNodeDef("BRK_FLOOD_WEST", InfraNodeType.BREAKER, "BUS_FLOOD_WEST", "Drowned Interchange Breaker"),
+            InfraNodeDef("PUMP_DROWNED_SUMP", InfraNodeType.FLOODGATE_PUMP, "BUS_FLOOD_WEST", "Interchange Catwalk Sump", requiresPumpDry = true),
+            InfraNodeDef("BRK_FLOOD_PORT", InfraNodeType.BREAKER, "BUS_FLOOD_PORT", "Freight Port Crane Breaker"),
+            InfraNodeDef("LIGHT_FREIGHT_PORT", InfraNodeType.LIGHT_BANK, "BUS_FLOOD_PORT", "Submerged Port Beacons"),
+            // Spire & Bunker equipment
             InfraNodeDef("ELEV_SPIRE_HOIST", InfraNodeType.ELEVATOR_DRIVE, "BUS_SPIRE_SPINE", "Spire Freight Cage Drive"),
             InfraNodeDef("BRK_SPIRE_MAIN", InfraNodeType.BREAKER, "BUS_SPIRE_SPINE", "Spire Traction Breaker"),
             InfraNodeDef("SUB_BUNKER_REACTOR", InfraNodeType.SUBSTATION, "BUS_BUNKER_MAIN", "Bunker Continuity Core"),
@@ -599,9 +636,21 @@ class InfrastructureGraph(
             InfraNodeDef("BRK_BUNKER_LAB", InfraNodeType.BREAKER, "BUS_BUNKER_LAB", "Containment Airlock Breaker"),
             InfraNodeDef("DOOR_LAB_AIRLOCK", InfraNodeType.BLAST_DOOR_INTERLOCK, "BUS_BUNKER_LAB", "Containment Airlock"),
             InfraNodeDef("SIG_RIFT_RELAY", InfraNodeType.SIGNAL_ARRAY, "BUS_BUNKER_RIFT", "Faultline Relay Array"),
+            // Abandoned Metro equipment
             InfraNodeDef("DOOR_WEST_UNDERPASS", InfraNodeType.BLAST_DOOR_INTERLOCK, "BUS_ABN_SOUTH", "West Underpass Airlock"),
+            InfraNodeDef("BRK_ABN_CORE", InfraNodeType.BREAKER, "BUS_ABN_CORE", "Tri-Junction Shear Breaker"),
+            InfraNodeDef("SIG_TRI_COLLAPSE", InfraNodeType.SIGNAL_ARRAY, "BUS_ABN_CORE", "Collapsed Drop Warning Signal"),
+            InfraNodeDef("BRK_ABN_WEST", InfraNodeType.BREAKER, "BUS_ABN_WEST", "West Yard Semaphore Breaker"),
+            InfraNodeDef("SIG_WEST_YARD", InfraNodeType.SIGNAL_ARRAY, "BUS_ABN_WEST", "Marshalling Yard Semaphores"),
+            InfraNodeDef("BRK_ABN_DEEP", InfraNodeType.BREAKER, "BUS_ABN_DEEP", "Acoustic Gallery Breaker"),
+            InfraNodeDef("SIG_ACOUSTIC_ARRAY", InfraNodeType.SIGNAL_ARRAY, "BUS_ABN_DEEP", "Seismic Monitor Array"),
+            // Buried City equipment
             InfraNodeDef("LIGHT_CITY_CITADEL", InfraNodeType.LIGHT_BANK, "BUS_CITY_CORE", "Citadel Dome Lights"),
-            InfraNodeDef("BRK_CITY_SOUTH", InfraNodeType.BREAKER, "BUS_CITY_CORE", "City Civic Breaker")
+            InfraNodeDef("BRK_CITY_SOUTH", InfraNodeType.BREAKER, "BUS_CITY_CORE", "City Civic Breaker"),
+            InfraNodeDef("BRK_CITY_WEST", InfraNodeType.BREAKER, "BUS_CITY_WEST", "Civic Archive Breaker"),
+            InfraNodeDef("LIGHT_CITY_ARCHIVE", InfraNodeType.LIGHT_BANK, "BUS_CITY_WEST", "Archive Stack Lights"),
+            InfraNodeDef("BRK_CITY_EAST", InfraNodeType.BREAKER, "BUS_CITY_EAST", "Karst Survey Breaker"),
+            InfraNodeDef("LIGHT_KARST_BRIDGE", InfraNodeType.LIGHT_BANK, "BUS_CITY_EAST", "Survey Bridge Beacons")
         )
 
         fun defaultEdges(): List<InfraEdgeDef> = listOf(
@@ -612,10 +661,21 @@ class InfrastructureGraph(
             InfraEdgeDef("SUB_IND_TURBINE", "BRK_IND_FEED"),
             InfraEdgeDef("BRK_IND_FEED", "BRK_IND_VENT"),
             InfraEdgeDef("BRK_IND_VENT", "LIGHT_VENT_SHAFT"),
+            InfraEdgeDef("BRK_IND_FEED", "BRK_IND_WEST"),
+            InfraEdgeDef("BRK_IND_WEST", "LIGHT_IND_HALL"),
+            InfraEdgeDef("BRK_IND_FEED", "BRK_IND_CARGO"),
+            InfraEdgeDef("BRK_IND_WEST", "BRK_IND_CARGO", isEmergencyLink = true),
+            InfraEdgeDef("BRK_IND_CARGO", "SIG_FREIGHT_YARD"),
             InfraEdgeDef("BRK_IND_FEED", "PUMP_RES_NORTH"),
             InfraEdgeDef("PUMP_RES_NORTH", "BRK_FLOOD_LOCK"),
             InfraEdgeDef("BRK_FLOOD_LOCK", "DOOR_SIPHON_LOCK"),
             InfraEdgeDef("BRK_IND_FEED", "PUMP_DAM_SPILLWAY"),
+            InfraEdgeDef("PUMP_RES_NORTH", "BRK_FLOOD_WEST"),
+            InfraEdgeDef("BRK_HUB_ALPHA", "BRK_FLOOD_WEST", isEmergencyLink = true),
+            InfraEdgeDef("BRK_FLOOD_WEST", "PUMP_DROWNED_SUMP"),
+            InfraEdgeDef("PUMP_RES_NORTH", "BRK_FLOOD_PORT"),
+            InfraEdgeDef("BRK_SPIRE_MAIN", "BRK_FLOOD_PORT", isEmergencyLink = true),
+            InfraEdgeDef("BRK_FLOOD_PORT", "LIGHT_FREIGHT_PORT"),
             InfraEdgeDef("BRK_HUB_ALPHA", "BRK_SPIRE_MAIN"),
             InfraEdgeDef("SUB_BUNKER_REACTOR", "BRK_SPIRE_MAIN", isEmergencyLink = true),
             InfraEdgeDef("BRK_SPIRE_MAIN", "ELEV_SPIRE_HOIST"),
@@ -624,8 +684,21 @@ class InfrastructureGraph(
             InfraEdgeDef("BRK_BUNKER_LAB", "DOOR_LAB_AIRLOCK"),
             InfraEdgeDef("SUB_BUNKER_REACTOR", "SIG_RIFT_RELAY"),
             InfraEdgeDef("BRK_HUB_ALPHA", "DOOR_WEST_UNDERPASS"),
+            InfraEdgeDef("BRK_HUB_ALPHA", "BRK_ABN_CORE"),
+            InfraEdgeDef("BRK_IND_WEST", "BRK_ABN_CORE", isEmergencyLink = true),
+            InfraEdgeDef("BRK_ABN_CORE", "SIG_TRI_COLLAPSE"),
+            InfraEdgeDef("DOOR_WEST_UNDERPASS", "BRK_ABN_WEST"),
+            InfraEdgeDef("BRK_HUB_ALPHA", "BRK_ABN_WEST", isEmergencyLink = true),
+            InfraEdgeDef("BRK_ABN_WEST", "SIG_WEST_YARD"),
+            InfraEdgeDef("DOOR_WEST_UNDERPASS", "BRK_ABN_DEEP"),
+            InfraEdgeDef("BRK_ABN_DEEP", "SIG_ACOUSTIC_ARRAY"),
             InfraEdgeDef("BRK_HUB_ALPHA", "BRK_CITY_SOUTH"),
-            InfraEdgeDef("BRK_CITY_SOUTH", "LIGHT_CITY_CITADEL")
+            InfraEdgeDef("BRK_CITY_SOUTH", "LIGHT_CITY_CITADEL"),
+            InfraEdgeDef("BRK_CITY_SOUTH", "BRK_CITY_WEST"),
+            InfraEdgeDef("BRK_CITY_WEST", "LIGHT_CITY_ARCHIVE"),
+            InfraEdgeDef("BRK_CITY_SOUTH", "BRK_CITY_EAST"),
+            InfraEdgeDef("SIG_RIFT_RELAY", "BRK_CITY_EAST", isEmergencyLink = true),
+            InfraEdgeDef("BRK_CITY_EAST", "LIGHT_KARST_BRIDGE")
         )
     }
 }

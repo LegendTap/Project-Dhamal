@@ -601,6 +601,35 @@ def main() -> int:
     print(f"WEST_TRACK_PIT_STRIP_M={west_strip_m:.3f} (x=[-12.500, {west_train_edge:.3f}])")
     print(f"WEST_UNDERPASS_CLEARANCE_M={underpass_clear:.2f} (railBed={RAIL_BED_TOP_Y}, underpass={WEST_UNDERPASS_Y})")
     print(f"ROUND_TRIP_MAX_ERR_M={max_rt_err:.3e}")
+    # 8. Strict 21-bus foreign key integrity across routes, vertical links, and landmarks
+    modeled_buses = {
+        "BUS_HUB_CORE", "BUS_IND_GEN", "BUS_IND_VENT", "BUS_IND_WEST", "BUS_IND_CARGO",
+        "BUS_FLOOD_NORTH", "BUS_FLOOD_EAST", "BUS_FLOOD_DAM", "BUS_FLOOD_WEST", "BUS_FLOOD_PORT",
+        "BUS_SPIRE_SPINE", "BUS_BUNKER_MAIN", "BUS_BUNKER_LAB", "BUS_BUNKER_RIFT",
+        "BUS_ABN_SOUTH", "BUS_ABN_CORE", "BUS_ABN_WEST", "BUS_ABN_DEEP",
+        "BUS_CITY_CORE", "BUS_CITY_WEST", "BUS_CITY_EAST",
+    }
+    referenced_buses: set[str] = set()
+    for r in railway_data["routes"]:
+        pb = r["powerBus"]
+        referenced_buses.add(pb)
+        if pb not in modeled_buses:
+            errors.append(f"Route {r['routeId']} references unmodeled powerBus {pb}")
+    for vl in railway_data["verticalLinks"]:
+        pb = vl["powerBus"]
+        referenced_buses.add(pb)
+        if pb not in modeled_buses:
+            errors.append(f"Vertical link {vl['id']} references unmodeled powerBus {pb}")
+    for lm in landmarks_data:
+        pb = lm["powerBus"]
+        referenced_buses.add(pb)
+        if pb not in modeled_buses:
+            errors.append(f"Landmark {lm['id']} references unmodeled powerBus {pb}")
+    unused_buses = sorted(modeled_buses - referenced_buses)
+    if unused_buses:
+        errors.append(f"Modeled buses unreferenced in atlas: {unused_buses}")
+
+    print(f"MODELED_BUSES={len(modeled_buses)} REFERENCED_BUSES={len(referenced_buses)} BUS_FK_ERRORS={sum(1 for e in errors if 'powerBus' in e or 'unreferenced' in e)}")
     print(f"UNIQUE_IDS_CHECKED={len(all_ids)}")
     print(f"VALIDATION_ERRORS={len(errors)}")
     if errors:
