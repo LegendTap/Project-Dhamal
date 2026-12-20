@@ -175,6 +175,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private val hudShowSettings = mutableStateOf(false)
     private val hudShowSectorMap = mutableStateOf(false)
     private val hudShowDebugCoords = mutableStateOf(false)
+    private val hudDebugExpanded = mutableStateOf(false)
     private val hudModularPreview = mutableStateOf(com.example.world.render.TestModularDebugSnapshot())
     private val hudFrameLabel = mutableStateOf("WORLD")
     private val hudCarSection = mutableStateOf("--")
@@ -387,6 +388,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         showSettings = hudShowSettings.value,
                         showSectorMap = showMap,
                         showDebugCoords = hudShowDebugCoords.value,
+                        debugExpanded = hudDebugExpanded.value,
                         modularPreview = hudModularPreview.value,
                         frameLabel = hudFrameLabel.value,
                         carSection = hudCarSection.value,
@@ -435,9 +437,13 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                             val next = !hudShowDebugCoords.value
                             hudShowDebugCoords.value = next
                             if (!next) {
+                                hudDebugExpanded.value = false
                                 worldChunkManager.testModularPreview.setPreviewEnabled(false)
                                 hudModularPreview.value = worldChunkManager.testModularPreview.snapshot
                             }
+                        },
+                        onToggleDebugExpanded = {
+                            hudDebugExpanded.value = !hudDebugExpanded.value
                         },
                         onToggleModularPreview = {
                             val preview = worldChunkManager.testModularPreview
@@ -564,7 +570,6 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         super.onTrimMemory(level)
         val isBackgrounded = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         SubwayCarAssetCache.onTrimMemory(level, isBackgrounded)
-        com.example.world.render.MetroAssetCache.onTrimMemory(level, isBackgrounded)
         com.example.world.render.TestModularAssetCache.onTrimMemory(level, isBackgrounded)
     }
 
@@ -928,6 +933,7 @@ private fun GameHudOverlay(
     showSettings: Boolean,
     showSectorMap: Boolean,
     showDebugCoords: Boolean,
+    debugExpanded: Boolean,
     modularPreview: com.example.world.render.TestModularDebugSnapshot,
     frameLabel: String,
     carSection: String,
@@ -954,6 +960,7 @@ private fun GameHudOverlay(
     onInteract: () -> Unit,
     onTriggerAnomaly: () -> Unit,
     onToggleDebugCoords: () -> Unit,
+    onToggleDebugExpanded: () -> Unit,
     onToggleModularPreview: () -> Unit,
     onSelectModularScale: (Float) -> Unit,
     onToggleSectorMap: () -> Unit,
@@ -1167,31 +1174,33 @@ private fun GameHudOverlay(
                             fontSize = 10.sp,
                             color = MaterialTheme.colorScheme.primary
                         )
-                        Text(
-                            text = "W ($worldCoords)" + if (frameLabel == "TRAIN") "  L ($localCoords)" else "",
-                            fontSize = 10.sp,
-                            color = Color(0xFFD6DEE2)
-                        )
-                        Text(
-                            text = "$districtLabel | $archetypeLabel",
-                            fontSize = 10.sp,
-                            color = Color(0xFF9AC5DB)
-                        )
-                        Text(
-                            text = topologyStatus,
-                            fontSize = 10.sp,
-                            color = if (topologyStatus.startsWith("EDGE OK")) Color(0xFF7BE0AD) else Color(0xFFFF6B6B)
-                        )
-                        Text(
-                            text = "BP $blueprintFingerprint | $assetCacheStatus",
-                            fontSize = 10.sp,
-                            color = Color(0xFFCBD5E1)
-                        )
-                        Text(
-                            text = "$streamerStatus | $trainClearanceStatus",
-                            fontSize = 10.sp,
-                            color = Color(0xFFCBD5E1)
-                        )
+                        if (debugExpanded) {
+                            Text(
+                                text = "W ($worldCoords)" + if (frameLabel == "TRAIN") "  L ($localCoords)" else "",
+                                fontSize = 10.sp,
+                                color = Color(0xFFD6DEE2)
+                            )
+                            Text(
+                                text = "$districtLabel | $archetypeLabel",
+                                fontSize = 10.sp,
+                                color = Color(0xFF9AC5DB)
+                            )
+                            Text(
+                                text = topologyStatus,
+                                fontSize = 10.sp,
+                                color = if (topologyStatus.startsWith("EDGE OK")) Color(0xFF7BE0AD) else Color(0xFFFF6B6B)
+                            )
+                            Text(
+                                text = "BP $blueprintFingerprint | $assetCacheStatus",
+                                fontSize = 10.sp,
+                                color = Color(0xFFCBD5E1)
+                            )
+                            Text(
+                                text = "$streamerStatus | $trainClearanceStatus",
+                                fontSize = 10.sp,
+                                color = Color(0xFFCBD5E1)
+                            )
+                        }
                         val modColor = when (modularPreview.status) {
                             "OK" -> Color(0xFF7BE0AD)
                             "FAILED" -> Color(0xFFFF6B6B)
@@ -1203,7 +1212,7 @@ private fun GameHudOverlay(
                         val modLine = if (modularPreview.status == "FAILED") {
                             "MOD FAILED: ${modularPreview.error ?: "error"}"
                         } else {
-                            "MOD ${modularPreview.status} | ${modularPreview.loadTimeMs}ms | ${diskMb}MB/${gpuMb}MB GPU | ${modularPreview.tiledTriangles}t (${modularPreview.uniqueTriangles}x3) | Z=${stepStr}m"
+                            "MOD ${modularPreview.status} | ${modularPreview.loadTimeMs}ms | ${diskMb}MB/${gpuMb}MB GPU est. | ${modularPreview.tiledTriangles}t (${modularPreview.uniqueTriangles}x3) | Z=${stepStr}m"
                         }
                         Text(
                             text = modLine,
@@ -1215,6 +1224,22 @@ private fun GameHudOverlay(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = onToggleDebugExpanded,
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(48.dp).testTag("debug_expand_toggle_button"),
+                                shape = RoundedCornerShape(4.dp),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    if (debugExpanded) MaterialTheme.colorScheme.primary else Color(0xFF475569)
+                                )
+                            ) {
+                                Text(
+                                    text = if (debugExpanded) "FULL" else "MIN",
+                                    fontSize = 9.sp,
+                                    color = if (debugExpanded) MaterialTheme.colorScheme.primary else Color(0xFFD6DEE2)
+                                )
+                            }
                             androidx.compose.material3.OutlinedButton(
                                 onClick = onToggleModularPreview,
                                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),

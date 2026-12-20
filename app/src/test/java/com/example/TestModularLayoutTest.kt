@@ -81,8 +81,16 @@ class TestModularLayoutTest {
                     val gap = abs(minZs[i + 1] - maxZs[i])
                     assertTrue("Gap between tile $i and ${i + 1} for ${mod.name} @ $scale is $gap m", gap < 0.002f)
                 }
+                val totalSpanZ = maxZs.last() - minZs.first()
+                assertEquals("3-tile transformed span for ${mod.name} @ $scale", mod.sizeX * scale * 3f, totalSpanZ, 0.01f)
+                if (abs(scale - TestModularLayout.CANONICAL_SCALE) < 0.0001f) {
+                    assertEquals("Canonical 3-tile span must match 16 m cell grid", 16.0f, totalSpanZ, 0.02f)
+                }
             }
         }
+        assertEquals(1.0667f, TestModularLayout.CANONICAL_SCALE, 0.0001f)
+        assertEquals(TestModularLayout.CANONICAL_SCALE, TestModularLayout.DEFAULT_SCALE, 0.0001f)
+        assertTrue("WALL height at canonical 1.0667x must stay under 3.6 m corridor ceiling", TestModularModule.WALL.sizeY * TestModularLayout.CANONICAL_SCALE < 3.6f)
     }
 
     @Test

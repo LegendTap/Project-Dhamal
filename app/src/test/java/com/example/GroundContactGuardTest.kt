@@ -1,0 +1,87 @@
+package com.example
+
+import com.example.world.render.RenderTransforms
+import com.example.world.render.TestModularLayout
+import com.example.world.render.TestModularModule
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import kotlin.math.abs
+
+/**
+ * Guardrail preventing regression of the Metro.glb floating-prop bug:
+ * 1. Floor-seated modular pieces & stacked ceiling must contact their support surface within 0.01 m.
+ * 2. Metro.glb, MetroKit, MetroAssetCache, and MK= telemetry must stay absent from active code/assets.
+ */
+class GroundContactGuardTest {
+
+    private fun transformY(m: FloatArray, x: Float, y: Float, z: Float): Float =
+        m[1] * x + m[5] * y + m[9] * z + m[13]
+
+    @Test
+    fun testModularPiecesMeetSupportPlaneWithinOneCentimeter() {
+        val toleranceM = 0.01f
+        val m = FloatArray(16)
+        for (scale in TestModularLayout.SUPPORTED_SCALES) {
+            val slots = TestModularLayout.buildTiledSlots(scale)
+            val floorY = TestModularLayout.FLOOR_LIFT_Y.toFloat()
+            val expectedWallTopY = floorY + TestModularModule.WALL.sizeY * scale
+
+            for (slot in slots) {
+                val mod = slot.module
+                RenderTransforms.setPivotScaleYawTranslation(
+                    out = m,
+                    tx = slot.worldX.toFloat(),
+                    ty = slot.worldY.toFloat(),
+                    tz = slot.worldZ.toFloat(),
+                    rotY = slot.rotYRad,
+                    scale = slot.scale,
+                    pivotX = mod.pivotOffsetX,
+                    pivotY = mod.pivotOffsetY,
+                    pivotZ = mod.pivotOffsetZ
+                )
+                val placedRefY = transformY(m, mod.centerX, mod.refY, mod.centerZ)
+                when (mod) {
+                    TestModularModule.FLOOR,
+                    TestModularModule.TRACK_BED,
+                    TestModularModule.TRACK_TUNNEL,
+                    TestModularModule.WALL -> {
+                        assertTrue(
+                            "${mod.name} @ $scale floated/sank: refY=$placedRefY expected=$floorY",
+                            abs(placedRefY - floorY) <= toleranceM
+                        )
+                    }
+                    TestModularModule.CEILING -> {
+                        assertTrue(
+                            "CEILING @ $scale missed wall top: refY=$placedRefY expected=$expectedWallTopY",
+                            abs(placedRefY - expectedWallTopY) <= toleranceM
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun testMetroGlbAndMetroKitRemainRemovedFromActiveCodeAndAssets() {
+        assertFalse("Metro.glb must remain deleted", File("src/main/assets/models/Metro.glb").exists())
+        val allowlist = File("src/main/assets/ASSET_ALLOWLIST.json").readText(Charsets.UTF_8)
+        assertFalse("ASSET_ALLOWLIST.json must not reference Metro.glb", allowlist.contains("Metro.glb"))
+        assertEquals(30_000_000L, Regex(""""maxTotalActiveBytes"\s*:\s*(\d+)""").find(allowlist)!!.groupValues[1].toLong())
+
+        val forbidden = listOf("Metro.glb", "MetroKit", "MetroAssetCache", "MK=")
+        val hits = ArrayList<String>()
+        File("src/main/java").walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .forEach { file ->
+                file.readLines(Charsets.UTF_8).forEachIndexed { idx, line ->
+                    for (tok in forbidden) {
+                        if (line.contains(tok)) hits.add("${file.path}:${idx + 1} -> '$tok'")
+                    }
+                }
+            }
+        assertTrue("Stale Metro references found:\n${hits.joinToString("\n")}", hits.isEmpty())
+    }
+}

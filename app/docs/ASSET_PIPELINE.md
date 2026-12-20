@@ -8,11 +8,11 @@
 
 ### Extension & Compression Support Matrix (Verified from `gltfio-android-1.82.0.aar`)
 
-Verified directly from `ResourceLoader.class` bytecode and all 4 ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) of `libgltfio-jni.so` (plus `libfilament-jni.so` and `libfilament-utils-jni.so` on `arm64-v8a`). Both `WorldChunkManager.kt:640` and `MetroKitRenderer.kt:65` use the default `ResourceLoader(engine)` constructor.
+Verified directly from `ResourceLoader.class` bytecode and all 4 ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) of `libgltfio-jni.so` (plus `libfilament-jni.so` and `libfilament-utils-jni.so` on `arm64-v8a`). Both `WorldChunkManager.kt` and `TestModularPreviewRenderer.kt` use the default `ResourceLoader(engine)` constructor.
 
 | Feature / Extension | Status | Evidence from Filament `1.82.0` Binaries |
 |---|---|---|
-| PNG / JPEG (`image/png`, `image/jpeg`) | **SUPPORTED** | `ResourceLoader(Engine)` bytecode always creates `StbProvider` (`nCreateStbProvider`) and registers `"image/jpeg"` and `"image/png"`. Verified active with `subway_car.glb` and `Metro.glb`. |
+| PNG / JPEG (`image/png`, `image/jpeg`) | **SUPPORTED** | `ResourceLoader(Engine)` bytecode always creates `StbProvider` (`nCreateStbProvider`) and registers `"image/jpeg"` and `"image/png"`. Verified active with `subway_car.glb` and `test_modular.glb`. |
 | `EXT_texture_webp` | **UNSUPPORTED (disabled at compile time)** | String appears once in cgltf extension parsing, **but** in all 4 ABIs `isWebpSupported()` and `createWebpProvider(Engine*)` are compiled stubs returning `0` (`false` / `nullptr`): `arm64-v8a` `mov w0, wzr; ret` (`e0031f2ac0035fd6`) / `mov x0, xzr; ret` (`e0031faac0035fd6`); `armeabi-v7a` `movs r0, #0; bx lr` (`00207047`); `x86_64` `xor eax, eax; ret` (`31c0c3`); `x86` `xor eax, eax; ... ret` (`5589e583e4fc31c089ec5dc3`). `ResourceLoader(Engine)` checks `if (nIsWebpSupported())` before registering `"image/webp"`, so WebP textures are never registered. `0` hits for `WebPDecode`/`libwebp`; `DT_NEEDED` = `['libfilament-jni.so', 'liblog.so', 'libm.so', 'libdl.so', 'libc.so']`. |
 | `KHR_texture_basisu` (KTX2) | **UNVERIFIED AT RUNTIME** (compiled in & registered) | `ResourceLoader(Engine)` bytecode always calls `nCreateKtx2Provider` and registers `"image/ktx2"`. `createKtx2Provider` is implemented (72 B `arm64-v8a`, 66 B `x86_64`) with BasisU transcoder & `ETC2_EAC_RGBA8` / `ETC2_EAC_SRGBA8` / `RGBA_ASTC_4x4` / `SRGB8_ALPHA8_ASTC_4x4` strings. *(Corrects prior audit note that `"ktx2"` had 0 raw hits.)* Not yet tested on a physical Android device. |
 | `EXT_meshopt_compression` | **UNVERIFIED AT RUNTIME** (compiled in) | `EXT_meshopt_compression` + 9 `gltfio: meshopt decompression ...` error paths + `OCTAHEDRAL` / `QUATERNION` / `EXPONENTIAL` filter strings present in all 4 ABIs. Not yet tested on a physical Android device. |
@@ -77,7 +77,7 @@ Verified directly from `ResourceLoader.class` bytecode and all 4 ABIs (`arm64-v8
   - Fails on duplicate, absolute, backslash, or `..` paths.
   - `ACTIVE` entries must exist, match exact bytes and SHA-256, and fit `budgetBytes`.
   - `PENDING` entries (`ghost_creature.glb`, `player_character.glb`) must keep `expectedBytes = null`, `expectedSha256 = null`, and remain absent on disk until promoted to `ACTIVE` with verified hashes.
-  - Total `ACTIVE` bytes must stay `<= maxTotalActiveBytes` (`36,000,000` B).
+  - Total `ACTIVE` bytes must stay `<= maxTotalActiveBytes` (`30,000,000` B, reduced from `36,000,000` B after `Metro.glb` removal; see `docs/METRO_REMOVAL_NOTE.md`).
 - Pure-Kotlin world packages (`world/{blueprint,state,infra,query,topology,streaming}/`) are locked by `PortabilityGateTest.kt` against referencing `assets/`, `.glb`, `SubwayCarAssetCache`, or `ASSET_ALLOWLIST`.
 
 ## 5. Planned Asset Intake Checklist (for `ghost_creature.glb`, `player_character.glb`)

@@ -116,5 +116,17 @@ class InfrastructureGraphTest {
         for (req in InfrastructureGraph.REQUIRED_BUS_IDS) {
             assertTrue("Missing $req in solved busStates", req in bothOffline.busStates)
         }
+        // Zero dangling powerBus FKs among all 6 active vertical connections
+        val modeledBuses = graph.buses.map { it.busId }.toSet()
+        val activeLinks = com.example.world.blueprint.StratumSystem.activeConnections
+        assertEquals(6, activeLinks.size)
+        for (vl in activeLinks) {
+            assertTrue("Active vertical link ${vl.id} references unmodeled bus ${vl.powerBus}", vl.powerBus in modeledBuses)
+        }
+        val nodeIds = graph.nodes.map { it.id }.toSet()
+        for (edge in graph.edges) {
+            assertTrue("Dangling edge fromId ${edge.fromId}", edge.fromId in nodeIds)
+            assertTrue("Dangling edge toId ${edge.toId}", edge.toId in nodeIds)
+        }
     }
 }

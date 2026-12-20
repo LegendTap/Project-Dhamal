@@ -9,6 +9,11 @@ import kotlin.math.PI
  * In glTF world space, every module's repeat axis is 5.0 m along X with a corner pivot (x in [-5, 0]).
  * Rotating +90 degrees about Y moves that 5.0 m repeat axis onto Z (the train axis) and maps the
  * perpendicular span (~19.16 m floor/wall/ceiling, ~11.81/12.64 m track beds) onto X.
+ *
+ * Canonical reference scale (wide station/platform decks only; NOT narrow 4.4 m corridors):
+ * 1.0667x -> 5.0 * 1.0667 = 5.3335 m per tile; 3 tiles = 16.0005 m (matches the 16 m cell grid).
+ * Texture budget estimate (12 embedded JPEG maps):
+ * 1024x1024 = 48 MiB RGBA8 / ~64 MiB w/ mips (est.); 512x512 = 12 MiB RGBA8 / ~16 MiB w/ mips (est.).
  */
 enum class TestModularModule(
     val nodeIndex: Int,
@@ -91,8 +96,11 @@ data class TestModularDebugSnapshot(
 object TestModularLayout {
     const val TILE_REPEAT_M = 5.0f
     const val TILE_COUNT = 3
-    const val DEFAULT_SCALE = 1.0f
-    val SUPPORTED_SCALES: FloatArray = floatArrayOf(1.0f, 1.0667f, 0.8f)
+    /** Canonical reference scale locked for wide station/platform decks (3 tiles = 16.0005 m). */
+    const val CANONICAL_SCALE = 1.0667f
+    const val DEFAULT_SCALE = CANONICAL_SCALE
+    /** Canonical 1.0667x plus 1.0x and 0.8x retained for side-by-side POS DBG comparison. */
+    val SUPPORTED_SCALES: FloatArray = floatArrayOf(1.0f, CANONICAL_SCALE, 0.8f)
     const val ROT_Y_90_RAD: Float = (PI * 0.5).toFloat()
 
     /** Placed cleanly east of the docked train (x in [-6.025, -1.775]) & doorway aisle. */

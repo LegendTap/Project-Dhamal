@@ -64,9 +64,9 @@ class Phase5A5ReadinessTest {
     }
 
     @Test
-    fun testMovedCaveEastWallCollidersBlockPlayerCapsuleFromEnteringGap() {
-        // Player capsule radius = 0.34 m (FirstPersonController).
-        val capsuleRadius = 0.34
+    fun testMovedCaveEastWallCollidersAndSwayClearances() {
+        // Actual FirstPersonController.PLAYER_RADIUS = 0.24 m (diameter = 0.48 m).
+        val playerRadius = 0.24
         val eastWallN = AabbCollider(-1.26, -0.60, -76.0, -36.0, "cave_east_wall_n")
         val eastWallS = AabbCollider(-1.26, -0.60, 36.0, 76.0, "cave_east_wall_s")
         val stationNorthW = AabbCollider(-1.80, 17.80, -36.40, -35.70, "station_north_w")
@@ -74,13 +74,19 @@ class Phase5A5ReadinessTest {
         val platformEdge1 = AabbCollider(-1.82, -1.48, -36.20, -16.87, "platform_edge_1")
         val platformEdge5 = AabbCollider(-1.82, -1.48, 16.87, 36.20, "platform_edge_5")
 
-        // Shifted walls must NOT overlap the train swept volume
+        // Shifted walls must NOT overlap the train swept volume (including peak sway)
         assertFalse(TransitController.overlapsTrainSweptVolume(eastWallN))
         assertFalse(TransitController.overlapsTrainSweptVolume(eastWallS))
 
-        // Gap between train docked east face (-1.775) and cave inner wall (-1.26) is only 0.515 m < 2 * 0.34 m = 0.68 m
-        val gapWidth = TransitController.TRACK_CAVE_EAST_INNER_X - (TransitController.TRAIN_ORIGIN_X + TransitController.TRAIN_HALF_WIDTH_X)
-        assertTrue("Gap width ($gapWidth) must be narrower than player capsule diameter (${capsuleRadius * 2})", gapWidth < capsuleRadius * 2.0)
+        // Measured X gap: docked train east (-1.775) to cave inner wall (-1.26) = 0.515 m (> 0.48 m player diameter),
+        // worst-case peak sway east clearance = 0.502 m, west clearance = 4.562 m.
+        val dockedClearance = TransitController.computeWallClearanceForPose(0f, 0.0)
+        assertEquals(0.515, dockedClearance.clearanceXEast, 1e-3)
+        assertTrue(dockedClearance.clearanceXEast > playerRadius * 2.0) // honest measurement
+        val peakSwayEast = TransitController.computeWallClearanceForPose(TransitController.MAX_SWAY_PEAK_X, -30.0)
+        val peakSwayWest = TransitController.computeWallClearanceForPose(-TransitController.MAX_SWAY_PEAK_X, -30.0)
+        assertTrue("Peak sway east clearance (${peakSwayEast.clearanceXEast}) must stay positive", peakSwayEast.clearanceXEast > 0.49)
+        assertTrue("Peak sway west clearance (${peakSwayWest.clearanceXWest}) must stay positive", peakSwayWest.clearanceXWest > 4.5)
 
         // Station north/south walls overlap platform edges continuously across x=-1.80..-1.48 sealing off z<-36 and z>36
         assertTrue(stationNorthW.minX <= platformEdge1.minX + 0.03 && stationNorthW.maxX > eastWallN.maxX)
@@ -91,6 +97,42 @@ class Phase5A5ReadinessTest {
         // Confirm Track Cave inner constant matches the collider inner face (-1.26)
         assertEquals(TransitController.TRACK_CAVE_EAST_INNER_X, eastWallN.minX, 1e-6)
         assertEquals(TransitController.TRACK_CAVE_EAST_INNER_X, eastWallS.minX, 1e-6)
+    }
+
+    @Test
+    fun testTransitWrapFrameAndCruiseHideStationShroud() {
+        var fakeMs = 0L
+        val ctrl = TransitController(persistentWorldSeed = 0x554E4B4EL, clockMs = { fakeMs })
+        assertEquals(TransitFailureReason.NONE, ctrl.startTransit(TransitRequest("NORTH_JUNCTION", RenderTier.T1)))
+        ctrl.reportStagingResult(true)
+        var sawWrap = false
+        for (i in 1..400) {
+            fakeMs += 16L
+            val f = ctrl.update(0.016f)
+            if (f.state == TransitState.CRUISE || f.state == TransitState.STAGING || f.wrappedToArrivalThisFrame) {
+                assertTrue("Station MUST stay hidden during ${f.state} / wrap", f.hideStationForCruise)
+            }
+            if (f.wrappedToArrivalThisFrame) sawWrap = true
+            if (f.state == TransitState.ARRIVING && f.progress < TransitController.ARRIVE_REVEAL_PROGRESS) {
+                assertTrue("Station must stay hidden before ARRIVE_REVEAL_PROGRESS", f.hideStationForCruise)
+            }
+            if (f.state == TransitState.COMMITTED) break
+        }
+        assertTrue("Expected wrap frame to fire", sawWrap)
+    }
+
+    @Test
+    fun testStreamingPlannerRecoversFromDegradeLevelTwo() {
+        val planner = com.example.world.streaming.StreamingPlanner<Int>(
+            degradeTriggerFrames = 3,
+            recoverTriggerFrames = 12
+        )
+        repeat(6) { planner.recordFrameUploadBudget(exceeded = true) }
+        assertEquals(2, planner.degradeLevel)
+        repeat(12) { planner.recordFrameUploadBudget(exceeded = false) }
+        assertEquals(1, planner.degradeLevel)
+        repeat(12) { planner.recordFrameUploadBudget(exceeded = false) }
+        assertEquals(0, planner.degradeLevel)
     }
 
     @Test

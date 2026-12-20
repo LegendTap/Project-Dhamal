@@ -10,7 +10,6 @@ import com.example.world.blueprint.RenderTier
 import com.example.world.blueprint.RouteGraph
 import com.example.world.blueprint.WorldBlueprint
 import com.example.world.blueprint.WorldBlueprintGenerator
-import com.example.world.render.MetroKitRenderer
 import com.example.world.render.RenderTransforms
 import com.example.world.streaming.StreamingQuality
 import com.google.android.filament.Engine
@@ -123,7 +122,6 @@ class WorldChunkManager(
     private val trainAttachedStatics = ArrayList<TrainAttachedEntity>()
     private val trainSlidingDoors = ArrayList<Pair<TrainAttachedEntity, Double>>()
     private val passingTunnelLights = ArrayList<WorldRenderEntity>()
-    private val metroKitRenderer = MetroKitRenderer(engine, scene, assetManager)
     val testModularPreview = com.example.world.render.TestModularPreviewRenderer(engine, scene, assetManager)
     val wrapTelemetry = TransitWrapTelemetry()
     private var stationHiddenForCruise: Boolean = false
@@ -149,6 +147,8 @@ class WorldChunkManager(
     private val stagedBuildQueue = ArrayDeque<ChunkCoord>()
     private val stagedChunks = LinkedHashMap<ChunkCoord, Triple<ChunkLayout, ChunkBuildOutput, Long>>()
     private var stagingFailed: Boolean = false
+    private var stagingGeneration: Long = 0L
+    private var stagedOpsTotal: Int = 0
 
     val transitController: TransitController = TransitController(
         persistentWorldSeed = persistentWorldSeed,
@@ -224,7 +224,6 @@ class WorldChunkManager(
         )
         buildTransitPassingLights()
         StationGeometryBuilder.buildTransitCaveSleeve(engine, scene, materials, transitCaveModules)
-        metroKitRenderer.init(activeQuality)
         worldColliderCache.invalidate()
         trainColliderCache.invalidate()
         streamer.tick(
@@ -254,21 +253,25 @@ class WorldChunkManager(
     fun setStreamingQuality(quality: StreamingQuality) {
         if (activeQuality != quality) {
             activeQuality = quality
-            metroKitRenderer.rebuildStationProps(quality)
             worldColliderCache.invalidate()
         }
     }
 
     fun streamerTelemetry(): StreamerTelemetry = streamer.telemetry()
 
-    fun assetCacheSummary(): String = "${SubwayCarAssetCache.debugSummary()} | ${metroKitRenderer.debugSummary()}"
+    fun assetCacheSummary(): String = SubwayCarAssetCache.debugSummary()
 
-    fun trainClearanceDebugLine(): String = "${transitController.computeWallClearance().toDebugLine()} | ${wrapTelemetry.toDebugLine()}"
+    fun trainClearanceDebugLine(): String {
+        val base = "${transitController.computeWallClearance().toDebugLine()} | ${wrapTelemetry.toDebugLine()}"
+        val st = transitController.state
+        val tz = String.format(java.util.Locale.US, "%.1f", transitController.trainOffsetZ)
+        val hid = if (stationHiddenForCruise) "H" else "V"
+        return "$base | T=${st.name} z=$tz $hid ops=$stagedOpsTotal"
+    }
 
     fun getWorldColliders(): List<AabbCollider> = worldColliderCache.getOrBuild {
-        val all = ArrayList<AabbCollider>(staticWorldColliders.size + metroKitRenderer.stationColliders.size + 64)
+        val all = ArrayList<AabbCollider>(staticWorldColliders.size + 64)
         all.addAll(staticWorldColliders)
-        all.addAll(metroKitRenderer.stationColliders)
         if (doorsLocked) {
             all.addAll(dockedPlatformBarrierColliders)
         }
@@ -433,6 +436,8 @@ class WorldChunkManager(
         transitElapsedLights = 0f
         stagingFailed = false
         stagingSwapStarted = false
+        stagingGeneration++
+        stagedOpsTotal = 0
         clearStagedChunks()
         for (dx in -1..1) {
             for (dz in -1..1) {
@@ -454,7 +459,6 @@ class WorldChunkManager(
             stationHiddenForCruise = hideStation
             StationGeometryBuilder.setEntitiesAttached(scene, staticEntities, !hideStation)
             StationGeometryBuilder.setEntitiesAttached(scene, transitCaveModules, hideStation)
-            metroKitRenderer.setStationPropsAttached(!hideStation)
         }
         if (frame.isActive) {
             transitElapsedLights += dt
@@ -463,7 +467,12 @@ class WorldChunkManager(
                 lightMesh.worldZ = if (hideStation) 220.0 else frame.trainOffsetZ + ((idx - 3) * TransitController.CAVE_STRUCTURE_PERIOD_M) + frame.caveScrollOffsetM
             }
             if (transitController.shouldPrepareStaging() && !stagingFailed) {
-                chunkOpsThisFrame = stepStaggeredStaging(frame.pendingExpeditionSeed, transitController.pendingTargetTier)
+                chunkOpsThisFrame = stepStaggeredStaging(
+                    stagingGeneration,
+                    frame.pendingExpeditionSeed,
+                    transitController.pendingTargetTier
+                )
+                stagedOpsTotal += chunkOpsThisFrame
             }
         } else {
             passingTunnelLights.forEach { it.worldZ = 220.0 }
@@ -498,7 +507,8 @@ class WorldChunkManager(
      * Spreads destination chunk build, validation, old teardown, and new attachment strictly 1 op
      * per frame during DEPARTING/CRUISE so the wrap frame itself performs 0 chunk ops.
      */
-    private fun stepStaggeredStaging(seed: Long, tier: RenderTier): Int {
+    private fun stepStaggeredStaging(expectedGen: Long, seed: Long, tier: RenderTier): Int {
+        if (expectedGen != stagingGeneration) return 0
         if (stagedBuildQueue.isNotEmpty()) {
             val nextCoord = stagedBuildQueue.removeFirst()
             val built = buildProceduralTunnelChunkForStaging(nextCoord, seed, tier)
@@ -620,6 +630,7 @@ class WorldChunkManager(
     }
 
     private fun clearStagedChunks() {
+        stagingGeneration++
         stagedBuildQueue.clear()
         stagedAttachQueue.clear()
         stagingSwapStarted = false
@@ -815,7 +826,6 @@ class WorldChunkManager(
         }
 
         if (!stationHiddenForCruise) staticEntities.forEach(::updateWorldEntity)
-        if (!stationHiddenForCruise) metroKitRenderer.updateTransforms(camX, camY, camZ)
         testModularPreview.setTemporarilyHidden(stationHiddenForCruise)
         if (!stationHiddenForCruise) testModularPreview.updateTransforms(camX, camY, camZ)
         if (stationHiddenForCruise) transitCaveModules.forEach(::updateWorldEntity)
@@ -845,7 +855,6 @@ class WorldChunkManager(
     fun destroy() {
         clearStagedChunks()
         testModularPreview.destroy()
-        metroKitRenderer.destroy()
         streamer.destroy()
         trainGlbAsset?.let { scene.removeEntities(it.entities); assetLoader?.destroyAsset(it) }
         trainGlbAsset = null

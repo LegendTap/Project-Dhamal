@@ -315,6 +315,13 @@ class WorldChunkStreamer(
             }
         }
         if (colliderChanged) onGeometryChanged()
+        if (!forceImmediateRing0 && heavyUploadsThisFrame == 0 && planner.degradeLevel > 0) {
+            val prevLevel = planner.degradeLevel
+            val nextLevel = planner.recordFrameUploadBudget(exceeded = false)
+            if (nextLevel != prevLevel) {
+                Log.i(TAG, "Adaptive streaming degrade recovered L$prevLevel -> L$nextLevel (calm frame)")
+            }
+        }
 
         // Ring 1 lightweight occlusion shells (no props, no colliders), disabled on LOW or degraded
         if (quality != StreamingQuality.LOW && plan.degradeLevel < 1) {
