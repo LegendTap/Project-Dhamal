@@ -161,12 +161,19 @@ class MetroModularLiningRenderer(
             )
             floorMaterialInstance = floorMat
 
+            val wallAccentCrop = TextureCropRect(
+                x = MetroLiningMaterialPresets.WALL_ACCENT_CROP_X,
+                y = MetroLiningMaterialPresets.WALL_ACCENT_CROP_Y,
+                width = MetroLiningMaterialPresets.WALL_ACCENT_CROP_W,
+                height = MetroLiningMaterialPresets.WALL_ACCENT_CROP_H
+            )
             val wallAccentMat = createMappedInstance(
                 material = pbrMat,
                 name = "MetroWallAccentMattePbr",
                 texIdPrefix = "paredes_modulares",
                 texBytes = wallAccentTexBytes,
-                preset = MetroLiningMaterialPresets.WALL_ACCENT
+                preset = MetroLiningMaterialPresets.WALL_ACCENT,
+                cropRect = wallAccentCrop
             )
             wallAccentMaterialInstance = wallAccentMat
 
@@ -321,6 +328,7 @@ class MetroModularLiningRenderer(
             .platform(MaterialBuilder.Platform.MOBILE)
             .targetApi(targetApi)
             .optimization(MaterialBuilder.Optimization.NONE)
+            .flipUV(false)
             .require(MaterialBuilder.VertexAttribute.UV0)
             .samplerParameter(
                 MaterialBuilder.SamplerType.SAMPLER_2D,
@@ -358,6 +366,13 @@ class MetroModularLiningRenderer(
         return Material.Builder().payload(pkg.buffer, pkg.buffer.remaining()).build(engine)
     }
 
+    private data class TextureCropRect(
+        val x: Int,
+        val y: Int,
+        val width: Int,
+        val height: Int
+    )
+
     private data class UploadedTexture(
         val texture: Texture,
         val hasMipmaps: Boolean
@@ -368,20 +383,23 @@ class MetroModularLiningRenderer(
         name: String,
         texIdPrefix: String,
         texBytes: ExtractedGlbMaterialTextures,
-        preset: MetroLiningMaterialPreset
+        preset: MetroLiningMaterialPreset,
+        cropRect: TextureCropRect? = null
     ): MaterialInstance {
         val albedo = uploadJpegTexture(
             texId = "${texIdPrefix}_base_color",
             bytes = texBytes.baseColorJpeg,
             srgb = true,
-            wrapRepeat = preset.wrapRepeat
+            wrapRepeat = preset.wrapRepeat,
+            cropRect = cropRect
         )
         val normal = texBytes.normalJpeg?.let {
             uploadJpegTexture(
                 texId = "${texIdPrefix}_normal",
                 bytes = it,
                 srgb = false,
-                wrapRepeat = preset.wrapRepeat
+                wrapRepeat = preset.wrapRepeat,
+                cropRect = cropRect
             )
         } ?: uploadFlatNormalTexture()
 
@@ -419,15 +437,25 @@ class MetroModularLiningRenderer(
         texId: String,
         bytes: ByteArray,
         srgb: Boolean,
-        wrapRepeat: Boolean
+        wrapRepeat: Boolean,
+        cropRect: TextureCropRect? = null
     ): UploadedTexture {
         val opts = BitmapFactory.Options().apply {
             inPreferredConfig = Bitmap.Config.ARGB_8888
             inScaled = false
             inPremultiplied = false
         }
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
             ?: error("BitmapFactory failed decoding $texId JPEG (${bytes.size} B)")
+        val bitmap = if (cropRect != null) {
+            try {
+                Bitmap.createBitmap(decoded, cropRect.x, cropRect.y, cropRect.width, cropRect.height)
+            } finally {
+                if (!decoded.isRecycled) decoded.recycle()
+            }
+        } else {
+            decoded
+        }
         try {
             val mipSpec = MetroLiningTextureSpecs.forUploadedTexture(
                 id = texId,
@@ -557,6 +585,7 @@ class MetroModularLiningRenderer(
                 .platform(MaterialBuilder.Platform.MOBILE)
                 .targetApi(targetApi)
                 .optimization(MaterialBuilder.Optimization.NONE)
+                .flipUV(false)
                 .require(MaterialBuilder.VertexAttribute.UV0)
                 .samplerParameter(
                     MaterialBuilder.SamplerType.SAMPLER_2D,

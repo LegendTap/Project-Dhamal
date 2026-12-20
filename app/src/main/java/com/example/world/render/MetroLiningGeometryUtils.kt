@@ -57,7 +57,7 @@ object MetroLiningMaterialPresets {
         roughness = 0.86f,
         reflectance = 0.22f,
         normalScale = 0.24f,
-        wrapRepeat = false
+        wrapRepeat = true
     )
     val WALL_PLAIN = MetroLiningMaterialPreset(
         roleGroup = "WALL_PLAIN",
@@ -68,13 +68,21 @@ object MetroLiningMaterialPresets {
         wrapRepeat = true
     )
 
+    // Clean zero-green, zero-wedge crop from IMG 3 (ParedesModulares 512x512) BAY2_TOP:
+    // 3 full brick columns x 17 px = 51 px, 16 full brick rows x 9 px = 144 px.
+    const val WALL_ACCENT_CROP_X = 114
+    const val WALL_ACCENT_CROP_Y = 22
+    const val WALL_ACCENT_CROP_W = 51
+    const val WALL_ACCENT_CROP_H = 144
+
     /**
      * ESTIMATE ONLY (RGBA8 + 4/3 mip chain):
      * - SueloModular baseColor (1024x1024) + normal (1024x1024) = 2 * 5,592,405 B = 11,184,810 B
-     * - ParedesModulares baseColor (512x512) + normal (512x512) = 2 * 1,398,101 B = 2,796,202 B
-     * (Skips glossy MR/AO maps IMG 1 & IMG 4, saving ~6.99 MiB? Exact: 5,592,405 + 1,398,101 = 6,990,506 B ≈ 6.67 MiB!)
+     * - ParedesModulares cropped baseColor (51x144) + normal (51x144) = 2 * 39,168 B = 78,336 B
+     *   (Worst-case NPOT driver padding 64x256: 2 * 87,381 B = 174,762 B)
+     * - Total GLB textures est. = 11,263,146 B (~10.74 MiB exact; skips glossy MR/AO maps IMG 1 & IMG 4).
      */
-    const val ESTIMATED_GLB_TEXTURES_GPU_MIPS_BYTES = 13_981_012L
+    const val ESTIMATED_GLB_TEXTURES_GPU_MIPS_BYTES = 11_263_146L
 }
 
 object MetroLiningTangentMath {
@@ -250,8 +258,20 @@ object MetroLiningTextureSpecs {
     val ALL_FIVE_TEXTURES: List<TextureUploadSpec> = listOf(
         forUploadedTexture("suelo_modular_base_color", 1024, 1024, srgb = true, wrapRepeat = false),
         forUploadedTexture("suelo_modular_normal", 1024, 1024, srgb = false, wrapRepeat = false),
-        forUploadedTexture("paredes_modulares_base_color", 512, 512, srgb = true, wrapRepeat = false),
-        forUploadedTexture("paredes_modulares_normal", 512, 512, srgb = false, wrapRepeat = false),
+        forUploadedTexture(
+            "paredes_modulares_base_color",
+            MetroLiningMaterialPresets.WALL_ACCENT_CROP_W,
+            MetroLiningMaterialPresets.WALL_ACCENT_CROP_H,
+            srgb = true,
+            wrapRepeat = true
+        ),
+        forUploadedTexture(
+            "paredes_modulares_normal",
+            MetroLiningMaterialPresets.WALL_ACCENT_CROP_W,
+            MetroLiningMaterialPresets.WALL_ACCENT_CROP_H,
+            srgb = false,
+            wrapRepeat = true
+        ),
         forUploadedTexture("wall_plain_base_color", 316, 1064, srgb = true, wrapRepeat = true)
     )
 }
@@ -330,5 +350,57 @@ object MetroLiningAttachmentPolicy {
         )
     }
 }
+
+/**
+ * Pure-Kotlin state transition helper mirroring [WorldChunkManager]'s station hide/restore
+ * ordering so JVM tests verify that procedural floor and modular lining floor are NEVER
+ * simultaneously attached (Z-fighting) and NEVER both detached while docked.
+ */
+data class FloorTransitionSnapshot(
+    val stationHiddenForCruise: Boolean,
+    val modularLiningAttached: Boolean,
+    val proceduralFloorAttached: Boolean
+)
+
+object MetroTransitFloorTransition {
+    /**
+     * Exact authoritative order used on every CRUISE <-> DOCKED and abort-restore transition:
+     * 1. Update modular lining cruise-hide attachment FIRST (so `scene.hasEntity` is current).
+     * 2. Evaluate [FloorVisibilityPolicy.decide] and sync procedural floor entities immediately.
+     */
+    fun applyStationHiddenState(
+        hideStation: Boolean,
+        engineGeneration: Long,
+        builtForEngineGeneration: Long,
+        liningEnabledPref: Boolean,
+        status: String,
+        floorEntityCount: Int,
+        renderablesValid: Boolean
+    ): FloorTransitionSnapshot {
+        val liningAttached = !hideStation &&
+            liningEnabledPref &&
+            status == "OK" &&
+            builtForEngineGeneration == engineGeneration &&
+            floorEntityCount > 0 &&
+            renderablesValid
+        val decision = FloorVisibilityPolicy.decide(
+            FloorLiningLifecycleState(
+                engineGeneration = engineGeneration,
+                builtForEngineGeneration = builtForEngineGeneration,
+                liningEnabledPref = liningEnabledPref,
+                status = status,
+                floorEntityCount = floorEntityCount,
+                allEntitiesValidAndInScene = liningAttached,
+                stationHiddenForCruise = hideStation
+            )
+        )
+        return FloorTransitionSnapshot(
+            stationHiddenForCruise = hideStation,
+            modularLiningAttached = liningAttached,
+            proceduralFloorAttached = decision.showProceduralFloor
+        )
+    }
+}
+
 
 

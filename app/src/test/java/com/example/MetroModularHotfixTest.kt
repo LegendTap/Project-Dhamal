@@ -19,6 +19,7 @@ import com.example.world.render.MetroModularAssetCache
 import com.example.world.render.MetroModularGlbTextureExtractor
 import com.example.world.render.MetroModularLiningLayout
 import com.example.world.render.MetroModularRoleCatalog
+import com.example.world.render.MetroTransitFloorTransition
 import com.example.world.render.ModularPieceRole
 import com.example.world.render.TestModularDebugSnapshot
 import com.example.world.render.TrackCaveDetailBuilder
@@ -28,8 +29,10 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.ByteBuffer
+import javax.imageio.ImageIO
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -175,13 +178,14 @@ class MetroModularHotfixTest {
         assertTrue("Floor normalScale must be softened <= 0.35", MetroLiningMaterialPresets.FLOOR.normalScale <= 0.35f)
 
         assertEquals(0.0f, MetroLiningMaterialPresets.WALL_ACCENT.metallic, 1e-5f)
+        assertTrue("WALL_ACCENT must repeat for cropped tile", MetroLiningMaterialPresets.WALL_ACCENT.wrapRepeat)
         assertTrue("WALL_ACCENT roughness must be matte/satin >= 0.80", MetroLiningMaterialPresets.WALL_ACCENT.roughness >= 0.80f)
         assertTrue("WALL_ACCENT reflectance must be tamed <= 0.25", MetroLiningMaterialPresets.WALL_ACCENT.reflectance <= 0.25f)
         assertTrue("WALL_ACCENT normalScale must be softened <= 0.30", MetroLiningMaterialPresets.WALL_ACCENT.normalScale <= 0.30f)
 
         assertTrue(MetroLiningMaterialPresets.WALL_PLAIN.wrapRepeat)
         assertTrue(MetroLiningMaterialPresets.WALL_PLAIN.roughness >= 0.80f)
-        assertEquals(13_981_012L, MetroLiningMaterialPresets.ESTIMATED_GLB_TEXTURES_GPU_MIPS_BYTES)
+        assertEquals(11_263_146L, MetroLiningMaterialPresets.ESTIMATED_GLB_TEXTURES_GPU_MIPS_BYTES)
     }
 
     @Test
@@ -216,29 +220,66 @@ class MetroModularHotfixTest {
 
     @Test
     fun testFix5WallAccentInsetExactMetricsModularDefaultOffAndSouthSign() {
-        // WALL_ACCENT UV inset clears dark vertical seams (u<=0.016, u>=0.516) and dark-green base strip (v<=0.703)
-        assertTrue(MetroModularLiningLayout.WALL_U_MIN >= 0.020f)
-        assertTrue(MetroModularLiningLayout.WALL_U_MAX <= 0.512f)
-        assertTrue(MetroModularLiningLayout.WALL_V_BOTTOM >= 0.704f)
-        assertTrue(MetroModularLiningLayout.WALL_V_TOP <= 0.980f)
+        // WALL_ACCENT uses the clean BAY2_TOP crop (51x144) mapped full [0,1] with repeating UVs
+        assertEquals(114, MetroLiningMaterialPresets.WALL_ACCENT_CROP_X)
+        assertEquals(22, MetroLiningMaterialPresets.WALL_ACCENT_CROP_Y)
+        assertEquals(51, MetroLiningMaterialPresets.WALL_ACCENT_CROP_W)
+        assertEquals(144, MetroLiningMaterialPresets.WALL_ACCENT_CROP_H)
+        assertEquals(0.0f, MetroModularLiningLayout.WALL_U_MIN, 1e-5f)
+        assertEquals(1.0f, MetroModularLiningLayout.WALL_U_MAX, 1e-5f)
+        assertEquals(0.0f, MetroModularLiningLayout.WALL_V_TOP, 1e-5f)
+        assertEquals(1.0f, MetroModularLiningLayout.WALL_V_BOTTOM, 1e-5f)
 
-        // Exact layout totals: 498 tris / 14 draw calls
+        // WALL_PLAIN scaled up 1.80x keeping 316/1064 aspect ratio
+        assertEquals(1.80f, MetroModularLiningLayout.WALL_PLAIN_SCALE_MULTIPLIER, 1e-5f)
+        assertEquals(5.7695f, MetroModularLiningLayout.WALL_PLAIN_TILE_HEIGHT_M, 1e-3f)
+        assertEquals(1.7135f, MetroModularLiningLayout.WALL_PLAIN_TILE_WIDTH_M, 1e-3f)
+
+        // Exact layout totals: 504 tris (466 floor + 22 accent + 16 plain) / 14 draw calls (5 + 5 + 4)
         val allQuads = MetroModularLiningLayout.buildAllGameplayQuads(WorldChunkManager.DOORWAY_BAYS_Z)
-        val floorCells = allQuads.filter { it.role == ModularPieceRole.PLATFORM_EDGE_FLOOR || it.role == ModularPieceRole.PLAIN_FLOOR }.map { it.cellZIndex }.toSet()
-        val accentCells = allQuads.filter { it.role == ModularPieceRole.WALL_ACCENT }.map { it.cellZIndex }.toSet()
-        val plainCells = allQuads.filter { it.role == ModularPieceRole.WALL_PLAIN }.map { it.cellZIndex }.toSet()
-        assertEquals(498, allQuads.size * 2)
+        val floorQuads = allQuads.filter { it.role == ModularPieceRole.PLATFORM_EDGE_FLOOR || it.role == ModularPieceRole.PLAIN_FLOOR }
+        val accentQuads = allQuads.filter { it.role == ModularPieceRole.WALL_ACCENT }
+        val plainQuads = allQuads.filter { it.role == ModularPieceRole.WALL_PLAIN }
+        val floorCells = floorQuads.map { it.cellZIndex }.toSet()
+        val accentCells = accentQuads.map { it.cellZIndex }.toSet()
+        val plainCells = plainQuads.map { it.cellZIndex }.toSet()
+        assertEquals(466, floorQuads.size * 2)
+        assertEquals(22, accentQuads.size * 2)
+        assertEquals(16, plainQuads.size * 2)
+        assertEquals(504, allQuads.size * 2)
+        assertEquals(5, floorCells.size)
+        assertEquals(5, accentCells.size)
+        assertEquals(4, plainCells.size)
         assertEquals(14, floorCells.size + accentCells.size + plainCells.size)
+
+        // Full exposed non-opening back-wall area coverage check (East + North + South)
+        val eastArea = (accentQuads + plainQuads).filter { it.subTag.startsWith("east_") }
+            .sumOf { ((it.maxZ - it.minZ) * (it.maxY - it.minY)).toDouble() }
+        val northArea = (accentQuads + plainQuads).filter { it.subTag.startsWith("north_") }
+            .sumOf { ((it.maxX - it.minX) * (it.maxY - it.minY)).toDouble() }
+        val southArea = (accentQuads + plainQuads).filter { it.subTag.startsWith("south_") }
+            .sumOf { ((it.maxX - it.minX) * (it.maxY - it.minY)).toDouble() }
+        val expectedEastArea = 72.0 * 9.20 - 6.0 * 4.80 // 633.60 m^2
+        val expectedNorthArea = 43.76 * 8.30 - 6.0 * 4.80 // 334.408 m^2
+        val expectedSouthArea = 43.76 * 8.30 - 5.8 * 3.80 // 341.168 m^2
+        assertEquals(expectedEastArea, eastArea, 0.05)
+        assertEquals(expectedNorthArea, northArea, 0.05)
+        assertEquals(expectedSouthArea, southArea, 0.05)
 
         // test_modular.glb preview defaults OFF on cold launch
         assertFalse(TestModularDebugSnapshot().visible)
 
-        // SOUTH SEALED sign sits cleanly above BAR_SOUTH_SHUTTER collar (3.80 m) and modestly resized
+        // SOUTH SEALED sign sits cleanly above BAR_SOUTH_SHUTTER collar (3.80 m) and in front of south_lintel (z=35.98)
         val southSign = TrackCaveDetailBuilder.buildTrackCaveDetails().signAnchors.first { it.text == "SOUTH SEALED" }
+        val southLintel = accentQuads.first { it.subTag == "south_lintel" }
         assertEquals(3.92, southSign.y, 1e-4)
         assertEquals(0.032f, southSign.pixelSizeM, 1e-5f)
         val signBottom = southSign.y - (7 * southSign.pixelSizeM) * 0.5
         assertTrue("SOUTH SEALED bottom ($signBottom) must clear 3.80 m shutter collar", signBottom >= 3.80)
+        assertTrue(
+            "SOUTH SEALED (z=${southSign.z}) must clear south_lintel (z=${southLintel.minZ}) by >= 0.25 m",
+            southLintel.minZ.toDouble() - southSign.z >= 0.25
+        )
     }
 
     @Test
@@ -269,8 +310,16 @@ class MetroModularHotfixTest {
         val byId = specs.associateBy { it.id }
         assertEquals(11, byId.getValue("suelo_modular_base_color").levels)
         assertEquals(11, byId.getValue("suelo_modular_normal").levels)
-        assertEquals(10, byId.getValue("paredes_modulares_base_color").levels)
-        assertEquals(10, byId.getValue("paredes_modulares_normal").levels)
+        val wallAccentColor = byId.getValue("paredes_modulares_base_color")
+        val wallAccentNormal = byId.getValue("paredes_modulares_normal")
+        assertEquals(51, wallAccentColor.width)
+        assertEquals(144, wallAccentColor.height)
+        assertEquals(8, wallAccentColor.levels)
+        assertEquals(LiningWrapMode.REPEAT, wallAccentColor.wrapMode)
+        assertEquals(51, wallAccentNormal.width)
+        assertEquals(144, wallAccentNormal.height)
+        assertEquals(8, wallAccentNormal.levels)
+        assertEquals(LiningWrapMode.REPEAT, wallAccentNormal.wrapMode)
 
         val wallPlain = byId.getValue("wall_plain_base_color")
         assertEquals(316, wallPlain.width)
@@ -458,6 +507,139 @@ class MetroModularHotfixTest {
         val defaultSnap = MetroLiningDebugSnapshot()
         assertEquals(0, defaultSnap.mipsOkCount)
         assertEquals(0, defaultSnap.mipsTotalCount)
+    }
+
+    @Test
+    fun testPixelVerificationZeroYellowPlainFloorZeroGreenWallAccent() {
+        val bytes = File("src/main/assets/${MetroModularAssetCache.ASSET_PATH}").readBytes()
+        val buf = ByteBuffer.wrap(bytes)
+
+        val floorJpeg = MetroModularGlbTextureExtractor.extractByMaterialName(
+            buf, MetroModularRoleCatalog.KEY_PLATFORM_FLOOR
+        ).baseColorJpeg
+        val floorImg = ImageIO.read(ByteArrayInputStream(floorJpeg))
+        assertNotNull("Failed to decode floor JPEG", floorImg)
+        val fw = floorImg.width
+        val fh = floorImg.height
+
+        fun yellowFraction(uMin: Float, uMax: Float, vMin: Float, vMax: Float): Pair<Int, Int> {
+            val x0 = (uMin * fw).toInt().coerceIn(0, fw - 1)
+            val x1 = (uMax * fw).toInt().coerceIn(x0 + 1, fw)
+            val y0 = (vMin * fh).toInt().coerceIn(0, fh - 1)
+            val y1 = (vMax * fh).toInt().coerceIn(y0 + 1, fh)
+            var yellow = 0
+            var total = 0
+            for (y in y0 until y1) {
+                for (x in x0 until x1) {
+                    val rgb = floorImg.getRGB(x, y)
+                    val r = (rgb ushr 16) and 0xFF
+                    val g = (rgb ushr 8) and 0xFF
+                    val b = rgb and 0xFF
+                    if (r > 130 && g > 100 && b < 95 && r - b > 45) yellow++
+                    total++
+                }
+            }
+            return yellow to total
+        }
+
+        val (plainYellow, plainTotal) = yellowFraction(
+            MetroModularLiningLayout.FLOOR_U_MIN,
+            MetroModularLiningLayout.FLOOR_U_MAX,
+            MetroModularLiningLayout.FLOOR_V_EAST,
+            MetroModularLiningLayout.FLOOR_V_TRACK
+        )
+        assertEquals("PLAIN_FLOOR must contain 0 yellow pixels (got $plainYellow/$plainTotal)", 0, plainYellow)
+
+        val (tactileYellow, tactileTotal) = yellowFraction(
+            MetroModularLiningLayout.TACTILE_U_MIN,
+            MetroModularLiningLayout.TACTILE_U_MAX,
+            MetroModularLiningLayout.TACTILE_V_INNER,
+            MetroModularLiningLayout.TACTILE_V_TRACK
+        )
+        val tactilePct = tactileYellow.toDouble() / tactileTotal.toDouble()
+        assertTrue("TACTILE strip must be >90% yellow (got ${tactilePct * 100}%)", tactilePct > 0.90)
+
+        val (curbYellow, curbTotal) = yellowFraction(
+            MetroModularLiningLayout.CURB_U_MIN,
+            MetroModularLiningLayout.CURB_U_MAX,
+            MetroModularLiningLayout.CURB_V_INNER,
+            MetroModularLiningLayout.CURB_V_TRACK
+        )
+        val curbPct = curbYellow.toDouble() / curbTotal.toDouble()
+        assertTrue("CURB strip must be >90% yellow (got ${curbPct * 100}%)", curbPct > 0.90)
+
+        val wallJpeg = MetroModularGlbTextureExtractor.extractByMaterialName(
+            buf, MetroModularRoleCatalog.KEY_WALL_TILE_MAT
+        ).baseColorJpeg
+        val wallImg = ImageIO.read(ByteArrayInputStream(wallJpeg))
+        assertNotNull("Failed to decode wall JPEG", wallImg)
+
+        val cx = MetroLiningMaterialPresets.WALL_ACCENT_CROP_X
+        val cy = MetroLiningMaterialPresets.WALL_ACCENT_CROP_Y
+        val cw = MetroLiningMaterialPresets.WALL_ACCENT_CROP_W
+        val ch = MetroLiningMaterialPresets.WALL_ACCENT_CROP_H
+        var greenBroad = 0
+        var greenStrict = 0
+        for (y in cy until (cy + ch)) {
+            for (x in cx until (cx + cw)) {
+                val rgb = wallImg.getRGB(x, y)
+                val r = (rgb ushr 16) and 0xFF
+                val g = (rgb ushr 8) and 0xFF
+                val b = rgb and 0xFF
+                if (g - r > 8 && g - b > 8) greenBroad++
+                if (g - r > 5 && g - b > 5) greenStrict++
+            }
+        }
+        assertEquals("WALL_ACCENT crop must have 0 green pixels (g-r>8 && g-b>8)", 0, greenBroad)
+        assertEquals("WALL_ACCENT crop must have 0 green pixels (strict g-r>5 && g-b>5)", 0, greenStrict)
+    }
+
+    @Test
+    fun testTransitFloorMutualExclusionAcrossMultipleSectorsAndAbort() {
+        val sequence = listOf(
+            "Docked#1" to false,
+            "CRUISE#1" to true,
+            "Docked#2" to false,
+            "CRUISE#2" to true,
+            "Docked#3" to false,
+            "CRUISE_BEFORE_ABORT" to true,
+            "ABORT_RESTORE" to false
+        )
+        for ((phase, hideStation) in sequence) {
+            val snap = MetroTransitFloorTransition.applyStationHiddenState(
+                hideStation = hideStation,
+                engineGeneration = 1L,
+                builtForEngineGeneration = 1L,
+                liningEnabledPref = true,
+                status = "OK",
+                floorEntityCount = 5,
+                renderablesValid = true
+            )
+            if (hideStation) {
+                assertFalse("$phase must detach modular lining", snap.modularLiningAttached)
+                assertFalse("$phase must detach procedural floor", snap.proceduralFloorAttached)
+            } else {
+                assertTrue(
+                    "$phase must show exactly ONE floor (lining=${snap.modularLiningAttached}, proc=${snap.proceduralFloorAttached})",
+                    snap.modularLiningAttached != snap.proceduralFloorAttached
+                )
+                assertTrue("$phase must restore modular lining when ready", snap.modularLiningAttached)
+                assertFalse("$phase must NOT show procedural floor under modular lining", snap.proceduralFloorAttached)
+            }
+        }
+
+        // If lining failed during cruise, abort restore falls back cleanly to procedural floor only
+        val fallback = MetroTransitFloorTransition.applyStationHiddenState(
+            hideStation = false,
+            engineGeneration = 1L,
+            builtForEngineGeneration = 1L,
+            liningEnabledPref = true,
+            status = "FAILED",
+            floorEntityCount = 0,
+            renderablesValid = false
+        )
+        assertFalse(fallback.modularLiningAttached)
+        assertTrue(fallback.proceduralFloorAttached)
     }
 
     private fun assertJpegSoi(bytes: ByteArray) {

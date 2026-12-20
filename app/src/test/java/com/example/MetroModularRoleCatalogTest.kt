@@ -231,28 +231,40 @@ class MetroModularRoleCatalogTest {
         assertTrue(accentQuads.isNotEmpty())
         assertTrue(plainQuads.isNotEmpty())
 
-        // WALL_ACCENT strictly limited to the 6 station-mouth panels (one module each)
+        // WALL_ACCENT strictly limited to the 6 station-mouth panels + 3 matching portal/shutter lintels
+        val expectedMouthTags = setOf("east_mouth_n", "east_mouth_s", "north_mouth_w", "north_mouth_e", "south_mouth_w", "south_mouth_e")
+        val expectedLintelTags = setOf("east_lintel", "north_lintel", "south_lintel")
         assertEquals(
-            setOf("east_mouth_n", "east_mouth_s", "north_mouth_w", "north_mouth_e", "south_mouth_w", "south_mouth_e"),
+            expectedMouthTags + expectedLintelTags,
             accentQuads.map { it.subTag }.toSet()
         )
         for (seg in MetroModularLiningLayout.WALL_ACCENT_SEGMENTS) {
-            assertEquals(MetroModularLiningLayout.TILE_REPEAT_M, seg.spanEnd - seg.spanStart, 1e-3f)
+            if (seg.tag in expectedMouthTags) {
+                assertEquals(MetroModularLiningLayout.TILE_REPEAT_M, seg.spanEnd - seg.spanStart, 1e-3f)
+            } else {
+                val expectedSpan = if (seg.tag == "south_lintel") 5.8f else 6.0f
+                assertEquals(expectedSpan, seg.spanEnd - seg.spanStart, 1e-3f)
+            }
         }
 
-        // WALL_PLAIN strictly handles long runs with repeating UVs sized to physical tile constants
+        // WALL_PLAIN strictly handles long runs with repeating UVs sized to 1.80x physical tile constants
         assertEquals(
             setOf("east_plain_n", "east_plain_s", "north_plain_w", "north_plain_e", "south_plain_w", "south_plain_e"),
             plainQuads.map { it.subTag }.toSet()
         )
-        assertEquals(MetroModularLiningLayout.WALL_HEIGHT_M, MetroModularLiningLayout.WALL_PLAIN_TILE_HEIGHT_M, 1e-4f)
+        assertEquals(
+            MetroModularLiningLayout.WALL_HEIGHT_M * MetroModularLiningLayout.WALL_PLAIN_SCALE_MULTIPLIER,
+            MetroModularLiningLayout.WALL_PLAIN_TILE_HEIGHT_M,
+            1e-4f
+        )
         for (q in plainQuads) {
             assertEquals(ModularPieceRole.WALL_PLAIN, q.role)
             val spanM = if (q.subTag.startsWith("east_")) (q.maxZ - q.minZ) else (q.maxX - q.minX)
             val expectedDeltaU = spanM / MetroModularLiningLayout.WALL_PLAIN_TILE_WIDTH_M
             assertEquals("WALL_PLAIN repeating U mismatch on ${q.subTag}", expectedDeltaU, q.u1 - q.u0, 1e-3f)
+            val expectedVBottom = (q.maxY - q.minY) / MetroModularLiningLayout.WALL_PLAIN_TILE_HEIGHT_M
             assertEquals("WALL_PLAIN vTop must be 0", 0f, q.v2, 1e-4f)
-            assertEquals("WALL_PLAIN vBottom must match height ratio", 1f, q.v0, 1e-4f)
+            assertEquals("WALL_PLAIN vBottom must match height ratio", expectedVBottom, q.v0, 1e-3f)
         }
 
         // Verify zero overlap between WALL_ACCENT and WALL_PLAIN along every wall face
@@ -269,11 +281,22 @@ class MetroModularRoleCatalogTest {
             }
         }
 
-        // Shared clearance, ground-height, normal, and corridor checks for both wall roles
+        // Shared clearance, ground/soffit-height, normal, and corridor checks for both wall roles
         for (q in accentQuads + plainQuads) {
             assertTrue("Wall normal must be unit length", MetroModularLiningLayout.normalLengthError(q) < 1e-4f)
-            assertEquals("Wall bottom must sit at y=0.0", 0.0f, q.minY, 1e-3f)
-            assertEquals("Wall top must be ~3.205 m", MetroModularLiningLayout.WALL_HEIGHT_M, q.maxY, 1e-3f)
+            val isLintel = q.subTag.endsWith("_lintel")
+            val expectedBaseY = when (q.subTag) {
+                "east_lintel", "north_lintel" -> MetroModularLiningLayout.PORTAL_LINTEL_BASE_Y
+                "south_lintel" -> MetroModularLiningLayout.SOUTH_SHUTTER_LINTEL_BASE_Y
+                else -> 0.0f
+            }
+            val expectedTopY = if (q.subTag.startsWith("east_")) {
+                MetroModularLiningLayout.EAST_WALL_TOP_Y
+            } else {
+                MetroModularLiningLayout.NORTH_SOUTH_WALL_TOP_Y
+            }
+            assertEquals("Wall bottom mismatch on ${q.subTag}", expectedBaseY, q.minY, 1e-3f)
+            assertEquals("Wall top mismatch on ${q.subTag}", expectedTopY, q.maxY, 1e-3f)
             assertTrue("Wall lining must not enter north corridor (z < -36.0)", q.minZ >= -36.0001f)
             assertTrue("Wall lining must stay inside south wall (z <= 36.0)", q.maxZ <= 36.0001f)
             assertTrue("Wall lining must stay clear of track cave (x >= -1.26)", q.minX >= -1.2601f)
@@ -281,15 +304,18 @@ class MetroModularRoleCatalogTest {
 
             when {
                 q.subTag.startsWith("east_") -> {
-                    assertFalse(MetroModularLiningLayout.overlaps(q.minZ, q.maxZ, -3.0f, 3.0f))
+                    if (!isLintel) assertFalse(MetroModularLiningLayout.overlaps(q.minZ, q.maxZ, -3.0f, 3.0f))
+                    else assertTrue(q.minY >= 4.80f - 1e-4f)
                     assertTrue(q.nx < -0.999f)
                 }
                 q.subTag.startsWith("north_") -> {
-                    assertFalse(MetroModularLiningLayout.overlaps(q.minX, q.maxX, 17.0f, 23.0f))
+                    if (!isLintel) assertFalse(MetroModularLiningLayout.overlaps(q.minX, q.maxX, 17.0f, 23.0f))
+                    else assertTrue(q.minY >= 4.80f - 1e-4f)
                     assertTrue(q.nz > 0.999f)
                 }
                 q.subTag.startsWith("south_") -> {
-                    assertFalse(MetroModularLiningLayout.overlaps(q.minX, q.maxX, 17.10f, 22.90f))
+                    if (!isLintel) assertFalse(MetroModularLiningLayout.overlaps(q.minX, q.maxX, 17.10f, 22.90f))
+                    else assertTrue(q.minY >= 3.80f - 1e-4f)
                     assertTrue(q.nz < -0.999f)
                 }
             }

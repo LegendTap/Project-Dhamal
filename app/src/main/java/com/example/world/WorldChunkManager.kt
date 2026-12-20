@@ -461,6 +461,7 @@ class WorldChunkManager(
         val hideStation = frame.hideStationForCruise
         if (hideStation != stationHiddenForCruise) {
             stationHiddenForCruise = hideStation
+            metroModularLining.setHiddenForCruise(hideStation)
             StationGeometryBuilder.setEntitiesAttached(scene, staticEntities, !hideStation)
             syncReplaceableFloorAttachment()
             renderAssembler.setAuxiliaryVisibility(!hideStation)
@@ -557,7 +558,9 @@ class WorldChunkManager(
         transitController.reportStagingResult(false)
         if (stationHiddenForCruise) {
             stationHiddenForCruise = false
+            metroModularLining.setHiddenForCruise(false)
             StationGeometryBuilder.setEntitiesAttached(scene, staticEntities, true)
+            syncReplaceableFloorAttachment()
             renderAssembler.setAuxiliaryVisibility(true)
             StationGeometryBuilder.setEntitiesAttached(scene, transitCaveModules, false)
         }

@@ -88,15 +88,34 @@ class GroundContactGuardTest {
             com.example.world.render.MetroModularLiningLayout.buildWallAccentQuads() +
                 com.example.world.render.MetroModularLiningLayout.buildWallPlainQuads()
         assertTrue("Expected Stage 2 WALL_ACCENT + WALL_PLAIN quads", wallQuads.isNotEmpty())
-        val expectedWallTop = com.example.world.render.MetroModularLiningLayout.WALL_HEIGHT_M
+        val spec = com.example.world.StationGeometryLayout.buildCentralMetroSpec(doorways)
+        val eastCeilingSoffitY = spec.boxes.first { it.tag == "station_ceiling" }.minY.toFloat()
+        val northGirderSoffitY = spec.boxes.first { it.tag == "station_girder_-36" }.minY.toFloat()
+        val southGirderSoffitY = spec.boxes.first { it.tag == "station_girder_36" }.minY.toFloat()
+        val eastHeaderTopY = spec.boxes.first { it.tag == "east_portal_header" }.maxY.toFloat()
+        val northHeaderTopY = spec.boxes.first { it.tag == "north_portal_header" }.maxY.toFloat()
+        val southShutterCollarY = com.example.world.render.TrackCaveDetailBuilder
+            .buildTrackCaveDetails().boxes.first { it.tag == "BAR_SOUTH_SHUTTER_frame_w" }.maxY.toFloat()
         for (q in wallQuads) {
+            val expectedBaseY = when (q.subTag) {
+                "east_lintel" -> eastHeaderTopY
+                "north_lintel" -> northHeaderTopY
+                "south_lintel" -> southShutterCollarY
+                else -> 0.0f
+            }
+            val expectedTopY = when {
+                q.subTag.startsWith("east_") -> eastCeilingSoffitY
+                q.subTag.startsWith("north_") -> northGirderSoffitY
+                q.subTag.startsWith("south_") -> southGirderSoffitY
+                else -> error("Unexpected wall subTag: ${q.subTag}")
+            }
             assertTrue(
-                "${q.role} (${q.subTag}) bottom floated/sank from y=0.0: minY=${q.minY}",
-                abs(q.minY - 0.0f) <= toleranceM
+                "${q.role} (${q.subTag}) bottom drifted from $expectedBaseY: minY=${q.minY}",
+                abs(q.minY - expectedBaseY) <= toleranceM
             )
             assertTrue(
-                "${q.role} (${q.subTag}) top drifted from $expectedWallTop: maxY=${q.maxY}",
-                abs(q.maxY - expectedWallTop) <= toleranceM
+                "${q.role} (${q.subTag}) top drifted from $expectedTopY: maxY=${q.maxY}",
+                abs(q.maxY - expectedTopY) <= toleranceM
             )
         }
     }

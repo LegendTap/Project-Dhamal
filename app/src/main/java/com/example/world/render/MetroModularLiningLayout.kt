@@ -49,7 +49,9 @@ data class WallRunSegment(
     val normalX: Float,
     val normalZ: Float,
     val spanStart: Float,
-    val spanEnd: Float
+    val spanEnd: Float,
+    val baseY: Float = MetroModularLiningLayout.WALL_BASE_Y,
+    val topY: Float = MetroModularLiningLayout.EAST_WALL_TOP_Y
 )
 
 data class PlatformEdgeRun(
@@ -117,23 +119,34 @@ object MetroModularLiningLayout {
     const val TACTILE_V_TRACK = 0.8037f
     const val TACTILE_V_INNER = 0.7029f
 
-    // Clean light tile UV island (verified 0.0% yellow, 0.0% green across all sub-bands)
+    // Clean light tile UV island (verified 0.000% yellow with MaterialBuilder.flipUV(false);
+    // 13 px safety margin before tactile yellow rows starting at y=709 / v=0.6924).
     const val FLOOR_U_MIN = 0.0050f
     const val FLOOR_U_MAX = 0.9854f
-    const val FLOOR_V_TRACK = 0.6922f
+    const val FLOOR_V_TRACK = 0.6800f
     const val FLOOR_V_EAST = 0.0375f
 
-    // ParedesModulares measured dimensions + UVs (height 3.0049 * 1.0667 = 3.2053 m)
+    // Exact StationGeometryLayout inner wall heights:
+    // - Ceiling underside: station_ceiling cy=9.45, sy=0.50 -> 9.20 m (exposed on East wall between girders)
+    // - End girder soffit: station_girder_±36 cy=8.75, sy=0.90 -> 8.30 m (protrudes inward on North/South walls)
     const val WALL_BASE_Y = 0.0f
-    const val WALL_HEIGHT_M = 3.0049f * CANONICAL_SCALE      // 3.2053 m
-    const val WALL_TOP_Y = WALL_BASE_Y + WALL_HEIGHT_M
+    const val WALL_HEIGHT_M = 3.0049f * CANONICAL_SCALE      // legacy single-panel metric (3.2053 m)
+    const val EAST_WALL_TOP_Y = 9.20f
+    const val NORTH_SOUTH_WALL_TOP_Y = 8.30f
+    const val PORTAL_LINTEL_BASE_Y = 4.80f
+    const val SOUTH_SHUTTER_LINTEL_BASE_Y = 3.80f
     const val WALL_INSET_M = 0.02f                           // flush inside wall face, zero z-fighting
-    // Inset strictly inside clean cream tile border to remove dark vertical seams (u<=0.016, u>=0.516)
-    // and dark-green base strip bleed (v<=0.703) while keeping WALL_ACCENT framing intact.
-    const val WALL_U_MIN = 0.0220f
-    const val WALL_U_MAX = 0.5100f
-    const val WALL_V_BOTTOM = 0.7060f
-    const val WALL_V_TOP = 0.9760f
+
+    // WALL_ACCENT uses an in-memory clean crop of IMG 3 (BAY2_TOP: 51x144 px, 3x17px cols, 16x9px rows)
+    // guaranteeing 0.000% green posts/strips and 0.000% grey diagonal corner wedge.
+    // Slightly bolder architectural tile (0.200 m/row vs WALL_PLAIN 0.184 m/row) framing the 6 mouths.
+    const val WALL_ACCENT_TILE_HEIGHT_M = 3.20f
+    const val WALL_ACCENT_TILE_WIDTH_M =
+        WALL_ACCENT_TILE_HEIGHT_M * (MetroLiningMaterialPresets.WALL_ACCENT_CROP_W.toFloat() / MetroLiningMaterialPresets.WALL_ACCENT_CROP_H.toFloat())
+    const val WALL_U_MIN = 0.0f
+    const val WALL_U_MAX = 1.0f
+    const val WALL_V_BOTTOM = 1.0f
+    const val WALL_V_TOP = 0.0f
 
     // Seamless cropped plain wall texture (allowlisted textures/wall_plain.jpg, 0.00% green)
     const val WALL_PLAIN_TEXTURE_PATH = "textures/wall_plain.jpg"
@@ -150,12 +163,12 @@ object MetroModularLiningLayout {
     const val WALL_PLAIN_ESTIMATED_GPU_MIPS_BYTES = 1_793_195L
 
     /**
-     * Physical tile repeat size for `wall_plain.jpg` (same height rule as WALL_ACCENT = 3.2053 m,
-     * width locked to 316/1064 aspect ratio = 0.95195 m so tiles stay undistorted).
-     * Single constant to adjust once final crop physical size is supplied.
+     * Physical tile repeat size for `wall_plain.jpg` scaled up 1.80x from legacy 3.2053 m
+     * (aspect ratio locked to 316/1064 so masonry bricks stay undistorted: 0.184 m/row).
      */
-    const val WALL_PLAIN_TILE_HEIGHT_M = WALL_HEIGHT_M
-    const val WALL_PLAIN_TILE_WIDTH_M = WALL_HEIGHT_M * (WALL_PLAIN_TEX_WIDTH_PX.toFloat() / WALL_PLAIN_TEX_HEIGHT_PX.toFloat())
+    const val WALL_PLAIN_SCALE_MULTIPLIER = 1.80f
+    const val WALL_PLAIN_TILE_HEIGHT_M = WALL_HEIGHT_M * WALL_PLAIN_SCALE_MULTIPLIER
+    const val WALL_PLAIN_TILE_WIDTH_M = WALL_PLAIN_TILE_HEIGHT_M * (WALL_PLAIN_TEX_WIDTH_PX.toFloat() / WALL_PLAIN_TEX_HEIGHT_PX.toFloat())
 
     /** Static StationGeometryLayout tags hidden when MOD LINING is ON to prevent z-fighting. */
     val COVERED_FLOOR_TAGS: Set<String> = setOf("station_floor", "platform_tactile_strip")
@@ -170,30 +183,33 @@ object MetroModularLiningLayout {
     )
 
     /**
-     * Stage 2 WALL_ACCENT runs: 1 module (5.3335 m) framing each station mouth only
-     * (east portal, north portal, BAR_SOUTH_SHUTTER). Never repeated down long runs.
+     * Stage 2 WALL_ACCENT runs: 6 full-height mouth panels (5.3335 m wide, y=0 -> soffit)
+     * plus 3 matching lintels above East/North portals and BAR_SOUTH_SHUTTER.
+     * Kept strictly clear of portal openings, shutter collar, and SOUTH SEALED (z=35.70).
      */
     val WALL_ACCENT_SEGMENTS: List<WallRunSegment> = listOf(
-        WallRunSegment("east_mouth_n", axisAlongZ = true, fixedCoord = 42.50f - WALL_INSET_M, normalX = -1f, normalZ = 0f, spanStart = -3.0f - TILE_REPEAT_M, spanEnd = -3.0f),
-        WallRunSegment("east_mouth_s", axisAlongZ = true, fixedCoord = 42.50f - WALL_INSET_M, normalX = -1f, normalZ = 0f, spanStart = 3.0f, spanEnd = 3.0f + TILE_REPEAT_M),
-        WallRunSegment("north_mouth_w", axisAlongZ = false, fixedCoord = -36.00f + WALL_INSET_M, normalX = 0f, normalZ = 1f, spanStart = 17.00f - TILE_REPEAT_M, spanEnd = 17.00f),
-        WallRunSegment("north_mouth_e", axisAlongZ = false, fixedCoord = -36.00f + WALL_INSET_M, normalX = 0f, normalZ = 1f, spanStart = 23.00f, spanEnd = 23.00f + TILE_REPEAT_M),
-        WallRunSegment("south_mouth_w", axisAlongZ = false, fixedCoord = 36.00f - WALL_INSET_M, normalX = 0f, normalZ = -1f, spanStart = 17.10f - TILE_REPEAT_M, spanEnd = 17.10f),
-        WallRunSegment("south_mouth_e", axisAlongZ = false, fixedCoord = 36.00f - WALL_INSET_M, normalX = 0f, normalZ = -1f, spanStart = 22.90f, spanEnd = 22.90f + TILE_REPEAT_M)
+        WallRunSegment("east_mouth_n", axisAlongZ = true, fixedCoord = 42.50f - WALL_INSET_M, normalX = -1f, normalZ = 0f, spanStart = -3.0f - TILE_REPEAT_M, spanEnd = -3.0f, baseY = WALL_BASE_Y, topY = EAST_WALL_TOP_Y),
+        WallRunSegment("east_mouth_s", axisAlongZ = true, fixedCoord = 42.50f - WALL_INSET_M, normalX = -1f, normalZ = 0f, spanStart = 3.0f, spanEnd = 3.0f + TILE_REPEAT_M, baseY = WALL_BASE_Y, topY = EAST_WALL_TOP_Y),
+        WallRunSegment("east_lintel", axisAlongZ = true, fixedCoord = 42.50f - WALL_INSET_M, normalX = -1f, normalZ = 0f, spanStart = -3.0f, spanEnd = 3.0f, baseY = PORTAL_LINTEL_BASE_Y, topY = EAST_WALL_TOP_Y),
+        WallRunSegment("north_mouth_w", axisAlongZ = false, fixedCoord = -36.00f + WALL_INSET_M, normalX = 0f, normalZ = 1f, spanStart = 17.00f - TILE_REPEAT_M, spanEnd = 17.00f, baseY = WALL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y),
+        WallRunSegment("north_mouth_e", axisAlongZ = false, fixedCoord = -36.00f + WALL_INSET_M, normalX = 0f, normalZ = 1f, spanStart = 23.00f, spanEnd = 23.00f + TILE_REPEAT_M, baseY = WALL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y),
+        WallRunSegment("north_lintel", axisAlongZ = false, fixedCoord = -36.00f + WALL_INSET_M, normalX = 0f, normalZ = 1f, spanStart = 17.00f, spanEnd = 23.00f, baseY = PORTAL_LINTEL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y),
+        WallRunSegment("south_mouth_w", axisAlongZ = false, fixedCoord = 36.00f - WALL_INSET_M, normalX = 0f, normalZ = -1f, spanStart = 17.10f - TILE_REPEAT_M, spanEnd = 17.10f, baseY = WALL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y),
+        WallRunSegment("south_mouth_e", axisAlongZ = false, fixedCoord = 36.00f - WALL_INSET_M, normalX = 0f, normalZ = -1f, spanStart = 22.90f, spanEnd = 22.90f + TILE_REPEAT_M, baseY = WALL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y),
+        WallRunSegment("south_lintel", axisAlongZ = false, fixedCoord = 36.00f - WALL_INSET_M, normalX = 0f, normalZ = -1f, spanStart = 17.10f, spanEnd = 22.90f, baseY = SOUTH_SHUTTER_LINTEL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y)
     )
 
     /**
      * Stage 2 WALL_PLAIN long runs (seamless `textures/wall_plain.jpg`, 0.00% green).
-     * Covers every long wall bay outside the 6 station-mouth accent panels; strictly clear of
-     * east/north portals, BAR_SOUTH_SHUTTER, track cave, and all 3.6 m corridors.
+     * Covers every long wall bay outside the 6 station-mouth accent panels from y=0 to soffit.
      */
     val WALL_PLAIN_SEGMENTS: List<WallRunSegment> = listOf(
-        WallRunSegment("east_plain_n", axisAlongZ = true, fixedCoord = 42.50f - WALL_INSET_M, normalX = -1f, normalZ = 0f, spanStart = -36.0f, spanEnd = -3.0f - TILE_REPEAT_M),
-        WallRunSegment("east_plain_s", axisAlongZ = true, fixedCoord = 42.50f - WALL_INSET_M, normalX = -1f, normalZ = 0f, spanStart = 3.0f + TILE_REPEAT_M, spanEnd = 36.0f),
-        WallRunSegment("north_plain_w", axisAlongZ = false, fixedCoord = -36.00f + WALL_INSET_M, normalX = 0f, normalZ = 1f, spanStart = -1.26f, spanEnd = 17.00f - TILE_REPEAT_M),
-        WallRunSegment("north_plain_e", axisAlongZ = false, fixedCoord = -36.00f + WALL_INSET_M, normalX = 0f, normalZ = 1f, spanStart = 23.00f + TILE_REPEAT_M, spanEnd = 42.50f),
-        WallRunSegment("south_plain_w", axisAlongZ = false, fixedCoord = 36.00f - WALL_INSET_M, normalX = 0f, normalZ = -1f, spanStart = -1.26f, spanEnd = 17.10f - TILE_REPEAT_M),
-        WallRunSegment("south_plain_e", axisAlongZ = false, fixedCoord = 36.00f - WALL_INSET_M, normalX = 0f, normalZ = -1f, spanStart = 22.90f + TILE_REPEAT_M, spanEnd = 42.50f)
+        WallRunSegment("east_plain_n", axisAlongZ = true, fixedCoord = 42.50f - WALL_INSET_M, normalX = -1f, normalZ = 0f, spanStart = -36.0f, spanEnd = -3.0f - TILE_REPEAT_M, baseY = WALL_BASE_Y, topY = EAST_WALL_TOP_Y),
+        WallRunSegment("east_plain_s", axisAlongZ = true, fixedCoord = 42.50f - WALL_INSET_M, normalX = -1f, normalZ = 0f, spanStart = 3.0f + TILE_REPEAT_M, spanEnd = 36.0f, baseY = WALL_BASE_Y, topY = EAST_WALL_TOP_Y),
+        WallRunSegment("north_plain_w", axisAlongZ = false, fixedCoord = -36.00f + WALL_INSET_M, normalX = 0f, normalZ = 1f, spanStart = -1.26f, spanEnd = 17.00f - TILE_REPEAT_M, baseY = WALL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y),
+        WallRunSegment("north_plain_e", axisAlongZ = false, fixedCoord = -36.00f + WALL_INSET_M, normalX = 0f, normalZ = 1f, spanStart = 23.00f + TILE_REPEAT_M, spanEnd = 42.50f, baseY = WALL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y),
+        WallRunSegment("south_plain_w", axisAlongZ = false, fixedCoord = 36.00f - WALL_INSET_M, normalX = 0f, normalZ = -1f, spanStart = -1.26f, spanEnd = 17.10f - TILE_REPEAT_M, baseY = WALL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y),
+        WallRunSegment("south_plain_e", axisAlongZ = false, fixedCoord = 36.00f - WALL_INSET_M, normalX = 0f, normalZ = -1f, spanStart = 22.90f + TILE_REPEAT_M, spanEnd = 42.50f, baseY = WALL_BASE_Y, topY = NORTH_SOUTH_WALL_TOP_Y)
     )
 
     fun cellIndexForZ(z: Float): Int = when {
@@ -338,7 +354,7 @@ object MetroModularLiningLayout {
         return out
     }
 
-    /** Stage 2: Builds [ModularPieceRole.WALL_ACCENT] panels framing the 3 station mouths only. */
+    /** Stage 2: Builds full-height [ModularPieceRole.WALL_ACCENT] mouth panels + lintels (cropped seamless tile). */
     fun buildWallAccentQuads(): List<LiningQuadSpec> {
         require(MetroModularRoleCatalog.isAllowedInGameplay(ModularPieceRole.WALL_ACCENT))
         val out = ArrayList<LiningQuadSpec>(16)
@@ -347,37 +363,33 @@ object MetroModularLiningLayout {
                 out = out,
                 seg = seg,
                 role = ModularPieceRole.WALL_ACCENT,
-                tileWidthM = TILE_REPEAT_M,
-                repeating = false,
+                tileWidthM = WALL_ACCENT_TILE_WIDTH_M,
+                tileHeightM = WALL_ACCENT_TILE_HEIGHT_M,
+                repeating = true,
                 uMin = WALL_U_MIN,
-                uMax = WALL_U_MAX,
-                vBottom = WALL_V_BOTTOM,
-                vTop = WALL_V_TOP
+                uMax = WALL_U_MAX
             )
         }
         return out
     }
 
     /**
-     * Stage 2: Builds [ModularPieceRole.WALL_PLAIN] long runs textured with `textures/wall_plain.jpg`
+     * Stage 2: Builds full-height [ModularPieceRole.WALL_PLAIN] long runs textured with `textures/wall_plain.jpg`
      * using repeating UVs scaled to [WALL_PLAIN_TILE_WIDTH_M] x [WALL_PLAIN_TILE_HEIGHT_M].
      */
     fun buildWallPlainQuads(): List<LiningQuadSpec> {
         require(MetroModularRoleCatalog.isAllowedInGameplay(ModularPieceRole.WALL_PLAIN))
         val out = ArrayList<LiningQuadSpec>(24)
-        val vTop = 0f
-        val vBottom = WALL_HEIGHT_M / WALL_PLAIN_TILE_HEIGHT_M
         for (seg in WALL_PLAIN_SEGMENTS) {
             emitWallSegment(
                 out = out,
                 seg = seg,
                 role = ModularPieceRole.WALL_PLAIN,
                 tileWidthM = WALL_PLAIN_TILE_WIDTH_M,
+                tileHeightM = WALL_PLAIN_TILE_HEIGHT_M,
                 repeating = true,
                 uMin = 0f,
-                uMax = 1f,
-                vBottom = vBottom,
-                vTop = vTop
+                uMax = 1f
             )
         }
         return out
@@ -388,12 +400,15 @@ object MetroModularLiningLayout {
         seg: WallRunSegment,
         role: ModularPieceRole,
         tileWidthM: Float,
+        tileHeightM: Float,
         repeating: Boolean,
         uMin: Float,
-        uMax: Float,
-        vBottom: Float,
-        vTop: Float
+        uMax: Float
     ) {
+        val baseY = seg.baseY
+        val topY = seg.topY
+        val vTop = 0f
+        val vBottom = (topY - baseY) / tileHeightM
         if (seg.axisAlongZ) {
             for ((cellIdx, bandMinZ, bandMaxZ) in CELL_BANDS) {
                 val cStart = max(seg.spanStart, bandMinZ)
@@ -406,10 +421,10 @@ object MetroModularLiningLayout {
                     out.add(
                         LiningQuadSpec(
                             role = role, cellZIndex = cellIdx, subTag = seg.tag,
-                            x0 = x, y0 = WALL_BASE_Y, z0 = cStart, u0 = u0, v0 = vBottom,
-                            x1 = x, y1 = WALL_BASE_Y, z1 = cEnd, u1 = u1, v1 = vBottom,
-                            x2 = x, y2 = WALL_TOP_Y, z2 = cEnd, u2 = u1, v2 = vTop,
-                            x3 = x, y3 = WALL_TOP_Y, z3 = cStart, u3 = u0, v3 = vTop,
+                            x0 = x, y0 = baseY, z0 = cStart, u0 = u0, v0 = vBottom,
+                            x1 = x, y1 = baseY, z1 = cEnd, u1 = u1, v1 = vBottom,
+                            x2 = x, y2 = topY, z2 = cEnd, u2 = u1, v2 = vTop,
+                            x3 = x, y3 = topY, z3 = cStart, u3 = u0, v3 = vTop,
                             nx = seg.normalX, ny = 0f, nz = seg.normalZ, tx = 0f, ty = 0f, tz = 1f
                         )
                     )
@@ -421,10 +436,10 @@ object MetroModularLiningLayout {
                         out.add(
                             LiningQuadSpec(
                                 role = role, cellZIndex = cellIdx, subTag = seg.tag,
-                                x0 = x, y0 = WALL_BASE_Y, z0 = z0, u0 = uMin, v0 = vBottom,
-                                x1 = x, y1 = WALL_BASE_Y, z1 = z1, u1 = u1, v1 = vBottom,
-                                x2 = x, y2 = WALL_TOP_Y, z2 = z1, u2 = u1, v2 = vTop,
-                                x3 = x, y3 = WALL_TOP_Y, z3 = z0, u3 = uMin, v3 = vTop,
+                                x0 = x, y0 = baseY, z0 = z0, u0 = uMin, v0 = vBottom,
+                                x1 = x, y1 = baseY, z1 = z1, u1 = u1, v1 = vBottom,
+                                x2 = x, y2 = topY, z2 = z1, u2 = u1, v2 = vTop,
+                                x3 = x, y3 = topY, z3 = z0, u3 = uMin, v3 = vTop,
                                 nx = seg.normalX, ny = 0f, nz = seg.normalZ, tx = 0f, ty = 0f, tz = 1f
                             )
                         )
@@ -441,10 +456,10 @@ object MetroModularLiningLayout {
                     out.add(
                         LiningQuadSpec(
                             role = role, cellZIndex = cellIdx, subTag = seg.tag,
-                            x0 = seg.spanStart, y0 = WALL_BASE_Y, z0 = z, u0 = 0f, v0 = vBottom,
-                            x1 = seg.spanEnd, y1 = WALL_BASE_Y, z1 = z, u1 = uLen, v1 = vBottom,
-                            x2 = seg.spanEnd, y2 = WALL_TOP_Y, z2 = z, u2 = uLen, v2 = vTop,
-                            x3 = seg.spanStart, y3 = WALL_TOP_Y, z3 = z, u3 = 0f, v3 = vTop,
+                            x0 = seg.spanStart, y0 = baseY, z0 = z, u0 = 0f, v0 = vBottom,
+                            x1 = seg.spanEnd, y1 = baseY, z1 = z, u1 = uLen, v1 = vBottom,
+                            x2 = seg.spanEnd, y2 = topY, z2 = z, u2 = uLen, v2 = vTop,
+                            x3 = seg.spanStart, y3 = topY, z3 = z, u3 = 0f, v3 = vTop,
                             nx = seg.normalX, ny = 0f, nz = seg.normalZ, tx = 1f, ty = 0f, tz = 0f
                         )
                     )
@@ -452,10 +467,10 @@ object MetroModularLiningLayout {
                     out.add(
                         LiningQuadSpec(
                             role = role, cellZIndex = cellIdx, subTag = seg.tag,
-                            x0 = seg.spanEnd, y0 = WALL_BASE_Y, z0 = z, u0 = 0f, v0 = vBottom,
-                            x1 = seg.spanStart, y1 = WALL_BASE_Y, z1 = z, u1 = uLen, v1 = vBottom,
-                            x2 = seg.spanStart, y2 = WALL_TOP_Y, z2 = z, u2 = uLen, v2 = vTop,
-                            x3 = seg.spanEnd, y3 = WALL_TOP_Y, z3 = z, u3 = 0f, v3 = vTop,
+                            x0 = seg.spanEnd, y0 = baseY, z0 = z, u0 = 0f, v0 = vBottom,
+                            x1 = seg.spanStart, y1 = baseY, z1 = z, u1 = uLen, v1 = vBottom,
+                            x2 = seg.spanStart, y2 = topY, z2 = z, u2 = uLen, v2 = vTop,
+                            x3 = seg.spanEnd, y3 = topY, z3 = z, u3 = 0f, v3 = vTop,
                             nx = seg.normalX, ny = 0f, nz = seg.normalZ, tx = -1f, ty = 0f, tz = 0f
                         )
                     )
@@ -469,10 +484,10 @@ object MetroModularLiningLayout {
                         out.add(
                             LiningQuadSpec(
                                 role = role, cellZIndex = cellIdx, subTag = seg.tag,
-                                x0 = x0, y0 = WALL_BASE_Y, z0 = z, u0 = uMin, v0 = vBottom,
-                                x1 = x1, y1 = WALL_BASE_Y, z1 = z, u1 = u1, v1 = vBottom,
-                                x2 = x1, y2 = WALL_TOP_Y, z2 = z, u2 = u1, v2 = vTop,
-                                x3 = x0, y3 = WALL_TOP_Y, z3 = z, u3 = uMin, v3 = vTop,
+                                x0 = x0, y0 = baseY, z0 = z, u0 = uMin, v0 = vBottom,
+                                x1 = x1, y1 = baseY, z1 = z, u1 = u1, v1 = vBottom,
+                                x2 = x1, y2 = topY, z2 = z, u2 = u1, v2 = vTop,
+                                x3 = x0, y3 = topY, z3 = z, u3 = uMin, v3 = vTop,
                                 nx = seg.normalX, ny = 0f, nz = seg.normalZ, tx = 1f, ty = 0f, tz = 0f
                             )
                         )
@@ -480,10 +495,10 @@ object MetroModularLiningLayout {
                         out.add(
                             LiningQuadSpec(
                                 role = role, cellZIndex = cellIdx, subTag = seg.tag,
-                                x0 = x1, y0 = WALL_BASE_Y, z0 = z, u0 = uMin, v0 = vBottom,
-                                x1 = x0, y1 = WALL_BASE_Y, z1 = z, u1 = u1, v1 = vBottom,
-                                x2 = x0, y2 = WALL_TOP_Y, z2 = z, u2 = u1, v2 = vTop,
-                                x3 = x1, y3 = WALL_TOP_Y, z3 = z, u3 = uMin, v3 = vTop,
+                                x0 = x1, y0 = baseY, z0 = z, u0 = uMin, v0 = vBottom,
+                                x1 = x0, y1 = baseY, z1 = z, u1 = u1, v1 = vBottom,
+                                x2 = x0, y2 = topY, z2 = z, u2 = u1, v2 = vTop,
+                                x3 = x1, y3 = topY, z3 = z, u3 = uMin, v3 = vTop,
                                 nx = seg.normalX, ny = 0f, nz = seg.normalZ, tx = -1f, ty = 0f, tz = 0f
                             )
                         )
