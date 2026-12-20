@@ -242,4 +242,37 @@ class StationGeometryAuditTest {
             )
         }
     }
+
+    @Test
+    fun testModularLiningAndTactileStripClearTrainSweptVolumeAndLeaveCollidersUnchanged() {
+        val doorways = WorldChunkManager.DOORWAY_BAYS_Z
+        val allQuads = com.example.world.render.MetroModularLiningLayout.buildAllGameplayQuads(doorways)
+        assertTrue("Expected active modular lining quads", allQuads.isNotEmpty())
+
+        // Every modular floor, curb, tactile strip, WALL_ACCENT, and WALL_PLAIN quad must clear the train swept volume
+        for (q in allQuads) {
+            val box = AabbCollider(q.minX.toDouble(), q.maxX.toDouble(), q.minZ.toDouble(), q.maxZ.toDouble(), "${q.role}:${q.subTag}")
+            assertFalse(
+                "Modular lining quad intruded into train swept volume: $box (y=[${q.minY}, ${q.maxY}])",
+                TransitController.overlapsTrainSweptVolume(box)
+            )
+        }
+
+        // Verify exact gap between curb/tactile strip edge (minX = -1.50) and peak-sway train east face (-1.762)
+        val trainEastPeak = TransitController.TRAIN_ORIGIN_X + TransitController.TRAIN_HALF_WIDTH_X + TransitController.MAX_SWAY_PEAK_X
+        val edgeQuads = allQuads.filter { it.role == com.example.world.render.ModularPieceRole.PLATFORM_EDGE_FLOOR }
+        assertTrue("Expected PLATFORM_EDGE_FLOOR curb/tactile quads", edgeQuads.isNotEmpty())
+        val minStripGap = edgeQuads.minOf { it.minX.toDouble() - trainEastPeak }
+        assertTrue("Tactile strip/curb gap ($minStripGap m) must be >= 0.26 m clear of peak-sway train", minStripGap >= 0.26)
+
+        // Verify platform gap between rendered overhang (-1.74) and train east peak (-1.762) is untouched
+        val overhangGap = boxByTag.getValue("platform_overhang").minX - trainEastPeak
+        assertTrue("Platform overhang gap ($overhangGap m) must remain >= 0.02 m", overhangGap >= 0.02)
+
+        // Verify zero collider changes (all modular lining tags absent from static & docked barrier colliders)
+        val colliderTags = (spec.staticColliders + spec.dockedBarrierColliders).map { it.tag }
+        assertTrue(colliderTags.none { it.contains("modular", ignoreCase = true) || it.contains("lining", ignoreCase = true) || it.contains("wall_plain", ignoreCase = true) })
+        assertEquals(spec.staticColliders.size, StationGeometryLayout.buildCentralMetroSpec(doorways).staticColliders.size)
+        assertEquals(spec.dockedBarrierColliders.size, StationGeometryLayout.buildCentralMetroSpec(doorways).dockedBarrierColliders.size)
+    }
 }

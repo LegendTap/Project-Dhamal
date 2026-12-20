@@ -363,6 +363,8 @@ class WorldRenderAssembler(
         trainGlbMinY: Float,
         trainGlbCenterZ: Float,
         testModularPreview: TestModularPreviewRenderer,
+        metroModularLining: MetroModularLiningRenderer? = null,
+        replaceableFloorEntities: List<WorldRenderEntity> = emptyList(),
         forEachStreamedEntity: ((WorldRenderEntity) -> Unit) -> Unit
     ) {
         trainGlbAsset?.let { asset ->
@@ -373,11 +375,16 @@ class WorldRenderAssembler(
         }
         if (!stationHiddenForCruise) {
             for (item in staticEntities) updateWorldEntity(item, camX, camY, camZ)
+            for (item in replaceableFloorEntities) updateWorldEntity(item, camX, camY, camZ)
             updateAuxiliaryTransforms(camX, camY, camZ)
         }
         testModularPreview.setTemporarilyHidden(stationHiddenForCruise)
         if (!stationHiddenForCruise) {
             testModularPreview.updateTransforms(camX, camY, camZ)
+        }
+        metroModularLining?.setHiddenForCruise(stationHiddenForCruise)
+        if (!stationHiddenForCruise) {
+            metroModularLining?.updateTransforms(camX, camY, camZ)
         }
         if (stationHiddenForCruise) {
             for (item in transitCaveModules) updateWorldEntity(item, camX, camY, camZ)

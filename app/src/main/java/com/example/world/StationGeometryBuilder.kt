@@ -46,12 +46,15 @@ internal object StationGeometryBuilder {
         outStatics: MutableList<WorldRenderEntity>,
         outStaticColliders: MutableList<AabbCollider>,
         outDockedBarrierColliders: MutableList<AabbCollider>,
-        outLightAnchors: MutableList<Triple<Double, Double, Double>>
+        outLightAnchors: MutableList<Triple<Double, Double, Double>>,
+        outReplaceableFloorEntities: MutableList<WorldRenderEntity>? = null
     ) {
         val spec = StationGeometryLayout.buildCentralMetroSpec(doorwayBaysZ)
 
         val concreteBatch = MeshBatchBuilder()
         val floorBatch = MeshBatchBuilder()
+        val replaceableFloorBatch = MeshBatchBuilder()
+        val replaceableTactileBatch = MeshBatchBuilder()
         val tileBatch = MeshBatchBuilder()
         val pipeBatch = MeshBatchBuilder()
         val railBatch = MeshBatchBuilder()
@@ -68,8 +71,17 @@ internal object StationGeometryBuilder {
             StationMaterialGroup.EMERGENCY -> emergencyBatch
         }
 
+        val coveredTags = com.example.world.render.MetroModularLiningLayout.COVERED_FLOOR_TAGS
         for (b in spec.boxes) {
-            batchFor(b.material).addBox(b.cx, b.cy, b.cz, b.sx, b.sy, b.sz, b.uvScale)
+            if (outReplaceableFloorEntities != null && b.tag in coveredTags) {
+                if (b.material == StationMaterialGroup.FLOOR) {
+                    replaceableFloorBatch.addBox(b.cx, b.cy, b.cz, b.sx, b.sy, b.sz, b.uvScale)
+                } else {
+                    replaceableTactileBatch.addBox(b.cx, b.cy, b.cz, b.sx, b.sy, b.sz, b.uvScale)
+                }
+            } else {
+                batchFor(b.material).addBox(b.cx, b.cy, b.cz, b.sx, b.sy, b.sz, b.uvScale)
+            }
         }
         for (c in spec.cylinders) {
             val axis = when (c.axis) {
@@ -87,6 +99,11 @@ internal object StationGeometryBuilder {
         addStaticBatch(engine, scene, railBatch, materials.railMetalInstance, false, outStatics)
         addStaticBatch(engine, scene, fluorescentBatch, materials.fluorescentInstance, false, outStatics)
         addStaticBatch(engine, scene, emergencyBatch, materials.emergencyLightInstance, false, outStatics)
+
+        if (outReplaceableFloorEntities != null) {
+            addStaticBatch(engine, scene, replaceableFloorBatch, materials.concreteFloorInstance, false, outReplaceableFloorEntities)
+            addStaticBatch(engine, scene, replaceableTactileBatch, materials.railMetalInstance, false, outReplaceableFloorEntities)
+        }
 
         outStaticColliders.addAll(spec.staticColliders)
         outDockedBarrierColliders.addAll(spec.dockedBarrierColliders)

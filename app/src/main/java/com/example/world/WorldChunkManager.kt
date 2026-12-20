@@ -116,11 +116,13 @@ class WorldChunkManager(
     private val trainColliderCache = ColliderSnapshotCache()
 
     private val staticEntities = ArrayList<WorldRenderEntity>()
+    private val replaceableFloorEntities = ArrayList<WorldRenderEntity>()
     private val transitCaveModules = ArrayList<WorldRenderEntity>()
     private val trainAttachedStatics = ArrayList<TrainAttachedEntity>()
     private val trainSlidingDoors = ArrayList<Pair<TrainAttachedEntity, Double>>()
     private val passingTunnelLights = ArrayList<WorldRenderEntity>()
     val testModularPreview = com.example.world.render.TestModularPreviewRenderer(engine, scene, assetManager)
+    val metroModularLining = com.example.world.render.MetroModularLiningRenderer(engine, scene, assetManager)
     val wrapTelemetry = TransitWrapTelemetry()
     var lastAuthoritativeTrainPose: TrainPose = TrainPose(TRAIN_ORIGIN_X, 0.0, 0.0, 0f, 0.0, 0f, 0f)
         private set
@@ -215,8 +217,11 @@ class WorldChunkManager(
         }
         StationGeometryBuilder.buildCentralMetroStation(
             engine, scene, materials, DOORWAY_BAYS_Z,
-            staticEntities, staticWorldColliders, dockedPlatformBarrierColliders, stationLightAnchors
+            staticEntities, staticWorldColliders, dockedPlatformBarrierColliders, stationLightAnchors,
+            outReplaceableFloorEntities = replaceableFloorEntities
         )
+        metroModularLining.initializeOnce(initiallyVisible = true)
+        syncReplaceableFloorAttachment()
         staticWorldColliders.addAll(renderAssembler.buildAndRegisterTrackCaveDetails(materials, visible = true))
         buildTransitPassingLights()
         StationGeometryBuilder.buildTransitCaveSleeve(engine, scene, materials, transitCaveModules)
@@ -456,6 +461,7 @@ class WorldChunkManager(
         if (hideStation != stationHiddenForCruise) {
             stationHiddenForCruise = hideStation
             StationGeometryBuilder.setEntitiesAttached(scene, staticEntities, !hideStation)
+            syncReplaceableFloorAttachment()
             renderAssembler.setAuxiliaryVisibility(!hideStation)
             StationGeometryBuilder.setEntitiesAttached(scene, transitCaveModules, hideStation)
         }
@@ -786,8 +792,21 @@ class WorldChunkManager(
             trainGlbMinY = trainGlbMinY,
             trainGlbCenterZ = trainGlbCenterZ,
             testModularPreview = testModularPreview,
+            metroModularLining = metroModularLining,
+            replaceableFloorEntities = replaceableFloorEntities,
             forEachStreamedEntity = streamer::forEachRenderEntity
         )
+    }
+
+    fun setMetroLiningEnabled(enabled: Boolean): com.example.world.render.MetroLiningDebugSnapshot {
+        metroModularLining.setLiningEnabled(enabled)
+        syncReplaceableFloorAttachment()
+        return metroModularLining.snapshot
+    }
+
+    private fun syncReplaceableFloorAttachment() {
+        val showOldFloor = !stationHiddenForCruise && !metroModularLining.isActiveAndLoaded
+        StationGeometryBuilder.setEntitiesAttached(scene, replaceableFloorEntities, showOldFloor)
     }
 
     private fun createRenderable(mesh: GeneratedMesh, material: MaterialInstance, castShadows: Boolean): Int =
@@ -795,6 +814,7 @@ class WorldChunkManager(
 
     fun destroy() {
         clearStagedChunks()
+        metroModularLining.destroy()
         testModularPreview.destroy()
         streamer.destroy()
         trainGlbAsset?.let { scene.removeEntities(it.entities); assetLoader?.destroyAsset(it) }
@@ -803,6 +823,7 @@ class WorldChunkManager(
         assetLoader?.destroy(); assetLoader = null
         materialProvider?.destroy(); materialProvider = null
         renderAssembler.destroyRenderEntities(staticEntities); staticEntities.clear()
+        renderAssembler.destroyRenderEntities(replaceableFloorEntities); replaceableFloorEntities.clear()
         renderAssembler.destroyRenderEntities(transitCaveModules); transitCaveModules.clear()
         trainAttachedStatics.forEach { renderAssembler.destroyEntity(it.entity, it.mesh) }; trainAttachedStatics.clear()
         trainSlidingDoors.forEach { (item, _) -> renderAssembler.destroyEntity(item.entity, item.mesh) }; trainSlidingDoors.clear()

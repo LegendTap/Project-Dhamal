@@ -22,6 +22,40 @@
       "filamentNotes": "glTF 2.0 (glTF-Transform v4.5.1), 5 nodes/5 meshes/164 tris, 12x 1024x1024 JPEG (1.02 MiB compressed, ~64 MiB decoded RGBA8+mips). KHR_materials_specular used on 2 mats (supported); KHR_materials_emissive_strength declared but unused (supported). See docs/TEST_MODULAR_AUDIT.md."
     },
     {
+      "path": "models/metro_floor_wall.glb",
+      "status": "ACTIVE",
+      "owner": "world-metro-lining",
+      "expectedBytes": 391952,
+      "expectedSha256": "f5d696f28cc7a8c8db2e108d067a23b129308bb00c4026b07fa13be3ab016df6",
+      "budgetBytes": 1000000,
+      "sizeBudgetBytes": 1000000,
+      "purpose": "Central Metro modular floor (PLATFORM_FLOOR) and platform back-wall lining (WALL_TILE) derived from CC-BY-4.0 R46 scene; render-only skin at scale 1.0667.",
+      "filamentNotes": "glTF 2.0, 2 nodes/2 meshes/2 mats/24 tris, 3x 1024x1024 + 3x 512x512 JPEG (391,952 B on disk, ~20.00 MiB est. decoded RGBA8+mips). Omits TRACK_BED and CEILING."
+    },
+    {
+      "path": "models/metro_modules.glb",
+      "status": "ACTIVE",
+      "owner": "world-metro-lining",
+      "expectedBytes": 882676,
+      "expectedSha256": "0ce7fe47283de13206b260e2b66114ab160054a5a61fae5994d034a8023553ee",
+      "budgetBytes": 2000000,
+      "sizeBudgetBytes": 2000000,
+      "purpose": "Allowlisted resized 5-piece modular pack (SueloModular, ParedesModulares, SueloVias x2, Techos_Modulares); TRACK_BED and CEILING excluded from gameplay.",
+      "filamentNotes": "glTF 2.0, 5 nodes/5 meshes/4 mats/164 tris, 6x 1024x1024 + 6x 512x512 JPEG (882,676 B on disk, ~40.00 MiB est. decoded RGBA8+mips). Not loaded in gameplay (metro_floor_wall.glb saves ~20 MiB)."
+    },
+    {
+      "path": "textures/wall_plain.jpg",
+      "type": "texture",
+      "status": "ACTIVE",
+      "owner": "world-metro-lining",
+      "expectedBytes": 35340,
+      "expectedSha256": "6882be848e93bf8562366585ae1611f24b2e37aa1635aa967bbef83f2e77be0d",
+      "budgetBytes": 200000,
+      "sizeBudgetBytes": 200000,
+      "purpose": "Seamless cropped plain subway wall tile (WALL_PLAIN) derived from CC-BY-4.0 ParedesModulares texture; 0.00% green posts/base strip. Used on long Central Metro wall runs with repeating UVs.",
+      "filamentNotes": "316x1064 8-bit sRGB JPEG (35,340 B on disk; ~1.71 MiB est. decoded RGBA8+mips exact, or ~5.33 MiB if driver pads to 512x2048). Loaded via BitmapFactory + Filament Texture with WrapMode.REPEAT."
+    },
+    {
       "path": "models/ghost_creature.glb",
       "status": "PENDING",
       "owner": "entities-stalker",

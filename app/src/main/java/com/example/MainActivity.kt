@@ -177,6 +177,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private val hudShowDebugCoords = mutableStateOf(false)
     private val hudDebugExpanded = mutableStateOf(false)
     private val hudModularPreview = mutableStateOf(com.example.world.render.TestModularDebugSnapshot())
+    private val hudMetroLining = mutableStateOf(com.example.world.render.MetroLiningDebugSnapshot())
     private val hudFrameLabel = mutableStateOf("WORLD")
     private val hudCarSection = mutableStateOf("--")
     private val hudWorldCoords = mutableStateOf("1.20, 0.00, 3.90")
@@ -316,6 +317,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         hudStreamerStatus.value = worldChunkManager.streamerTelemetry().toDebugLine()
         hudAssetCacheStatus.value = worldChunkManager.assetCacheSummary()
         hudTrainClearance.value = worldChunkManager.trainClearanceDebugLine()
+        hudMetroLining.value = worldChunkManager.metroModularLining.snapshot
         settingsManager.applyToFilamentView(
             view = filamentView,
             engine = engine,
@@ -390,6 +392,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         showDebugCoords = hudShowDebugCoords.value,
                         debugExpanded = hudDebugExpanded.value,
                         modularPreview = hudModularPreview.value,
+                        metroLining = hudMetroLining.value,
                         frameLabel = hudFrameLabel.value,
                         carSection = hudCarSection.value,
                         worldCoords = hudWorldCoords.value,
@@ -459,6 +462,10 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                             val preview = worldChunkManager.testModularPreview
                             preview.setScale(scale)
                             hudModularPreview.value = preview.snapshot
+                        },
+                        onToggleMetroLining = {
+                            val next = !hudMetroLining.value.enabled
+                            hudMetroLining.value = worldChunkManager.setMetroLiningEnabled(next)
                         },
                         onToggleSectorMap = {
                             hudShowSectorMap.value = !hudShowSectorMap.value
@@ -571,6 +578,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         val isBackgrounded = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         SubwayCarAssetCache.onTrimMemory(level, isBackgrounded)
         com.example.world.render.TestModularAssetCache.onTrimMemory(level, isBackgrounded)
+        com.example.world.render.MetroModularAssetCache.onTrimMemory(level, isBackgrounded)
     }
 
     override fun onDestroy() {
@@ -930,6 +938,7 @@ private fun GameHudOverlay(
     showDebugCoords: Boolean,
     debugExpanded: Boolean,
     modularPreview: com.example.world.render.TestModularDebugSnapshot,
+    metroLining: com.example.world.render.MetroLiningDebugSnapshot,
     frameLabel: String,
     carSection: String,
     worldCoords: String,
@@ -958,6 +967,7 @@ private fun GameHudOverlay(
     onToggleDebugExpanded: () -> Unit,
     onToggleModularPreview: () -> Unit,
     onSelectModularScale: (Float) -> Unit,
+    onToggleMetroLining: () -> Unit,
     onToggleSectorMap: () -> Unit,
     onOpenSettings: () -> Unit,
     onCloseSettings: () -> Unit,
@@ -1215,6 +1225,23 @@ private fun GameHudOverlay(
                             color = modColor,
                             modifier = Modifier.testTag("modular_preview_stats")
                         )
+                        val liningColor = when {
+                            metroLining.status == "FAILED" -> Color(0xFFFF6B6B)
+                            metroLining.enabled && metroLining.status == "OK" -> Color(0xFF7BE0AD)
+                            else -> Color(0xFFCBD5E1)
+                        }
+                        val liningGpuMb = String.format(Locale.US, "%.1f", metroLining.estimatedGpuMipsBytes / 1_048_576.0)
+                        val liningText = if (metroLining.status == "FAILED") {
+                            "LINING FAILED (OFF): ${metroLining.error ?: "error"}"
+                        } else {
+                            "LINING ${if (metroLining.enabled) "ON" else "OFF"} | ${metroLining.status} ${metroLining.drawCalls}dc | ${metroLining.totalTriangles}t (F=${metroLining.floorTriangles}/W=${metroLining.wallTriangles}) | ${liningGpuMb}MB est."
+                        }
+                        Text(
+                            text = liningText,
+                            fontSize = 9.sp,
+                            color = liningColor,
+                            modifier = Modifier.testTag("metro_lining_stats")
+                        )
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1249,6 +1276,22 @@ private fun GameHudOverlay(
                                     text = if (modularPreview.visible) "MOD ON" else "MOD OFF",
                                     fontSize = 9.sp,
                                     color = if (modularPreview.visible) Color(0xFF7BE0AD) else Color(0xFFD6DEE2)
+                                )
+                            }
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = onToggleMetroLining,
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(48.dp).testTag("metro_lining_toggle_button"),
+                                shape = RoundedCornerShape(4.dp),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    if (metroLining.enabled && metroLining.status == "OK") Color(0xFF7BE0AD) else Color(0xFF475569)
+                                )
+                            ) {
+                                Text(
+                                    text = if (metroLining.enabled && metroLining.status == "OK") "MOD LINING ON" else "MOD LINING OFF",
+                                    fontSize = 9.sp,
+                                    color = if (metroLining.enabled && metroLining.status == "OK") Color(0xFF7BE0AD) else Color(0xFFD6DEE2)
                                 )
                             }
                             if (modularPreview.visible) {

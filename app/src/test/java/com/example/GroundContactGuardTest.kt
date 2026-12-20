@@ -65,6 +65,43 @@ class GroundContactGuardTest {
     }
 
     @Test
+    fun testCentralMetroModularLiningContactsFloorWithinOneCentimeter() {
+        val toleranceM = 0.01f
+        val doorways = com.example.world.WorldChunkManager.DOORWAY_BAYS_Z
+        val edgeRuns = com.example.world.render.MetroModularLiningLayout.buildCentralMetroEdgeRuns(doorways)
+        val floorQuads =
+            com.example.world.render.MetroModularLiningLayout.buildPlatformEdgeFloorQuads(edgeRuns) +
+                com.example.world.render.MetroModularLiningLayout.buildPlainFloorQuads(doorways)
+        assertTrue("Expected Stage 1 floor quads", floorQuads.isNotEmpty())
+        for (q in floorQuads) {
+            assertTrue(
+                "${q.role} (${q.subTag}) top drifted from y=0.0: maxY=${q.maxY}",
+                abs(q.maxY - 0.0f) <= toleranceM
+            )
+            assertTrue(
+                "${q.role} (${q.subTag}) bottom drifted from y=0.0: minY=${q.minY}",
+                abs(q.minY - 0.0f) <= toleranceM
+            )
+        }
+
+        val wallQuads =
+            com.example.world.render.MetroModularLiningLayout.buildWallAccentQuads() +
+                com.example.world.render.MetroModularLiningLayout.buildWallPlainQuads()
+        assertTrue("Expected Stage 2 WALL_ACCENT + WALL_PLAIN quads", wallQuads.isNotEmpty())
+        val expectedWallTop = com.example.world.render.MetroModularLiningLayout.WALL_HEIGHT_M
+        for (q in wallQuads) {
+            assertTrue(
+                "${q.role} (${q.subTag}) bottom floated/sank from y=0.0: minY=${q.minY}",
+                abs(q.minY - 0.0f) <= toleranceM
+            )
+            assertTrue(
+                "${q.role} (${q.subTag}) top drifted from $expectedWallTop: maxY=${q.maxY}",
+                abs(q.maxY - expectedWallTop) <= toleranceM
+            )
+        }
+    }
+
+    @Test
     fun testMetroGlbAndMetroKitRemainRemovedFromActiveCodeAndAssets() {
         assertFalse("Metro.glb must remain deleted", File("src/main/assets/models/Metro.glb").exists())
         val allowlist = File("src/main/assets/ASSET_ALLOWLIST.json").readText(Charsets.UTF_8)
