@@ -82,49 +82,54 @@ object StationGeometryLayout {
             cylinders.add(StationCylinderSpec(tag, cx, cy, cz, r, len, axis, seg, uv, mat))
         }
 
-        // Station floor, platform overhang & tactile edge strip
+        // Station floor, extended concrete track-side pit riser (-1.3769..0.0) & tactile edge strip
+        val pitBedY = MetroTrainGeometrySpec.PIT_BED_Y.toFloat() // -1.3769 m
+        val pitFloorCy = MetroTrainGeometrySpec.PIT_FLOOR_CENTER_Y.toFloat() // -1.5269 m
+        val railCy = MetroTrainGeometrySpec.RAIL_CENTER_Y.toFloat() // -1.2669 m
+        val tieCy = MetroTrainGeometrySpec.TIE_CENTER_Y.toFloat() // -1.3269 m
+        val riserH = -pitBedY
         box("station_floor", 20.5f, -0.15f, 0f, 44.0f, 0.30f, 72.0f, 0.32f, StationMaterialGroup.FLOOR)
-        box("platform_overhang", -1.62f, -0.39f, 0f, 0.24f, 0.78f, 72.0f, 0.5f, StationMaterialGroup.CONCRETE)
+        box("platform_overhang", -1.62f, pitBedY * 0.5f, 0f, 0.24f, riserH, 72.0f, 0.5f, StationMaterialGroup.CONCRETE)
         box("platform_tactile_strip", -1.46f, 0.005f, 0f, 0.10f, 0.02f, 72.0f, 0.8f, StationMaterialGroup.RAIL)
 
         // Track cave slab, perimeter walls, shifted east cave walls & portal columns, roof & end caps
-        box("cave_floor", -6.65f, -0.93f, 0f, 11.9f, 0.30f, 152.0f, 0.32f, StationMaterialGroup.CONCRETE)
-        box("cave_west_wall", -12.5f, 4.20f, 0f, 0.60f, 10.60f, 152.0f, 0.28f, StationMaterialGroup.CONCRETE)
-        box("cave_east_wall_n", -0.975f, 3.40f, -56.18f, 0.45f, 8.60f, 39.64f, 0.3f, StationMaterialGroup.CONCRETE)
-        box("cave_east_wall_s", -0.975f, 3.40f, 56.18f, 0.45f, 8.60f, 39.64f, 0.3f, StationMaterialGroup.CONCRETE)
-        box("cave_portal_col_n", -1.02f, 4.15f, -36.18f, 0.48f, 10.10f, 0.36f, 0.35f, StationMaterialGroup.CONCRETE)
-        box("cave_portal_col_s", -1.02f, 4.15f, 36.18f, 0.48f, 10.10f, 0.36f, 0.35f, StationMaterialGroup.CONCRETE)
+        box("cave_floor", -6.65f, pitFloorCy, 0f, 11.9f, 0.30f, 152.0f, 0.32f, StationMaterialGroup.CONCRETE)
+        box("cave_west_wall", -12.5f, 3.90f, 0f, 0.60f, 11.20f, 152.0f, 0.28f, StationMaterialGroup.CONCRETE)
+        box("cave_east_wall_n", -0.975f, 3.00f, -56.18f, 0.45f, 9.40f, 39.64f, 0.3f, StationMaterialGroup.CONCRETE)
+        box("cave_east_wall_s", -0.975f, 3.00f, 56.18f, 0.45f, 9.40f, 39.64f, 0.3f, StationMaterialGroup.CONCRETE)
+        box("cave_portal_col_n", -1.02f, 3.75f, -36.18f, 0.48f, 10.90f, 0.36f, 0.35f, StationMaterialGroup.CONCRETE)
+        box("cave_portal_col_s", -1.02f, 3.75f, 36.18f, 0.48f, 10.90f, 0.36f, 0.35f, StationMaterialGroup.CONCRETE)
         box("cave_roof_n", -6.70f, 7.10f, -56.0f, 12.0f, 0.50f, 40.0f, 0.3f, StationMaterialGroup.CONCRETE)
         box("cave_roof_s", -6.70f, 7.10f, 56.0f, 12.0f, 0.50f, 40.0f, 0.3f, StationMaterialGroup.CONCRETE)
-        box("cave_north_end", -6.70f, 3.40f, -76.0f, 12.0f, 8.60f, 0.60f, 0.3f, StationMaterialGroup.CONCRETE)
-        box("cave_south_end", -6.70f, 3.40f, 76.0f, 12.0f, 8.60f, 0.60f, 0.3f, StationMaterialGroup.CONCRETE)
+        box("cave_north_end", -6.70f, 3.00f, -76.0f, 12.0f, 9.40f, 0.60f, 0.3f, StationMaterialGroup.CONCRETE)
+        box("cave_south_end", -6.70f, 3.00f, 76.0f, 12.0f, 9.40f, 0.60f, 0.3f, StationMaterialGroup.CONCRETE)
 
         // Structural ribs every 6 m; east corner piers & emergency lights in enclosed ends
         for (rz in -72..72 step 6) {
             val fz = rz.toFloat()
-            box("cave_rib_west_col_$rz", -11.7f, 4.20f, fz, 1.10f, 9.80f, 0.85f, 0.4f, StationMaterialGroup.CONCRETE)
+            box("cave_rib_west_col_$rz", -11.7f, 3.70f, fz, 1.10f, 10.80f, 0.85f, 0.4f, StationMaterialGroup.CONCRETE)
             box("cave_rib_west_haunch_$rz", -10.4f, 7.90f, fz, 2.20f, 1.60f, 0.85f, 0.4f, StationMaterialGroup.CONCRETE)
-            box("cave_rib_west_curb_$rz", -11.4f, 0.45f, fz, 1.60f, 2.40f, 1.05f, 0.4f, StationMaterialGroup.CONCRETE)
+            box("cave_rib_west_curb_$rz", -11.4f, -0.025f, fz, 1.60f, 3.35f, 1.05f, 0.4f, StationMaterialGroup.CONCRETE)
             val beamY = if (rz < -36 || rz > 36) 6.55f else 8.65f
             box("cave_beam_$rz", -6.625f, beamY, fz, 11.75f, 0.75f, 0.75f, 0.4f, StationMaterialGroup.CONCRETE)
             if (rz < -36 || rz > 36) {
-                box("cave_east_pier_$rz", -0.925f, 3.40f, fz, 0.65f, 7.20f, 0.80f, 0.4f, StationMaterialGroup.CONCRETE)
+                box("cave_east_pier_$rz", -0.925f, 2.65f, fz, 0.65f, 8.70f, 0.80f, 0.4f, StationMaterialGroup.CONCRETE)
                 if (rz % 12 == 0) {
                     box("cave_emerg_light_$rz", -11.05f, 2.60f, fz, 0.14f, 0.42f, 0.24f, 1.0f, StationMaterialGroup.EMERGENCY)
                 }
             }
         }
 
-        // Cave utility pipes & running rails/ties
+        // Cave utility pipes & running rails/ties (top of rail at -1.1569 m)
         cyl("cave_pipe_upper", -11.05f, 5.20f, 0f, 0.22f, 148.0f, StationAxis.Z, 10, 0.4f, StationMaterialGroup.PIPE)
         cyl("cave_pipe_lower", -11.05f, 4.55f, 0f, 0.14f, 148.0f, StationAxis.Z, 8, 0.4f, StationMaterialGroup.PIPE)
         cyl("cave_pipe_roof_n", -7.0f, 6.05f, -56.0f, 0.16f, 40.0f, StationAxis.Z, 8, 0.4f, StationMaterialGroup.PIPE)
         cyl("cave_pipe_roof_s", -7.0f, 6.05f, 56.0f, 0.16f, 40.0f, StationAxis.Z, 8, 0.4f, StationMaterialGroup.PIPE)
 
-        box("track_rail_west", -4.84f, -0.67f, 0f, 0.12f, 0.22f, 148.0f, 1.0f, StationMaterialGroup.RAIL)
-        box("track_rail_east", -2.96f, -0.67f, 0f, 0.12f, 0.22f, 148.0f, 1.0f, StationMaterialGroup.RAIL)
+        box("track_rail_west", -4.84f, railCy, 0f, 0.12f, 0.22f, 148.0f, 1.0f, StationMaterialGroup.RAIL)
+        box("track_rail_east", -2.96f, railCy, 0f, 0.12f, 0.22f, 148.0f, 1.0f, StationMaterialGroup.RAIL)
         for (zTie in -72..72 step 2) {
-            box("track_tie_$zTie", -3.90f, -0.73f, zTie.toFloat(), 3.0f, 0.10f, 0.30f, 0.8f, StationMaterialGroup.CONCRETE)
+            box("track_tie_$zTie", -3.90f, tieCy, zTie.toFloat(), 3.0f, 0.10f, 0.30f, 0.8f, StationMaterialGroup.CONCRETE)
         }
 
         // Station ceiling & transverse girders
@@ -219,13 +224,10 @@ object StationGeometryLayout {
             lightAnchors.add(Triple(lx, if (lx < 0.0) ly - 1.2 else ly - 1.8, lz))
         }
 
-        // Platform-edge colliders at x = -1.50 around the 4 doorway bays:
-        // outer bays 1.80 m (-16.83..-15.03, 15.03..16.83), inner bays 1.79 m (-4.86..-3.07, 3.07..4.86).
-        staticColliders.add(AabbCollider(-1.82, -1.48, -36.20, -16.87, "platform_edge_1"))
-        staticColliders.add(AabbCollider(-1.82, -1.48, -14.99, -4.90, "platform_edge_2"))
-        staticColliders.add(AabbCollider(-1.82, -1.48, -3.03, 3.03, "platform_edge_3"))
-        staticColliders.add(AabbCollider(-1.82, -1.48, 4.90, 14.99, "platform_edge_4"))
-        staticColliders.add(AabbCollider(-1.82, -1.48, 16.87, 36.20, "platform_edge_5"))
+        // 9 platform-edge piers around the 8 symmetrical R46 doorway bays (~0.04 m margin per side).
+        MetroTrainGeometrySpec.PLATFORM_PIERS_Z.forEachIndexed { idx, (zMin, zMax) ->
+            staticColliders.add(AabbCollider(-1.82, -1.48, zMin, zMax, "platform_edge_${idx + 1}"))
+        }
 
         doorwayBaysZ.forEach { (zMin, zMax) ->
             dockedBarriers.add(AabbCollider(-1.82, -1.48, zMin - 0.06, zMax + 0.06, "platform_door_lock"))
@@ -252,21 +254,24 @@ object StationGeometryLayout {
         fun box(tag: String, cx: Float, cy: Float, cz: Float, sx: Float, sy: Float, sz: Float, uv: Float, mat: StationMaterialGroup) {
             boxes.add(StationBoxSpec(tag, cx, cy, cz, sx, sy, sz, uv, mat))
         }
-        box("sleeve_floor", -6.65f, -0.93f, 0f, 11.9f, 0.30f, period, 0.32f, StationMaterialGroup.CONCRETE)
-        box("sleeve_west_wall", -12.5f, 4.20f, 0f, 0.60f, 10.60f, period, 0.28f, StationMaterialGroup.CONCRETE)
-        box("sleeve_east_wall", -0.975f, 3.40f, 0f, 0.45f, 8.60f, period, 0.3f, StationMaterialGroup.CONCRETE)
+        val pitFloorCy = MetroTrainGeometrySpec.PIT_FLOOR_CENTER_Y.toFloat()
+        val railCy = MetroTrainGeometrySpec.RAIL_CENTER_Y.toFloat()
+        val tieCy = MetroTrainGeometrySpec.TIE_CENTER_Y.toFloat()
+        box("sleeve_floor", -6.65f, pitFloorCy, 0f, 11.9f, 0.30f, period, 0.32f, StationMaterialGroup.CONCRETE)
+        box("sleeve_west_wall", -12.5f, 3.90f, 0f, 0.60f, 11.20f, period, 0.28f, StationMaterialGroup.CONCRETE)
+        box("sleeve_east_wall", -0.975f, 3.00f, 0f, 0.45f, 9.40f, period, 0.3f, StationMaterialGroup.CONCRETE)
         box("sleeve_roof", -6.70f, 7.10f, 0f, 12.0f, 0.50f, period, 0.3f, StationMaterialGroup.CONCRETE)
         for (rz in listOf(-6.0f, 0.0f)) {
-            box("sleeve_rib_west_col_$rz", -11.7f, 4.20f, rz, 1.10f, 9.80f, 0.85f, 0.4f, StationMaterialGroup.CONCRETE)
+            box("sleeve_rib_west_col_$rz", -11.7f, 3.70f, rz, 1.10f, 10.80f, 0.85f, 0.4f, StationMaterialGroup.CONCRETE)
             box("sleeve_rib_west_haunch_$rz", -10.4f, 7.90f, rz, 2.20f, 1.60f, 0.85f, 0.4f, StationMaterialGroup.CONCRETE)
-            box("sleeve_rib_west_curb_$rz", -11.4f, 0.45f, rz, 1.60f, 2.40f, 1.05f, 0.4f, StationMaterialGroup.CONCRETE)
+            box("sleeve_rib_west_curb_$rz", -11.4f, -0.025f, rz, 1.60f, 3.35f, 1.05f, 0.4f, StationMaterialGroup.CONCRETE)
             box("sleeve_beam_$rz", -6.625f, 6.55f, rz, 11.75f, 0.75f, 0.75f, 0.4f, StationMaterialGroup.CONCRETE)
-            box("sleeve_east_pier_$rz", -0.925f, 3.40f, rz, 0.65f, 7.20f, 0.80f, 0.4f, StationMaterialGroup.CONCRETE)
+            box("sleeve_east_pier_$rz", -0.925f, 2.65f, rz, 0.65f, 8.70f, 0.80f, 0.4f, StationMaterialGroup.CONCRETE)
         }
-        box("sleeve_rail_west", -4.84f, -0.67f, 0f, 0.12f, 0.22f, period, 1.0f, StationMaterialGroup.RAIL)
-        box("sleeve_rail_east", -2.96f, -0.67f, 0f, 0.12f, 0.22f, period, 1.0f, StationMaterialGroup.RAIL)
+        box("sleeve_rail_west", -4.84f, railCy, 0f, 0.12f, 0.22f, period, 1.0f, StationMaterialGroup.RAIL)
+        box("sleeve_rail_east", -2.96f, railCy, 0f, 0.12f, 0.22f, period, 1.0f, StationMaterialGroup.RAIL)
         for (tz in listOf(-5f, -3f, -1f, 1f, 3f, 5f)) {
-            box("sleeve_tie_$tz", -3.90f, -0.73f, tz, 3.0f, 0.10f, 0.30f, 0.8f, StationMaterialGroup.CONCRETE)
+            box("sleeve_tie_$tz", -3.90f, tieCy, tz, 3.0f, 0.10f, 0.30f, 0.8f, StationMaterialGroup.CONCRETE)
         }
         box("sleeve_light_west", -11.05f, 2.35f, 0f, 0.16f, 0.42f, 1.2f, 1.0f, StationMaterialGroup.EMERGENCY)
         box("sleeve_light_east", -1.34f, 2.25f, 0f, 0.14f, 0.34f, 1.4f, 1.0f, StationMaterialGroup.EMERGENCY)

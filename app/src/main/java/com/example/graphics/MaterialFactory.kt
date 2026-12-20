@@ -354,11 +354,11 @@ class MaterialFactory(private val engine: Engine) {
             glassTintMaterial.createInstance("GlassTintBlend").apply {
                 setParameter(
                     "tintColor",
-                    com.example.world.render.WindowGlassPolicy.BLEND_GLASS_TINT_R,
-                    com.example.world.render.WindowGlassPolicy.BLEND_GLASS_TINT_G,
-                    com.example.world.render.WindowGlassPolicy.BLEND_GLASS_TINT_B
+                    BLEND_GLASS_TINT_R,
+                    BLEND_GLASS_TINT_G,
+                    BLEND_GLASS_TINT_B
                 )
-                setParameter("opacity", com.example.world.render.WindowGlassPolicy.BLEND_GLASS_ALPHA)
+                setParameter("opacity", BLEND_GLASS_ALPHA)
             }
         )
         silhouetteInstance = registerInstance(
@@ -514,7 +514,7 @@ class MaterialFactory(private val engine: Engine) {
             .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
             .shading(MaterialBuilder.Shading.LIT)
             .blending(MaterialBuilder.BlendingMode.TRANSPARENT)
-            .depthWrite(com.example.world.render.WindowGlassPolicy.BLEND_GLASS_DEPTH_WRITE)
+            .depthWrite(BLEND_GLASS_DEPTH_WRITE)
             .doubleSided(true)
             .platform(MaterialBuilder.Platform.MOBILE)
             .targetApi(targetApi)
@@ -539,7 +539,7 @@ class MaterialFactory(private val engine: Engine) {
         val material = Material.Builder()
             .payload(buffer, buffer.remaining())
             .build(engine)
-        Log.i(TAG, "Compiled runtime BLEND glass material (depthWrite=${com.example.world.render.WindowGlassPolicy.BLEND_GLASS_DEPTH_WRITE})")
+        Log.i(TAG, "Compiled runtime BLEND glass material (depthWrite=$BLEND_GLASS_DEPTH_WRITE)")
         materials.add(material)
         return material
     }
@@ -562,5 +562,10 @@ class MaterialFactory(private val engine: Engine) {
 
     companion object {
         private const val TAG = "MaterialFactory"
+        const val BLEND_GLASS_TINT_R = 0.42f
+        const val BLEND_GLASS_TINT_G = 0.50f
+        const val BLEND_GLASS_TINT_B = 0.48f
+        const val BLEND_GLASS_ALPHA = 0.14f
+        const val BLEND_GLASS_DEPTH_WRITE = false
     }
 }

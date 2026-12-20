@@ -10,7 +10,6 @@ import com.example.world.blueprint.RenderTier
 import com.example.world.blueprint.RouteGraph
 import com.example.world.blueprint.WorldBlueprint
 import com.example.world.blueprint.WorldBlueprintGenerator
-import com.example.world.render.WindowGlassPolicy
 import com.example.world.render.WorldRenderAssembler
 import com.example.world.streaming.StreamingQuality
 import com.google.android.filament.Engine
@@ -21,7 +20,6 @@ import com.google.android.filament.gltfio.AssetLoader
 import com.google.android.filament.gltfio.FilamentAsset
 import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
-import kotlin.math.PI
 
 data class AabbCollider(
     val minX: Double,
@@ -68,7 +66,7 @@ data class TrainAttachedEntity(
 /**
  * Slim orchestration facade (UNI 4v 4E) delegating:
  * - Static station & fallback train HQ geometry to [StationGeometryBuilder]
- * - Raw subway_car.glb byte caching to [SubwayCarAssetCache] (direct ByteBuffer; never FilamentAsset)
+ * - Raw metro_train.glb byte caching to [MetroTrainAssetCache] (direct ByteBuffer; never FilamentAsset)
  * - Ring 0/1/2 async streaming & GPU lifecycle to [WorldChunkStreamer]
  * - Authoritative transit state machine & deterministic expedition seed to [TransitController]
  * - Immutable cached collider snapshots to [ColliderSnapshotCache]
@@ -124,9 +122,9 @@ class WorldChunkManager(
     private val passingTunnelLights = ArrayList<WorldRenderEntity>()
     val testModularPreview = com.example.world.render.TestModularPreviewRenderer(engine, scene, assetManager)
     val metroModularLining = com.example.world.render.MetroModularLiningRenderer(engine, scene, assetManager, engineGeneration)
-    private val trainExteriorFix = com.example.world.render.TrainExteriorFixController(engine)
+    private val metroTrainDoors = com.example.world.render.MetroTrainDoorController(engine, scene)
     val wrapTelemetry = TransitWrapTelemetry()
-    var lastAuthoritativeTrainPose: TrainPose = TrainPose(TRAIN_ORIGIN_X, 0.0, 0.0, 0f, 0.0, 0f, 0f)
+    var lastAuthoritativeTrainPose: TrainPose = TrainPose(TRAIN_ORIGIN_X, TRAIN_ORIGIN_Y, 0.0, 0f, CAR_FLOOR_OFFSET_Y, 0f, 0f)
         private set
     private var stationHiddenForCruise: Boolean = false
     private var stagingSwapStarted: Boolean = false
@@ -215,7 +213,7 @@ class WorldChunkManager(
         logTopologyAudit(topologyAuditReport)
         if (!loadTrainGlbModel()) {
             StationGeometryBuilder.buildFallbackTrainHq(engine, scene, materials, staticEntities)
-            buildTrainInteriorPropsAndColliders()
+            buildFallbackTrainPropsAndColliders()
         }
         StationGeometryBuilder.buildCentralMetroStation(
             engine, scene, materials, DOORWAY_BAYS_Z,
@@ -251,7 +249,7 @@ class WorldChunkManager(
 
     fun streamerTelemetry(): StreamerTelemetry = streamer.telemetry()
 
-    fun assetCacheSummary(): String = SubwayCarAssetCache.debugSummary()
+    fun assetCacheSummary(): String = MetroTrainAssetCache.debugSummary()
 
     fun trainClearanceDebugLine(): String {
         val base = "${transitController.computeWallClearance().toDebugLine()} | ${wrapTelemetry.toDebugLine()}"
@@ -383,7 +381,9 @@ class WorldChunkManager(
     fun sampleFloorHeight(worldX: Double, worldZ: Double): Double {
         if (trainGlbAsset == null) return 0.0
         val relZ = worldZ - transitController.trainOffsetZ
-        if (worldX in (TRAIN_ORIGIN_X - 1.95)..(TRAIN_ORIGIN_X + 2.08) && relZ in -19.2..19.2) {
+        if (worldX in (TRAIN_ORIGIN_X - 1.95)..(TRAIN_ORIGIN_X + 2.08) &&
+            relZ in -MetroTrainGeometrySpec.HALF_LENGTH_Z..MetroTrainGeometrySpec.HALF_LENGTH_Z
+        ) {
             return TRAIN_ORIGIN_Y + CAR_FLOOR_OFFSET_Y
         }
         return 0.0
@@ -400,11 +400,12 @@ class WorldChunkManager(
 
     fun isInCar1ConsoleRange(controller: FirstPersonController): Boolean {
         if (controller.currentFrame == CoordinateFrame.TRAIN) {
-            return controller.trainLocalZ <= -5.2
+            return controller.trainLocalZ <= MetroTrainGeometrySpec.CMD_REACH_MAX_LOCAL_Z
         }
         val lx = controller.worldX - TRAIN_ORIGIN_X
         val lz = controller.worldZ - transitController.trainOffsetZ
-        return lx in 1.60..2.55 && lz in -17.0..-14.8
+        return lx in 1.60..2.55 &&
+            lz in MetroTrainGeometrySpec.CMD_PLATFORM_BAY_MIN_Z..MetroTrainGeometrySpec.CMD_PLATFORM_BAY_MAX_Z
     }
 
     fun toggleTransitMode(
@@ -507,9 +508,7 @@ class WorldChunkManager(
             playerTrainRelErrorM = relErr, finalDockErrorM = frame.finalDockErrorM,
             commitDurationMs = transitController.lastCommitDurationMs
         )
-        trainSlidingDoors.forEach { (doorItem, closedCenterZ) ->
-            doorItem.localZ = closedCenterZ + (1.0f - frame.doorClosedFraction) * 1.92
-        }
+        metroTrainDoors.updateDoors(frame.doorClosedFraction)
         applyCameraRelativeTransforms(camX, camY, camZ, authPose)
         return transitController.completedTransits > prevCommitted
     }
@@ -652,7 +651,11 @@ class WorldChunkManager(
 
     private fun loadTrainGlbModel(): Boolean {
         return runCatching {
-            val buffer = SubwayCarAssetCache.getOrLoad(assetManager) ?: return false
+            val buffer = MetroTrainAssetCache.getOrLoad(assetManager) ?: return false
+            val rawBytes = ByteArray(buffer.remaining())
+            buffer.get(rawBytes)
+            buffer.clear()
+
             val provider = UbershaderProvider(engine)
             val loader = AssetLoader(engine, provider, EntityManager.get())
             val resLoader = ResourceLoader(engine)
@@ -669,100 +672,56 @@ class WorldChunkManager(
             asset.releaseSourceData()
             scene.addEntities(asset.entities)
 
-            val mergedDoorEntities = asset.getEntitiesByName("Object_7")
-            if (mergedDoorEntities.isNotEmpty()) {
-                scene.removeEntities(mergedDoorEntities)
-                Log.i(TAG, "Detached merged closed-door mesh Object_7 (${mergedDoorEntities.size} entities)")
-            }
-            val doorSillEntities = asset.getEntitiesByName("Object_6")
-            if (doorSillEntities.isNotEmpty()) {
-                scene.removeEntities(doorSillEntities)
-            }
-
-            val rm = engine.renderableManager
-            for (entity in asset.entities) {
-                val rInst = rm.getInstance(entity)
-                if (rInst != 0) {
-                    rm.setCastShadows(rInst, false)
-                    rm.setReceiveShadows(rInst, true)
-                }
-            }
-            // Apply empirically verified WindowGlassPolicy (0.78f -> 0.915f) on Object_10/Object_11.
-            // Preserves depthWrite on the shared material (83.29% opaque walls) while stripping [0.75, 0.915) grime teeth.
-            val restoredGlassPrims = renderAssembler.applyTrainWindowGlassPolicy(asset)
-            Log.i(TAG, "gltfio parsed subway_car.glb in ${gltfioParseMs}ms; glass maskThreshold=$GLB_WINDOW_MASK_THRESHOLD ($restoredGlassPrims prims)")
-
-            val bbox = asset.boundingBox
-            val center = bbox.center
-            val half = bbox.halfExtent
-            val rawSizeX = (half[0] * 2f).coerceAtLeast(0.05f)
-            val rawSizeY = (half[1] * 2f).coerceAtLeast(0.05f)
-            val rawSizeZ = (half[2] * 2f).coerceAtLeast(0.05f)
-
-            val rawWidth: Float
-            if (rawSizeX > rawSizeZ) {
-                trainGlbRotY = (PI / 2.0).toFloat()
-                rawWidth = rawSizeZ
-            } else {
-                trainGlbRotY = 0f
-                rawWidth = rawSizeX
-            }
-            val widthScale = TRAIN_TARGET_WIDTH / rawWidth
-            trainGlbScale = if (rawSizeY * widthScale > 7.5f) 7.2f / rawSizeY else widthScale
-            trainGlbCenterX = center[0]
-            trainGlbMinY = center[1] - half[1]
-            trainGlbCenterZ = center[2]
+            // metro_train.glb is authored at 1.0x uniform scale, centered at X=0/Z=0 with SueloInterior=0.1345 m.
+            // Keep pivot offsets at 0 so ORIGIN_Y = -0.1345 seats the interior floor flush at y = 0.0 and
+            // matches all extracted door/gangway submeshes in the exact same train-local frame.
+            trainGlbRotY = 0f
+            trainGlbScale = MetroTrainGeometrySpec.MODEL_SCALE
+            trainGlbCenterX = 0f
+            trainGlbMinY = 0f
+            trainGlbCenterZ = 0f
 
             materialProvider = provider
             assetLoader = loader
             resourceLoader = resLoader
             trainGlbAsset = asset
-            trainExteriorFix.attachToAsset(asset)
 
-            Log.i(TAG, "Loaded train GLB from cache: ${SubwayCarAssetCache.debugSummary()}")
-            buildTrainInteriorPropsAndColliders()
+            metroTrainDoors.attachAndBuild(asset, rawBytes, materials, renderAssembler, trainAttachedStatics)
+            trainStaticColliders.addAll(MetroTrainGeometrySpec.buildTrainLocalStaticColliders())
+            trainDoorColliders.addAll(MetroTrainGeometrySpec.buildTrainDoorColliders())
+            trainColliderCache.invalidate()
+
+            Log.i(TAG, "gltfio parsed metro_train.glb in ${gltfioParseMs}ms; ${MetroTrainAssetCache.debugSummary()}")
             true
         }.getOrElse { err ->
-            Log.e(TAG, "Failed to create FilamentAsset for subway_car.glb, using fallback", err)
+            Log.e(TAG, "Failed to create FilamentAsset for metro_train.glb, using fallback", err)
             false
         }
     }
 
-    private fun buildTrainInteriorPropsAndColliders() {
-        com.example.world.render.TrainDoorVisualBuilder.buildDoors(
-            engine, assetManager, materials, renderAssembler, trainGlbAsset, trainExteriorFix,
-            trainGlbScale, trainGlbCenterX, trainGlbMinY, trainGlbCenterZ,
-            DOORWAY_BAYS_Z, trainSlidingDoors, trainAttachedStatics
-        )
-        DOORWAY_BAYS_Z.forEach { (zMin, zMax) ->
-            trainDoorColliders.add(AabbCollider(1.66, 2.08, zMin - 0.06, zMax + 0.06, "train_door_bay"))
-        }
-
+    private fun buildFallbackTrainPropsAndColliders() {
+        trainStaticColliders.addAll(MetroTrainGeometrySpec.buildTrainLocalStaticColliders())
+        trainDoorColliders.addAll(MetroTrainGeometrySpec.buildTrainDoorColliders())
         val consoleBodyMesh = MeshGenerator.buildSingleBox(engine, 1.90f, 1.08f, 0.72f, 0.6f)
         val consoleBodyEnt = createRenderable(consoleBodyMesh, materials.railMetalInstance, castShadows = true)
-        trainAttachedStatics.add(TrainAttachedEntity(consoleBodyEnt, consoleBodyMesh, 0.0, 1.08, -18.0))
-
+        trainAttachedStatics.add(
+            TrainAttachedEntity(
+                consoleBodyEnt, consoleBodyMesh,
+                MetroTrainGeometrySpec.CMD_CONSOLE_POS_X,
+                MetroTrainGeometrySpec.CMD_CONSOLE_POS_Y,
+                MetroTrainGeometrySpec.CMD_CONSOLE_POS_Z
+            )
+        )
         val consoleScreenMesh = MeshGenerator.buildSingleBox(engine, 0.78f, 0.28f, 0.07f, 1.0f)
         val consoleScreenEnt = createRenderable(consoleScreenMesh, materials.fluorescentInstance, castShadows = false)
-        trainAttachedStatics.add(TrainAttachedEntity(consoleScreenEnt, consoleScreenMesh, 0.0, 1.54, -17.62))
-
-        trainStaticColliders.add(AabbCollider(-2.10, -1.75, -19.20, 19.20, "train_west_wall"))
-        trainStaticColliders.add(AabbCollider(1.75, 2.10, -19.20, -16.87, "train_east_seg1"))
-        trainStaticColliders.add(AabbCollider(1.75, 2.10, -14.99, -4.90, "train_east_seg2"))
-        trainStaticColliders.add(AabbCollider(1.75, 2.10, -3.03, 3.03, "train_east_seg3"))
-        trainStaticColliders.add(AabbCollider(1.75, 2.10, 4.90, 14.99, "train_east_seg4"))
-        trainStaticColliders.add(AabbCollider(1.75, 2.10, 16.87, 19.20, "train_east_seg5"))
-
-        trainStaticColliders.add(AabbCollider(-1.85, 1.85, -19.20, -17.55, "train_car1_console"))
-        trainStaticColliders.add(AabbCollider(-1.85, 1.85, 18.45, 19.20, "train_car2_bulkhead"))
-
-        trainStaticColliders.add(AabbCollider(-1.76, -1.08, -14.70, -5.20, "train_seat_w_n"))
-        trainStaticColliders.add(AabbCollider(1.08, 1.76, -14.70, -5.20, "train_seat_e_n"))
-        trainStaticColliders.add(AabbCollider(-1.76, -1.08, 5.20, 14.70, "train_seat_w_s"))
-        trainStaticColliders.add(AabbCollider(1.08, 1.76, 5.20, 14.70, "train_seat_e_s"))
-
-        trainStaticColliders.add(AabbCollider(-1.80, -0.96, -1.10, 1.10, "train_gangway_w"))
-        trainStaticColliders.add(AabbCollider(0.96, 1.80, -1.10, 1.10, "train_gangway_e"))
+        trainAttachedStatics.add(
+            TrainAttachedEntity(
+                consoleScreenEnt, consoleScreenMesh,
+                MetroTrainGeometrySpec.CMD_CONSOLE_POS_X,
+                MetroTrainGeometrySpec.CMD_CONSOLE_POS_Y + 0.46,
+                MetroTrainGeometrySpec.CMD_CONSOLE_POS_Z + 0.38
+            )
+        )
         trainColliderCache.invalidate()
     }
 
@@ -798,10 +757,10 @@ class WorldChunkManager(
     }
 
     val trainExteriorFixSnapshot: com.example.world.render.TrainExteriorFixSnapshot
-        get() = trainExteriorFix.snapshot()
+        get() = metroTrainDoors.snapshot()
 
     fun setTrainExteriorFixEnabled(enabled: Boolean): com.example.world.render.TrainExteriorFixSnapshot =
-        trainExteriorFix.setEnabled(enabled)
+        metroTrainDoors.setEnabled(enabled)
 
     fun setMetroLiningEnabled(enabled: Boolean): com.example.world.render.MetroLiningDebugSnapshot {
         metroModularLining.setLiningEnabled(enabled)
@@ -828,7 +787,7 @@ class WorldChunkManager(
         clearStagedChunks()
         metroModularLining.destroy()
         testModularPreview.destroy()
-        trainExteriorFix.destroy()
+        metroTrainDoors.destroy()
         streamer.destroy()
         trainGlbAsset?.let { scene.removeEntities(it.entities); assetLoader?.destroyAsset(it) }
         trainGlbAsset = null
@@ -850,22 +809,16 @@ class WorldChunkManager(
         const val TUNNEL_ORIGIN_X = ChunkLayoutGenerator.TUNNEL_ORIGIN_X
         const val TUNNEL_ORIGIN_Z = ChunkLayoutGenerator.TUNNEL_ORIGIN_Z
 
-        const val TRAIN_TARGET_WIDTH = 4.25f
-        const val TRAIN_ORIGIN_X = -3.90
-        const val TRAIN_ORIGIN_Y = -0.56
-        const val CAR_FLOOR_OFFSET_Y = 0.5483
-        const val TRAIN_HALF_LENGTH_Z = 19.7025
-        const val TRACK_CAVE_NORTH_INNER_Z = -75.70
-        const val TRANSIT_NOSE_SAFETY_MARGIN = 2.0
+        const val TRAIN_TARGET_WIDTH = (MetroTrainGeometrySpec.HALF_WIDTH_X * 2.0).toFloat()
+        const val TRAIN_ORIGIN_X = MetroTrainGeometrySpec.ORIGIN_X
+        const val TRAIN_ORIGIN_Y = MetroTrainGeometrySpec.ORIGIN_Y
+        const val CAR_FLOOR_OFFSET_Y = MetroTrainGeometrySpec.FLOOR_OFFSET_Y
+        const val TRAIN_HALF_LENGTH_Z = MetroTrainGeometrySpec.HALF_LENGTH_Z
+        const val TRACK_CAVE_NORTH_INNER_Z = MetroTrainGeometrySpec.TRACK_CAVE_NORTH_INNER_Z
+        const val TRANSIT_NOSE_SAFETY_MARGIN = MetroTrainGeometrySpec.TRANSIT_NOSE_SAFETY_MARGIN
         const val MAX_TRANSIT_NORTH_DISPLACEMENT = TransitController.MAX_TRANSIT_NORTH_DISPLACEMENT
-        const val GLB_WINDOW_MASK_THRESHOLD = WindowGlassPolicy.SOLID_MASK_THRESHOLD
 
-        /** Measured doorway bays: outer 1.80 m (-16.83..-15.03, 15.03..16.83), inner 1.79 m (-4.86..-3.07, 3.07..4.86). */
-        val DOORWAY_BAYS_Z = listOf(
-            -16.83 to -15.03,
-            -4.86 to -3.07,
-            3.07 to 4.86,
-            15.03 to 16.83
-        )
+        /** 8 measured R46 doorway bays per side (1.561 m wide). */
+        val DOORWAY_BAYS_Z = MetroTrainGeometrySpec.DOORWAY_BAYS_Z
     }
 }

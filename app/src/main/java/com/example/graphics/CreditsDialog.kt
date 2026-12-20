@@ -53,11 +53,18 @@ object AssetCredits {
             modifications = "Modified: extracted 5 modular pieces (floor, track bed, tunnel track floor, wall, ceiling) with glTF-Transform v4.5.1 for debug preview."
         ),
         CreditEntry(
-            assetTitle = "FREE // Subway Station & R46 Subway (metro_floor_wall.glb, metro_modules.glb, wall_plain.jpg)",
+            assetTitle = "FREE // Subway Station & R46 Subway (metro_train.glb)",
             author = "Alex Murias - Unikosplay (https://sketchfab.com/Xlay3D)",
             license = "CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)",
             sourceUrl = "https://sketchfab.com/3d-models/free-subway-station-r46-subway-ae5aadde1c6f48a19b32b309417a669b",
-            modifications = "Modified: extracted resized modular floor/wall/track/ceiling packs plus seamless cropped wall_plain.jpg; Central Metro uses PLATFORM_EDGE_FLOOR, PLAIN_FLOOR, WALL_ACCENT, and WALL_PLAIN only (TRACK_BED and CEILING excluded)."
+            modifications = "Modified: extracted 2-car R46 consist; runtime split sliding side doors (32 leaves), opened inter-car gangway and lead -Z cab partition doors, added inter-car gangway bridge, shadow-casting split, and non-blooming emissiveFactor clamps. Preserves original (7) route bullet and 9174 car markings."
+        ),
+        CreditEntry(
+            assetTitle = "FREE // Subway Station & R46 Subway (metro_floor_wall.glb, wall_plain.jpg)",
+            author = "Alex Murias - Unikosplay (https://sketchfab.com/Xlay3D)",
+            license = "CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)",
+            sourceUrl = "https://sketchfab.com/3d-models/free-subway-station-r46-subway-ae5aadde1c6f48a19b32b309417a669b",
+            modifications = "Modified: extracted resized modular floor/wall pack plus seamless cropped wall_plain.jpg; Central Metro uses PLATFORM_EDGE_FLOOR, PLAIN_FLOOR, WALL_ACCENT, and WALL_PLAIN only (TRACK_BED and CEILING excluded)."
         )
     )
 }

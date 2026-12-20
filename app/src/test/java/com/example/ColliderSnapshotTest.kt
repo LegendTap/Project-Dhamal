@@ -45,15 +45,14 @@ class ColliderSnapshotTest {
     @Test
     fun testTrainDimensionAndDoorwayBayConstantsMatchMeasuredSpec() {
         assertEquals(-3.90, WorldChunkManager.TRAIN_ORIGIN_X, 1e-6)
-        assertEquals(-0.56, WorldChunkManager.TRAIN_ORIGIN_Y, 1e-6)
-        assertEquals(0.5483, WorldChunkManager.CAR_FLOOR_OFFSET_Y, 1e-6)
-        assertEquals(39.405, WorldChunkManager.TRAIN_HALF_LENGTH_Z * 2.0, 1e-3)
+        assertEquals(-0.1345, WorldChunkManager.TRAIN_ORIGIN_Y, 1e-6)
+        assertEquals(0.1345, WorldChunkManager.CAR_FLOOR_OFFSET_Y, 1e-6)
+        assertEquals(49.9128, WorldChunkManager.TRAIN_HALF_LENGTH_Z * 2.0, 1e-3)
 
         val bays = WorldChunkManager.DOORWAY_BAYS_Z
-        assertEquals(4, bays.size)
-        assertEquals(1.80, bays[0].second - bays[0].first, 1e-2) // outer north (-16.83..-15.03)
-        assertEquals(1.79, bays[1].second - bays[1].first, 1e-2) // inner north (-4.86..-3.07)
-        assertEquals(1.79, bays[2].second - bays[2].first, 1e-2) // inner south (3.07..4.86)
-        assertEquals(1.80, bays[3].second - bays[3].first, 1e-2) // outer south (15.03..16.83)
+        assertEquals(8, bays.size)
+        for ((zMin, zMax) in bays) {
+            assertEquals(1.561, zMax - zMin, 1e-2)
+        }
     }
 }

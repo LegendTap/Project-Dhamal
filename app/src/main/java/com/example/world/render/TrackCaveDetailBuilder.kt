@@ -23,7 +23,10 @@ object TrackCaveDetailBuilder {
 
     const val WEST_OUTER_X = -12.500
     const val WEST_CURB_FACE_X = -10.600
-    const val TRAIN_WEST_PEAK_SWAY_X = -6.038
+    const val TRAIN_WEST_PEAK_SWAY_X =
+        com.example.world.MetroTrainGeometrySpec.ORIGIN_X -
+            com.example.world.MetroTrainGeometrySpec.HALF_WIDTH_X -
+            com.example.world.MetroTrainGeometrySpec.SWAY_MAX_X // -5.9201 m
     const val SIDING_MAX_X = -6.550
     const val SOUTH_PORTAL_Z = 36.0
     const val WEST_UNDERPASS_Y = -6.0
@@ -51,16 +54,17 @@ object TrackCaveDetailBuilder {
         )
 
         // 2. Dark maintenance siding rails, sleepers, & drainage channel strictly inside [-10.45, -6.55]
+        val drop = com.example.world.MetroTrainGeometrySpec.PIT_DROP_M.toFloat() // 0.5969 m
         val sidingCenterX = -8.50f
         val sidingRailA = sidingCenterX - 0.72f // -9.22
         val sidingRailB = sidingCenterX + 0.72f // -7.78
-        boxes.add(PureBox("siding_rail_west", sidingRailA, -0.69f, 0f, 0.12f, 0.18f, 144.0f, 1.0f, MeshMaterialRole.RAIL_METAL, false, castShadows = false))
-        boxes.add(PureBox("siding_rail_east", sidingRailB, -0.69f, 0f, 0.12f, 0.18f, 144.0f, 1.0f, MeshMaterialRole.RAIL_METAL, false, castShadows = false))
+        boxes.add(PureBox("siding_rail_west", sidingRailA, -0.69f - drop, 0f, 0.12f, 0.18f, 144.0f, 1.0f, MeshMaterialRole.RAIL_METAL, false, castShadows = false))
+        boxes.add(PureBox("siding_rail_east", sidingRailB, -0.69f - drop, 0f, 0.12f, 0.18f, 144.0f, 1.0f, MeshMaterialRole.RAIL_METAL, false, castShadows = false))
         for (zt in -66..66 step 6) {
-            boxes.add(PureBox("siding_tie_$zt", sidingCenterX, -0.75f, zt.toFloat(), 2.6f, 0.08f, 0.28f, 0.8f, MeshMaterialRole.CONCRETE_WALL, false, castShadows = false))
+            boxes.add(PureBox("siding_tie_$zt", sidingCenterX, -0.75f - drop, zt.toFloat(), 2.6f, 0.08f, 0.28f, 0.8f, MeshMaterialRole.CONCRETE_WALL, false, castShadows = false))
         }
-        // Shallow drainage grate strip along x = -10.10 (completely clear of peak sway -6.038)
-        boxes.add(PureBox("west_drainage_strip", -10.10f, -0.76f, 0f, 0.45f, 0.04f, 144.0f, 0.6f, MeshMaterialRole.WATER_FILM, false, castShadows = false))
+        // Shallow drainage grate strip along x = -10.10 (completely clear of peak sway -5.9201)
+        boxes.add(PureBox("west_drainage_strip", -10.10f, -0.76f - drop, 0f, 0.45f, 0.04f, 144.0f, 0.6f, MeshMaterialRole.WATER_FILM, false, castShadows = false))
 
         // 3. SOUTH_PORTAL — BAR_SOUTH_SHUTTER sealed blast shutter at (20.0, 36.0)
         val shutter = PureBox(

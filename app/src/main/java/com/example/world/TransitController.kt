@@ -758,19 +758,19 @@ class TransitController(
         const val WRAP_DISTANCE_M = CAVE_STRUCTURE_PERIOD_M * WRAP_PERIOD_MULTIPLIER // 60.0 m exact
         const val CAVE_CRUISE_SPEED_MPS = 30.0
 
-        const val TRAIN_ORIGIN_X = -3.90
-        const val TRAIN_HALF_WIDTH_X = 2.125
-        const val TRAIN_TOP_Y = 3.24
-        const val TRAIN_HALF_LENGTH_Z = 19.7025
+        const val TRAIN_ORIGIN_X = MetroTrainGeometrySpec.ORIGIN_X
+        const val TRAIN_HALF_WIDTH_X = MetroTrainGeometrySpec.HALF_WIDTH_X
+        const val TRAIN_TOP_Y = MetroTrainGeometrySpec.ROOF_TOP_Y
+        const val TRAIN_HALF_LENGTH_Z = MetroTrainGeometrySpec.HALF_LENGTH_Z
 
-        const val TRACK_CAVE_WEST_INNER_X = -10.60
-        const val TRACK_CAVE_EAST_INNER_X = -1.26
-        const val TRACK_CAVE_BEAM_BOTTOM_Y = 6.175
-        const val TRACK_CAVE_NORTH_INNER_Z = -75.70
-        const val TRACK_CAVE_SOUTH_INNER_Z = 75.70
-        const val PLATFORM_OVERHANG_INNER_X = -1.74
+        const val TRACK_CAVE_WEST_INNER_X = MetroTrainGeometrySpec.TRACK_CAVE_WEST_INNER_X
+        const val TRACK_CAVE_EAST_INNER_X = MetroTrainGeometrySpec.TRACK_CAVE_EAST_INNER_X
+        const val TRACK_CAVE_BEAM_BOTTOM_Y = MetroTrainGeometrySpec.TRACK_CAVE_BEAM_BOTTOM_Y
+        const val TRACK_CAVE_NORTH_INNER_Z = MetroTrainGeometrySpec.TRACK_CAVE_NORTH_INNER_Z
+        const val TRACK_CAVE_SOUTH_INNER_Z = MetroTrainGeometrySpec.TRACK_CAVE_SOUTH_INNER_Z
+        const val PLATFORM_OVERHANG_INNER_X = MetroTrainGeometrySpec.PLATFORM_OVERHANG_INNER_X
 
-        const val TRANSIT_NOSE_SAFETY_MARGIN = 2.0
+        const val TRANSIT_NOSE_SAFETY_MARGIN = MetroTrainGeometrySpec.TRANSIT_NOSE_SAFETY_MARGIN
         // Half of exact 60.0 m wrap (5 * 12.0 m): train travels 0 -> -30 m, wraps +60 m -> +30 m, arrives +30 -> 0 m.
         const val MAX_TRANSIT_NORTH_DISPLACEMENT = WRAP_DISTANCE_M * 0.5
         const val MAX_TRANSIT_SOUTH_DISPLACEMENT = WRAP_DISTANCE_M * 0.5
@@ -853,16 +853,12 @@ class TransitController(
             )
         }
 
-        fun overlapsTrainSweptVolume(collider: AabbCollider): Boolean {
-            val sweptMinX = TRAIN_ORIGIN_X - TRAIN_HALF_WIDTH_X - MAX_SWAY_PEAK_X
-            val sweptMaxX = TRAIN_ORIGIN_X + TRAIN_HALF_WIDTH_X + MAX_SWAY_PEAK_X
-            val sweptMinZ = -safeMaxNorthDisplacement() - TRAIN_HALF_LENGTH_Z
-            val sweptMaxZ = safeMaxSouthDisplacement() + TRAIN_HALF_LENGTH_Z
-            return collider.maxX > sweptMinX &&
-                collider.minX < sweptMaxX &&
-                collider.maxZ > sweptMinZ &&
-                collider.minZ < sweptMaxZ
-        }
+        fun overlapsTrainSweptVolume(collider: AabbCollider): Boolean =
+            MetroTrainGeometrySpec.overlapsTrainSweptVolume(
+                collider = collider,
+                maxNorthDisplacement = safeMaxNorthDisplacement(),
+                maxSouthDisplacement = safeMaxSouthDisplacement()
+            )
 
         fun initialExpeditionSeed(persistentWorldSeed: Long, completedTransits: Int): Long =
             if (completedTransits <= 0) {

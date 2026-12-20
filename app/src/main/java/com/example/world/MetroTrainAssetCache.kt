@@ -8,17 +8,16 @@ import java.security.MessageDigest
 import java.util.Locale
 
 /**
- * Process-lifetime cache for raw subway_car.glb bytes held in a direct ByteBuffer (off Java heap).
+ * Process-lifetime cache for raw `metro_train.glb` bytes held in a direct ByteBuffer (off Java heap).
  * Never caches FilamentAsset instances across Engine destruction or backend switches.
- * Validates exact byte size (19,878,656 B) and SHA-256 on every disk read.
+ * Validates exact byte size (24,529,560 B) and SHA-256 on every disk read.
  * On severe onTrimMemory while backgrounded, releases the direct buffer and re-reads once on resume.
  */
-object SubwayCarAssetCache {
-    private const val TAG = "SubwayCarAssetCache"
-    const val ASSET_PATH = "models/subway_car.glb"
-    const val EXPECTED_BYTES = 19_878_656
-    const val EXPECTED_SHA256 =
-        "1379dff304236bbb73691238414e76e742a566ca61f94cd29fabc142d14d15d1"
+object MetroTrainAssetCache {
+    private const val TAG = "MetroTrainAssetCache"
+    const val ASSET_PATH = MetroTrainGeometrySpec.ASSET_PATH
+    const val EXPECTED_BYTES = MetroTrainGeometrySpec.EXPECTED_BYTES
+    const val EXPECTED_SHA256 = MetroTrainGeometrySpec.EXPECTED_SHA256
 
     @Volatile
     private var cachedBuffer: ByteBuffer? = null
@@ -70,7 +69,7 @@ object SubwayCarAssetCache {
         return runCatching {
             val streamBytes = assetManager.open(ASSET_PATH).use { it.readBytes() }
             if (streamBytes.size != EXPECTED_BYTES) {
-                val msg = "subway_car.glb size mismatch: got=${streamBytes.size} expected=$EXPECTED_BYTES"
+                val msg = "metro_train.glb size mismatch: got=${streamBytes.size} expected=$EXPECTED_BYTES"
                 lastError = msg
                 lastChecksumOk = false
                 fallbackCount++
@@ -83,7 +82,7 @@ object SubwayCarAssetCache {
             val verifyMs = (System.nanoTime() - verifyStartNs) / 1_000_000L
             lastShaVerifyMs = verifyMs
             if (shaHex != EXPECTED_SHA256) {
-                val msg = "subway_car.glb SHA-256 mismatch: got=$shaHex expected=$EXPECTED_SHA256"
+                val msg = "metro_train.glb SHA-256 mismatch: got=$shaHex expected=$EXPECTED_SHA256"
                 lastError = msg
                 lastChecksumOk = false
                 fallbackCount++

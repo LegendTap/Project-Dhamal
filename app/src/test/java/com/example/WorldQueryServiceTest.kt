@@ -42,10 +42,10 @@ class WorldQueryServiceTest {
         val quietClosed = q.sampleNoiseAttenuation(a, b, closedDoorKeys = setOf("0_0_2_0"))
         assertTrue("Closed door ($quietClosed) must attenuate more than open ($loudOpen)", quietClosed > loudOpen)
 
-        // Boarding volume check uses verified doorway bay (-4.86..-3.07)
+        // Boarding volume check uses verified R46 doorway bay 3 (-4.986..-3.425) and docked gap (-1.74 - (-1.8929) = 0.1529 m)
         val inside = q.boardingVolumeCheck(-1.75, -4.0, trainOriginZ = 0.0)
         assertTrue(inside.insideBoardingZone)
-        assertEquals(0.275, inside.platformGapMeters, 1e-6)
+        assertEquals(0.1529, inside.platformGapMeters, 1e-4)
         assertFalse(q.boardingVolumeCheck(10.0, 0.0, trainOriginZ = 0.0).insideBoardingZone)
     }
 

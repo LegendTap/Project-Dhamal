@@ -384,9 +384,11 @@ class WorldQueryService(
         val relZ = worldZ - trainOriginZ
         val inPlatformStrip = worldX in -2.05..-1.40
         val bayIdx = DOORWAY_BAYS_Z.indexOfFirst { (zMin, zMax) -> relZ in (zMin - 0.10)..(zMax + 0.10) }
+        val dockedEastMaxX = com.example.world.MetroTrainGeometrySpec.ORIGIN_X +
+            com.example.world.MetroTrainGeometrySpec.HALF_WIDTH_X
         return BoardingVolumeResult(
             insideBoardingZone = inPlatformStrip && bayIdx >= 0,
-            platformGapMeters = 0.275,
+            platformGapMeters = com.example.world.MetroTrainGeometrySpec.PLATFORM_OVERHANG_INNER_X - dockedEastMaxX,
             nearestDoorBayIndex = bayIdx
         )
     }
@@ -412,11 +414,7 @@ class WorldQueryService(
     }
 
     companion object {
-        val DOORWAY_BAYS_Z = listOf(
-            -16.83 to -15.03,
-            -4.86 to -3.07,
-            3.07 to 4.86,
-            15.03 to 16.83
-        )
+        val DOORWAY_BAYS_Z: List<Pair<Double, Double>> =
+            com.example.world.MetroTrainGeometrySpec.DOORWAY_BAYS_Z
     }
 }

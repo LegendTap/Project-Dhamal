@@ -10,7 +10,7 @@ import java.util.Locale
 /**
  * Process-lifetime cache for raw `models/metro_floor_wall.glb` bytes in a direct ByteBuffer.
  * Uses the floor+wall-only pack (391,952 B on disk; ~20.00 MiB estimated decoded RGBA8+mips)
- * rather than `metro_modules.glb` (~40.00 MiB est.), saving ~20 MiB GPU RAM and structurally
+ * rather than a full 4-piece modular pack (~40.00 MiB est.), saving ~20 MiB GPU RAM and structurally
  * omitting TRACK_BED and CEILING.
  *
  * Verifies exact byte size and SHA-256 on every disk read. Loaded once; disposed with Engine.

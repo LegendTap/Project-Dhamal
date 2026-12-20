@@ -104,7 +104,7 @@ import com.example.net.PlayerTransformPacket
 import com.example.net.RemotePlayerRenderer
 import com.example.player.FirstPersonController
 import com.example.ui.theme.ProjectUnknownTheme
-import com.example.world.SubwayCarAssetCache
+import com.example.world.MetroTrainAssetCache
 import com.example.world.TransitCommitEvent
 import com.example.world.WorldChunkManager
 import com.example.world.WorldZone
@@ -595,7 +595,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         val isBackgrounded = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-        SubwayCarAssetCache.onTrimMemory(level, isBackgrounded)
+        MetroTrainAssetCache.onTrimMemory(level, isBackgrounded)
         com.example.world.render.TestModularAssetCache.onTrimMemory(level, isBackgrounded)
         com.example.world.render.MetroModularAssetCache.onTrimMemory(level, isBackgrounded)
     }

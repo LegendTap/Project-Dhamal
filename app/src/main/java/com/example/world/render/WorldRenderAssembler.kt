@@ -18,7 +18,6 @@ import kotlin.math.sin
  * Owns:
  * - Procedural Renderable creation/disposal with balanced GPU entity bookkeeping
  * - Camera-relative floating-origin transform updates for world, train-attached, and Phase 5B overlay entities
- * - Empirical [WindowGlassPolicy] application on subway_car.glb glazing nodes (without mutating the GLB)
  */
 class WorldRenderAssembler(
     private val engine: Engine,
@@ -99,32 +98,6 @@ class WorldRenderAssembler(
     fun clearAuxiliaryEntities() {
         destroyRenderEntities(auxiliaryWorldEntities)
         auxiliaryWorldEntities.clear()
-    }
-
-    /**
-     * Applies [WindowGlassPolicy] to subway_car.glb glazing primitives (Object_10 / Object_11).
-     * Preserves depthWrite on the shared material because 83.29% of tex[14] is opaque interior wall.
-     * Raises maskCutoff from 0.78f -> 0.915f to eliminate feathered grime teeth [0.75, 0.915).
-     */
-    fun applyTrainWindowGlassPolicy(asset: FilamentAsset): Int {
-        val rm = engine.renderableManager
-        var tunedPrimitives = 0
-        for (glassName in WindowGlassPolicy.TARGET_GLB_NODES) {
-            for (entity in asset.getEntitiesByName(glassName)) {
-                val rInst = rm.getInstance(entity)
-                if (rInst == 0) continue
-                for (p in 0 until rm.getPrimitiveCount(rInst)) {
-                    val mi = rm.getMaterialInstanceAt(rInst, p)
-                    mi.setMaskThreshold(WindowGlassPolicy.SOLID_MASK_THRESHOLD)
-                    mi.setPolygonOffset(
-                        WindowGlassPolicy.POLYGON_OFFSET_SLOPE,
-                        WindowGlassPolicy.POLYGON_OFFSET_CONSTANT
-                    )
-                    tunedPrimitives++
-                }
-            }
-        }
-        return tunedPrimitives
     }
 
     fun updateWorldEntity(item: WorldRenderEntity, camX: Double, camY: Double, camZ: Double) {
@@ -251,7 +224,7 @@ class WorldRenderAssembler(
     val loadedLandmarkCount: Int get() = activeLandmarkEntities.size
 
     /**
-     * Uploads TrackCaveDetailBuilder output (west pit service gallery, dark siding clear of -6.038,
+     * Uploads TrackCaveDetailBuilder output (west pit service gallery, dark siding clear of -5.9201,
      * BAR_SOUTH_SHUTTER, BAR_WEST_UNDERPASS_GATE socket, and horizontal-run-merged stencil signage).
      * Returns emitted colliders so WorldChunkManager registers them in staticWorldColliders.
      */

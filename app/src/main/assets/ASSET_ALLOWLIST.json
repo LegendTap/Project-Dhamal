@@ -3,12 +3,15 @@
   "maxTotalActiveBytes": 30000000,
   "assets": [
     {
-      "path": "models/subway_car.glb",
+      "path": "models/metro_train.glb",
       "status": "ACTIVE",
       "owner": "world-train-hq",
-      "expectedBytes": 19878656,
-      "expectedSha256": "1379dff304236bbb73691238414e76e742a566ca61f94cd29fabc142d14d15d1",
-      "budgetBytes": 22000000
+      "expectedBytes": 24529560,
+      "expectedSha256": "8405d09543cb8bf98fecbb2aa4f6843a7ef876dafc6a73fca9925a5368e721b5",
+      "budgetBytes": 26000000,
+      "sizeBudgetBytes": 26000000,
+      "purpose": "Primary playable R46 2-car train consist (1.0x scale, 49.91 m length) with runtime-split sliding side doors, open inter-car gangway + lead -Z cab partition, and gangway floor/bellows bridge.",
+      "filamentNotes": "glTF 2.0, 16 nodes/16 meshes/398,158 tris (193,198 shadow OFF / 204,960 shadow ON). Runtime emissiveFactor clamps on DriverCabin (7.8919->0.35) and CabezaTren (1.6367->0.65). KHR_materials_specular supported; gltfio auto-generates tangents for 13 NM_WITHOUT_TAN prims; img[44] is 512x512 2-bit paletted PNG (PLTE supported)."
     },
     {
       "path": "models/test_modular.glb",
@@ -31,17 +34,6 @@
       "sizeBudgetBytes": 1000000,
       "purpose": "Central Metro modular floor (PLATFORM_FLOOR) and platform back-wall lining (WALL_TILE) derived from CC-BY-4.0 R46 scene; render-only skin at scale 1.0667.",
       "filamentNotes": "glTF 2.0, 2 nodes/2 meshes/2 mats/24 tris, 3x 1024x1024 + 3x 512x512 JPEG (391,952 B on disk, ~20.00 MiB est. decoded RGBA8+mips). Omits TRACK_BED and CEILING."
-    },
-    {
-      "path": "models/metro_modules.glb",
-      "status": "ACTIVE",
-      "owner": "world-metro-lining",
-      "expectedBytes": 882676,
-      "expectedSha256": "0ce7fe47283de13206b260e2b66114ab160054a5a61fae5994d034a8023553ee",
-      "budgetBytes": 2000000,
-      "sizeBudgetBytes": 2000000,
-      "purpose": "Allowlisted resized 5-piece modular pack (SueloModular, ParedesModulares, SueloVias x2, Techos_Modulares); TRACK_BED and CEILING excluded from gameplay.",
-      "filamentNotes": "glTF 2.0, 5 nodes/5 meshes/4 mats/164 tris, 6x 1024x1024 + 6x 512x512 JPEG (882,676 B on disk, ~40.00 MiB est. decoded RGBA8+mips). Not loaded in gameplay (metro_floor_wall.glb saves ~20 MiB)."
     },
     {
       "path": "textures/wall_plain.jpg",

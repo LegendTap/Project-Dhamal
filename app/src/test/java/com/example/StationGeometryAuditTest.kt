@@ -57,21 +57,17 @@ class StationGeometryAuditTest {
 
     @Test
     fun testZeroEmittedStaticCollidersOrLowStructuralBoxesOverlapTrainSweptVolume() {
-        val playerSafetyEdgeTags = setOf(
-            "platform_edge_1", "platform_edge_2", "platform_edge_3", "platform_edge_4", "platform_edge_5",
-            "station_north_w", "station_south"
-        )
-        val nonEdgeColliderHits = spec.staticColliders
-            .filter { it.tag !in playerSafetyEdgeTags }
+        val colliderHits = spec.staticColliders
             .filter { TransitController.overlapsTrainSweptVolume(it) }
-        assertTrue("Unexpected static colliders overlapping train swept volume: $nonEdgeColliderHits", nonEdgeColliderHits.isEmpty())
+        assertTrue("Unexpected static colliders overlapping R46 train swept volume: $colliderHits", colliderHits.isEmpty())
 
-        // Document & bound the known player-only platform-safety buffers (minX -1.82 / -1.80 vs rendered overhang -1.74)
+        // Verify ALL 9 platform_edge piers + station end walls stay cleanly clear of R46 peak sway (-1.8799 m)
         val trainEastPeak = TransitController.TRAIN_ORIGIN_X + TransitController.TRAIN_HALF_WIDTH_X + TransitController.MAX_SWAY_PEAK_X
-        val edgeHits = spec.staticColliders.filter { it.tag in playerSafetyEdgeTags && TransitController.overlapsTrainSweptVolume(it) }
-        assertEquals(playerSafetyEdgeTags, edgeHits.map { it.tag }.toSet())
-        val maxBufferOverlap = edgeHits.maxOf { trainEastPeak - it.minX }
-        assertTrue("Player-side edge buffer overlap ($maxBufferOverlap m) exceeded 0.06 m", maxBufferOverlap <= 0.06)
+        val edgeTags = (1..9).map { "platform_edge_$it" }.toSet() + setOf("station_north_w", "station_south")
+        val minEdgeGap = spec.staticColliders
+            .filter { it.tag in edgeTags }
+            .minOf { it.minX - trainEastPeak }
+        assertTrue("Platform edge colliders must clear R46 peak sway by >= 0.05 m (got $minEdgeGap m)", minEdgeGap >= 0.05)
 
         // Every actual rendered structural box (including platform_overhang at -1.74, cave walls, piers, portal cols) must clear swept volume
         val skipTags = setOf("station_floor", "cave_floor", "track_rail_west", "track_rail_east", "platform_tactile_strip")
@@ -84,9 +80,9 @@ class StationGeometryAuditTest {
         }
         assertTrue("Rendered structural boxes intruding into train swept volume: $boxHits", boxHits.isEmpty())
 
-        // Verify rendered platform overhang (-1.74) clears peak-sway train east edge (-1.762)
+        // Verify rendered platform overhang (-1.74) clears peak-sway R46 train east edge (-1.8799)
         val overhangGap = boxByTag.getValue("platform_overhang").minX - trainEastPeak
-        assertTrue("Rendered platform overhang must clear peak sway train (got $overhangGap m)", overhangGap >= 0.02)
+        assertTrue("Rendered platform overhang must clear peak sway train by >= 0.13 m (got $overhangGap m)", overhangGap >= 0.13)
 
         // Original bad portal column [-2.275, -1.625] MUST be detected as clipping train swept volume
         val originalClippingCol = AabbCollider(-1.95 - 0.325, -1.95 + 0.325, -42.4, -41.6, "original_bad_portal_col")
@@ -106,14 +102,14 @@ class StationGeometryAuditTest {
         }
         assertTrue("Expected cave east structural boxes", caveEastObstacles.isNotEmpty())
         val minEastGap = caveEastObstacles.minOf { it.minX - trainEastPeak }
-        assertTrue("Worst-case east clearance from ACTUAL render boxes ($minEastGap m) must be >= 0.50 m", minEastGap >= 0.50)
+        assertTrue("Worst-case east clearance from ACTUAL render boxes ($minEastGap m) must be >= 0.60 m", minEastGap >= 0.60)
 
         val caveWestObstacles = spec.boxes.filter { b ->
             (b.tag.startsWith("cave_rib_west_curb_") || b.tag == "cave_west_wall") &&
                 b.maxZ > sweptMinZ && b.minZ < sweptMaxZ
         }
         val minWestGap = caveWestObstacles.minOf { trainWestPeak - it.maxX }
-        assertTrue("Worst-case west clearance from ACTUAL render boxes ($minWestGap m) must be >= 4.50 m", minWestGap >= 4.50)
+        assertTrue("Worst-case west clearance from ACTUAL render boxes ($minWestGap m) must be >= 4.60 m", minWestGap >= 4.60)
     }
 
     @Test
@@ -205,11 +201,11 @@ class StationGeometryAuditTest {
         val car1CenterX = TransitController.TRAIN_ORIGIN_X
         val platformX = 0.25
 
-        // Verify exact 5 platform edge piers exist
-        val edgePiers = (1..5).map { colliderByTag.getValue("platform_edge_$it") }
-        assertEquals(5, edgePiers.size)
+        // Verify exact 9 platform edge piers exist
+        val edgePiers = (1..9).map { colliderByTag.getValue("platform_edge_$it") }
+        assertEquals(9, edgePiers.size)
 
-        // All 4 doorway bays MUST allow continuous capsule sweep from east platform -> train interior
+        // All 8 doorway bays MUST allow continuous capsule sweep from east platform -> train interior
         // (and back) when unlocked, and MUST block at the platform edge when locked.
         for ((bayIdx, bay) in WorldChunkManager.DOORWAY_BAYS_Z.withIndex()) {
             val midZ = (bay.first + bay.second) * 0.5
@@ -225,15 +221,15 @@ class StationGeometryAuditTest {
                 "Bay $bayIdx (z=$midZ) must block boarding when doors are locked",
                 circleHitsAny(-1.72, midZ, playerRadius, locked)
             )
-            // Verify actual clear bay width accommodates capsule diameter with >= 1.25 m margin
+            // Verify actual clear bay width accommodates capsule diameter with >= 1.05 m margin
             val clearWidth = bay.second - bay.first
             assertTrue(
                 "Bay $bayIdx clear width $clearWidth too narrow for r=$playerRadius",
-                clearWidth >= playerRadius * 2.0 + 1.25
+                clearWidth >= playerRadius * 2.0 + 1.05
             )
         }
 
-        // Verify player CANNOT walk between doorways (pier midpoints hit platform_edge_1..5)
+        // Verify player CANNOT walk between doorways (pier midpoints hit platform_edge_1..9)
         for (pier in edgePiers) {
             val pierMidZ = (pier.minZ + pier.maxZ) * 0.5
             assertTrue(
@@ -258,16 +254,16 @@ class StationGeometryAuditTest {
             )
         }
 
-        // Verify exact gap between curb/tactile strip edge (minX = -1.50) and peak-sway train east face (-1.762)
+        // Verify exact gap between curb/tactile strip edge (minX = -1.50) and peak-sway R46 train east face (-1.8799)
         val trainEastPeak = TransitController.TRAIN_ORIGIN_X + TransitController.TRAIN_HALF_WIDTH_X + TransitController.MAX_SWAY_PEAK_X
         val edgeQuads = allQuads.filter { it.role == com.example.world.render.ModularPieceRole.PLATFORM_EDGE_FLOOR }
         assertTrue("Expected PLATFORM_EDGE_FLOOR curb/tactile quads", edgeQuads.isNotEmpty())
         val minStripGap = edgeQuads.minOf { it.minX.toDouble() - trainEastPeak }
-        assertTrue("Tactile strip/curb gap ($minStripGap m) must be >= 0.26 m clear of peak-sway train", minStripGap >= 0.26)
+        assertTrue("Tactile strip/curb gap ($minStripGap m) must be >= 0.37 m clear of peak-sway train", minStripGap >= 0.37)
 
-        // Verify platform gap between rendered overhang (-1.74) and train east peak (-1.762) is untouched
+        // Verify platform gap between rendered overhang (-1.74) and train east peak (-1.8799) is intact
         val overhangGap = boxByTag.getValue("platform_overhang").minX - trainEastPeak
-        assertTrue("Platform overhang gap ($overhangGap m) must remain >= 0.02 m", overhangGap >= 0.02)
+        assertTrue("Platform overhang gap ($overhangGap m) must remain >= 0.13 m", overhangGap >= 0.13)
 
         // Verify zero collider changes (all modular lining tags absent from static & docked barrier colliders)
         val colliderTags = (spec.staticColliders + spec.dockedBarrierColliders).map { it.tag }

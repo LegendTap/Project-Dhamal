@@ -36,7 +36,7 @@ class PortabilityGateTest {
             Regex("""\bSystem\.nanoTime\b"""),
             Regex("""assets/"""),
             Regex("""\.glb\b"""),
-            Regex("""\bSubwayCarAssetCache\b"""),
+            Regex("""\bMetroTrainAssetCache\b"""),
             Regex("""\bMetroAssetCache\b"""),
             Regex("""\bMetroKit\b"""),
             Regex("""Metro\.glb\b"""),

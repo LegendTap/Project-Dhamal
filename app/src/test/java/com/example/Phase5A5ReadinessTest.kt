@@ -75,25 +75,25 @@ class Phase5A5ReadinessTest {
         val stationNorthW = byTag.getValue("station_north_w")
         val stationSouth = byTag.getValue("station_south")
         val platformEdge1 = byTag.getValue("platform_edge_1")
-        val platformEdge5 = byTag.getValue("platform_edge_5")
+        val platformEdge9 = byTag.getValue("platform_edge_9")
 
         // Shifted walls must NOT overlap the train swept volume (including peak sway)
         assertFalse(TransitController.overlapsTrainSweptVolume(eastWallN))
         assertFalse(TransitController.overlapsTrainSweptVolume(eastWallS))
 
-        // Measured X gap: docked train east (-1.775) to cave inner wall (-1.26) = 0.515 m (> 0.48 m player diameter),
-        // worst-case peak sway east clearance = 0.502 m, west clearance = 4.562 m.
+        // Measured X gap: docked R46 train east (-1.8929) to cave inner wall (-1.26) = 0.6329 m (> 0.48 m player diameter),
+        // worst-case peak sway east clearance = 0.6199 m, west clearance = 4.6799 m.
         val dockedClearance = TransitController.computeWallClearanceForPose(0f, 0.0)
-        assertEquals(0.515, dockedClearance.clearanceXEast, 1e-3)
+        assertEquals(0.633, dockedClearance.clearanceXEast, 1e-3)
         assertTrue(dockedClearance.clearanceXEast > playerRadius * 2.0)
         val peakSwayEast = TransitController.computeWallClearanceForPose(TransitController.MAX_SWAY_PEAK_X, -30.0)
         val peakSwayWest = TransitController.computeWallClearanceForPose(-TransitController.MAX_SWAY_PEAK_X, -30.0)
-        assertTrue("Peak sway east clearance (${peakSwayEast.clearanceXEast}) must stay positive", peakSwayEast.clearanceXEast > 0.49)
-        assertTrue("Peak sway west clearance (${peakSwayWest.clearanceXWest}) must stay positive", peakSwayWest.clearanceXWest > 4.5)
+        assertTrue("Peak sway east clearance (${peakSwayEast.clearanceXEast}) must stay positive", peakSwayEast.clearanceXEast > 0.60)
+        assertTrue("Peak sway west clearance (${peakSwayWest.clearanceXWest}) must stay positive", peakSwayWest.clearanceXWest > 4.65)
 
         // Station north/south walls overlap platform edges continuously across x=-1.80..-1.48 sealing off z<-36 and z>36
         assertTrue(stationNorthW.minX <= platformEdge1.minX + 0.03 && stationNorthW.maxX > eastWallN.maxX)
-        assertTrue(stationSouth.minX <= platformEdge5.minX + 0.03 && stationSouth.maxX > eastWallS.maxX)
+        assertTrue(stationSouth.minX <= platformEdge9.minX + 0.03 && stationSouth.maxX > eastWallS.maxX)
         assertTrue(eastWallN.maxZ >= stationNorthW.minZ)
         assertTrue(eastWallS.minZ <= stationSouth.maxZ)
 

@@ -81,7 +81,7 @@ class CorridorAndCaveGeometryTest {
         assertTrue("Service gallery maxX ${gallery.maxX} must stay behind -10.60 curb", gallery.maxX <= TrackCaveDetailBuilder.WEST_CURB_FACE_X)
         assertTrue("Service gallery minX ${gallery.minX} must stay inside -12.20 inner wall", gallery.minX >= -12.22)
 
-        // 3. Siding rails, sleepers, drainage strictly clear of -6.038 peak sway
+        // 3. Siding rails, sleepers, drainage strictly clear of -5.9201 peak sway
         val sidingTags = listOf("siding_rail_west", "siding_rail_east", "west_drainage_strip")
         for (tag in sidingTags) {
             val b = boxByTag.getValue(tag)

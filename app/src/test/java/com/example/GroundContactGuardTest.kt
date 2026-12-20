@@ -140,4 +140,21 @@ class GroundContactGuardTest {
             }
         assertTrue("Stale Metro references found:\n${hits.joinToString("\n")}", hits.isEmpty())
     }
+
+    @Test
+    fun testMetroTrainFloorGangwayAndWheelsMeetSupportPlanesWithinOneCentimeter() {
+        val tol = 0.01
+        val spec = com.example.world.MetroTrainGeometrySpec
+        val station = com.example.world.StationGeometryLayout.buildCentralMetroSpec(spec.DOORWAY_BAYS_Z)
+        val railWest = station.boxes.first { it.tag == "track_rail_west" }
+        val railEast = station.boxes.first { it.tag == "track_rail_east" }
+        val caveFloor = station.boxes.first { it.tag == "cave_floor" }
+
+        assertTrue("Train interior floor must align with y=0.0", abs((spec.ORIGIN_Y + spec.FLOOR_OFFSET_Y) - 0.0) <= tol)
+        val bridge = com.example.world.render.MetroTrainGangwayLayout.buildGangwaySpec()
+        assertTrue("Gangway bridge must align with y=0.0", abs((spec.ORIGIN_Y + bridge.floorTopLocalY) - 0.0) <= tol)
+        assertTrue("West rail top must meet wheel bottom", abs(railWest.maxY - spec.WHEEL_BOTTOM_Y) <= tol)
+        assertTrue("East rail top must meet wheel bottom", abs(railEast.maxY - spec.WHEEL_BOTTOM_Y) <= tol)
+        assertTrue("Rail base must sit flush on lowered cave_floor", abs(railWest.minY - caveFloor.maxY) <= tol)
+    }
 }

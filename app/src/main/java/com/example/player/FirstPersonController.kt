@@ -2,6 +2,7 @@ package com.example.player
 
 import com.example.net.CoordinateFrame
 import com.example.world.AabbCollider
+import com.example.world.MetroTrainGeometrySpec
 import com.example.world.TrainPose
 import com.google.android.filament.Camera
 import kotlin.math.PI
@@ -14,9 +15,9 @@ class FirstPersonController {
     // Authoritative 64-bit world coordinates (1 unit = 1 meter), scalable to 4x4 km with zero float jitter
     var worldX: Double = 1.2
     var worldY: Double = 0.0
-    var worldZ: Double = 3.9
+    var worldZ: Double = 4.2
 
-    var yawRad: Float = 2.95f // Facing Door 3 of the larger 2-car train across the platform gap
+    var yawRad: Float = 3.10f // Facing Bay 5 (3.425..4.986) of the R46 2-car train across the platform gap
     var pitchRad: Float = -0.02f
 
     var currentFrame: CoordinateFrame = CoordinateFrame.WORLD
@@ -74,8 +75,8 @@ class FirstPersonController {
     fun currentTrainSectionLabel(): String {
         if (currentFrame != CoordinateFrame.TRAIN) return "--"
         return when {
-            trainLocalZ < -1.2 -> "CAR 1 [CMD]"
-            trainLocalZ <= 1.2 -> "GANGWAY"
+            trainLocalZ < MetroTrainGeometrySpec.GANGWAY_GAP_MIN_Z -> "CAR 1 [CMD]"
+            trainLocalZ <= MetroTrainGeometrySpec.GANGWAY_GAP_MAX_Z -> "GANGWAY"
             else -> "CAR 2 [AFT]"
         }
     }
@@ -84,8 +85,8 @@ class FirstPersonController {
         currentFrame = CoordinateFrame.WORLD
         worldX = 1.2
         worldY = 0.0
-        worldZ = 3.9
-        yawRad = 2.95f
+        worldZ = 4.2
+        yawRad = 3.10f
         pitchRad = -0.02f
         trainLocalX = 0.0
         trainLocalY = 0.0
@@ -120,8 +121,8 @@ class FirstPersonController {
      */
     fun ensureSafeAboardForTransit(trainPose: TrainPose) {
         if (currentFrame == CoordinateFrame.TRAIN) {
-            if (trainLocalX > 1.35) {
-                trainLocalX = 1.20
+            if (trainLocalX > MetroTrainGeometrySpec.TRAIN_SAFE_MAX_X) {
+                trainLocalX = MetroTrainGeometrySpec.TRAIN_SAFE_MAX_X
             }
             syncWorldFromTrainPose(trainPose)
             return
@@ -129,11 +130,19 @@ class FirstPersonController {
 
         // Convert world position into train-local space and pull inside if standing near the doorway sill
         val (lx, lz, localYaw) = worldToTrainLocal(worldX, worldZ, yawRad, trainPose)
-        if (lx in -1.78..2.65 && lz in -19.0..19.0) {
+        if (lx in -1.78..2.65 &&
+            lz in MetroTrainGeometrySpec.TRAIN_WALK_MIN_Z..MetroTrainGeometrySpec.TRAIN_WALK_MAX_Z
+        ) {
             currentFrame = CoordinateFrame.TRAIN
-            trainLocalX = lx.coerceIn(-1.55, 1.20)
+            trainLocalX = lx.coerceIn(
+                MetroTrainGeometrySpec.TRAIN_SAFE_MIN_X,
+                MetroTrainGeometrySpec.TRAIN_SAFE_MAX_X
+            )
             trainLocalY = 0.0
-            trainLocalZ = lz.coerceIn(-17.3, 18.2)
+            trainLocalZ = lz.coerceIn(
+                MetroTrainGeometrySpec.TRAIN_WALK_MIN_Z,
+                MetroTrainGeometrySpec.TRAIN_WALK_MAX_Z
+            )
             trainLocalYawRad = localYaw
             syncWorldFromTrainPose(trainPose)
         }
@@ -227,7 +236,8 @@ class FirstPersonController {
             // Board seamlessly into TRAIN coordinate space when crossing into the car threshold
             if (canBoardOrExitTrain) {
                 val (lx, lz, localYaw) = worldToTrainLocal(worldX, worldZ, yawRad, trainPose)
-                if (lx in -1.78..1.98 && lz in -19.0..19.0 &&
+                if (lx in -1.78..1.98 &&
+                    lz in MetroTrainGeometrySpec.TRAIN_WALK_MIN_Z..MetroTrainGeometrySpec.TRAIN_WALK_MAX_Z &&
                     !collidesWithAny(lx, lz, TRAIN_PLAYER_RADIUS, trainLocalColliders)
                 ) {
                     currentFrame = CoordinateFrame.TRAIN
@@ -387,7 +397,7 @@ class FirstPersonController {
         private const val BASE_EYE_HEIGHT = 1.44f
         private const val WALK_SPEED = 2.65
         private const val SPRINT_SPEED = 4.95
-        const val PLAYER_RADIUS = 0.24
-        const val TRAIN_PLAYER_RADIUS = 0.22
+        const val PLAYER_RADIUS = MetroTrainGeometrySpec.PLAYER_RADIUS
+        const val TRAIN_PLAYER_RADIUS = MetroTrainGeometrySpec.TRAIN_PLAYER_RADIUS
     }
 }
