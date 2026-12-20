@@ -1,0 +1,185 @@
+package com.example.world.render
+
+import kotlin.math.sqrt
+
+/**
+ * Pure-Kotlin vertex-layout descriptors, tangent-frame math, matte PBR material presets,
+ * and atomic floor-visibility lifecycle policy for Central Metro modular lining.
+ * Zero android.* or Filament imports so JVM tests verify every invariant directly.
+ */
+data class LiningVertexAttributeSpec(
+    val name: String,
+    val bufferSlot: Int,
+    val componentType: String,
+    val components: Int,
+    val offsetBytes: Int,
+    val strideBytes: Int
+)
+
+object MetroLiningVertexLayout {
+    val ATTRIBUTES: List<LiningVertexAttributeSpec> = listOf(
+        LiningVertexAttributeSpec("POSITION", bufferSlot = 0, componentType = "FLOAT3", components = 3, offsetBytes = 0, strideBytes = 12),
+        LiningVertexAttributeSpec("TANGENTS", bufferSlot = 1, componentType = "FLOAT4", components = 4, offsetBytes = 0, strideBytes = 16),
+        LiningVertexAttributeSpec("UV0", bufferSlot = 2, componentType = "FLOAT2", components = 2, offsetBytes = 0, strideBytes = 8)
+    )
+    const val BUFFER_COUNT = 3
+    const val TOTAL_BYTES_PER_VERTEX = 36
+    const val HAS_COLOR_0 = false
+    const val HAS_UV_1 = false
+    const val USES_GLTFIO_UBERSHADER = false
+}
+
+/**
+ * Matte/satin worn metro stone PBR overrides (replaces baked glossy MR maps:
+ * 0.27 floor / 0.165 wall roughness) without editing `metro_floor_wall.glb` or `wall_plain.jpg`.
+ */
+data class MetroLiningMaterialPreset(
+    val roleGroup: String,
+    val metallic: Float,
+    val roughness: Float,
+    val reflectance: Float,
+    val normalScale: Float,
+    val wrapRepeat: Boolean
+)
+
+object MetroLiningMaterialPresets {
+    val FLOOR = MetroLiningMaterialPreset(
+        roleGroup = "PLATFORM_FLOOR",
+        metallic = 0.0f,
+        roughness = 0.80f,
+        reflectance = 0.25f,
+        normalScale = 0.28f,
+        wrapRepeat = false
+    )
+    val WALL_ACCENT = MetroLiningMaterialPreset(
+        roleGroup = "WALL_ACCENT",
+        metallic = 0.0f,
+        roughness = 0.86f,
+        reflectance = 0.22f,
+        normalScale = 0.24f,
+        wrapRepeat = false
+    )
+    val WALL_PLAIN = MetroLiningMaterialPreset(
+        roleGroup = "WALL_PLAIN",
+        metallic = 0.0f,
+        roughness = 0.86f,
+        reflectance = 0.22f,
+        normalScale = 0.0f,
+        wrapRepeat = true
+    )
+
+    /**
+     * ESTIMATE ONLY (RGBA8 + 4/3 mip chain):
+     * - SueloModular baseColor (1024x1024) + normal (1024x1024) = 2 * 5,592,405 B = 11,184,810 B
+     * - ParedesModulares baseColor (512x512) + normal (512x512) = 2 * 1,398,101 B = 2,796,202 B
+     * (Skips glossy MR/AO maps IMG 1 & IMG 4, saving ~6.99 MiB? Exact: 5,592,405 + 1,398,101 = 6,990,506 B ≈ 6.67 MiB!)
+     */
+    const val ESTIMATED_GLB_TEXTURES_GPU_MIPS_BYTES = 13_981_012L
+}
+
+object MetroLiningTangentMath {
+    /**
+     * Converts a right-handed (T, N) frame into a unit Filament TANGENTS quaternion (x, y, z, w)
+     * with matrix columns [T, B, N], where B = normalize(N x T), guaranteeing det([T,B,N]) = +1.
+     */
+    fun frameToTangentQuat(
+        txIn: Float, tyIn: Float, tzIn: Float,
+        nxIn: Float, nyIn: Float, nzIn: Float
+    ): FloatArray {
+        val nLen = sqrt(nxIn * nxIn + nyIn * nyIn + nzIn * nzIn).coerceAtLeast(1e-6f)
+        val nx = nxIn / nLen; val ny = nyIn / nLen; val nz = nzIn / nLen
+
+        // Gram-Schmidt orthogonalize T against N
+        val dotTN = txIn * nx + tyIn * ny + tzIn * nz
+        val ox = txIn - dotTN * nx
+        val oy = tyIn - dotTN * ny
+        val oz = tzIn - dotTN * nz
+        val tLen = sqrt(ox * ox + oy * oy + oz * oz).coerceAtLeast(1e-6f)
+        val tx = ox / tLen; val ty = oy / tLen; val tz = oz / tLen
+
+        val bx = ny * tz - nz * ty
+        val by = nz * tx - nx * tz
+        val bz = nx * ty - ny * tx
+
+        val trace = tx + by + nz
+        val qw: Float; val qx: Float; val qy: Float; val qz: Float
+        when {
+            trace > 0f -> {
+                val s = sqrt(trace + 1f) * 2f
+                qw = 0.25f * s; qx = (bz - ny) / s; qy = (nx - tz) / s; qz = (ty - bx) / s
+            }
+            tx > by && tx > nz -> {
+                val s = sqrt(1f + tx - by - nz) * 2f
+                qw = (bz - ny) / s; qx = 0.25f * s; qy = (bx + ty) / s; qz = (nx + tz) / s
+            }
+            by > nz -> {
+                val s = sqrt(1f + by - tx - nz) * 2f
+                qw = (nx - tz) / s; qx = (bx + ty) / s; qy = 0.25f * s; qz = (ny + bz) / s
+            }
+            else -> {
+                val s = sqrt(1f + nz - tx - by) * 2f
+                qw = (ty - bx) / s; qx = (nx + tz) / s; qy = (ny + bz) / s; qz = 0.25f * s
+            }
+        }
+        val norm = sqrt(qx * qx + qy * qy + qz * qz + qw * qw).coerceAtLeast(1e-6f)
+        return floatArrayOf(qx / norm, qy / norm, qz / norm, qw / norm)
+    }
+}
+
+/**
+ * Atomic visibility invariant preventing a pitch-black floor void on Activity reopen,
+ * Surface recreation, `onTrimMemory` eviction, or Filament `Engine` recreation.
+ */
+data class FloorLiningLifecycleState(
+    val engineGeneration: Long,
+    val builtForEngineGeneration: Long,
+    val liningEnabledPref: Boolean,
+    val status: String,
+    val floorEntityCount: Int,
+    val allEntitiesValidAndInScene: Boolean,
+    val stationHiddenForCruise: Boolean
+) {
+    val isLiningReadyForCurrentEngine: Boolean
+        get() = liningEnabledPref &&
+            status == "OK" &&
+            builtForEngineGeneration == engineGeneration &&
+            floorEntityCount > 0 &&
+            allEntitiesValidAndInScene
+}
+
+data class FloorVisibilityDecision(
+    val showModularLining: Boolean,
+    val showProceduralFloor: Boolean,
+    val requiresRebuild: Boolean
+)
+
+object FloorVisibilityPolicy {
+    fun decide(state: FloorLiningLifecycleState): FloorVisibilityDecision {
+        if (state.stationHiddenForCruise) {
+            return FloorVisibilityDecision(
+                showModularLining = false,
+                showProceduralFloor = false,
+                requiresRebuild = state.liningEnabledPref &&
+                    state.builtForEngineGeneration != state.engineGeneration &&
+                    state.status != "FAILED"
+            )
+        }
+        if (state.isLiningReadyForCurrentEngine) {
+            return FloorVisibilityDecision(
+                showModularLining = true,
+                showProceduralFloor = false,
+                requiresRebuild = false
+            )
+        }
+        val shouldRebuild = state.liningEnabledPref &&
+            state.status != "FAILED" &&
+            (state.builtForEngineGeneration != state.engineGeneration ||
+                state.floorEntityCount == 0 ||
+                !state.allEntitiesValidAndInScene)
+        return FloorVisibilityDecision(
+            showModularLining = false,
+            showProceduralFloor = true,
+            requiresRebuild = shouldRebuild
+        )
+    }
+}

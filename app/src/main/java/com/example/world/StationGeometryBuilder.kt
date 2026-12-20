@@ -52,6 +52,7 @@ internal object StationGeometryBuilder {
         val spec = StationGeometryLayout.buildCentralMetroSpec(doorwayBaysZ)
 
         val concreteBatch = MeshBatchBuilder()
+        val platformCurbBatch = MeshBatchBuilder()
         val floorBatch = MeshBatchBuilder()
         val replaceableFloorBatch = MeshBatchBuilder()
         val replaceableTactileBatch = MeshBatchBuilder()
@@ -79,6 +80,8 @@ internal object StationGeometryBuilder {
                 } else {
                     replaceableTactileBatch.addBox(b.cx, b.cy, b.cz, b.sx, b.sy, b.sz, b.uvScale)
                 }
+            } else if (b.tag == "platform_overhang") {
+                platformCurbBatch.addBox(b.cx, b.cy, b.cz, b.sx, b.sy, b.sz, b.uvScale)
             } else {
                 batchFor(b.material).addBox(b.cx, b.cy, b.cz, b.sx, b.sy, b.sz, b.uvScale)
             }
@@ -93,6 +96,7 @@ internal object StationGeometryBuilder {
         }
 
         addStaticBatch(engine, scene, concreteBatch, materials.concreteInstance, true, outStatics)
+        addStaticBatch(engine, scene, platformCurbBatch, materials.platformCurbInstance, false, outStatics)
         addStaticBatch(engine, scene, floorBatch, materials.concreteFloorInstance, false, outStatics)
         addStaticBatch(engine, scene, tileBatch, materials.tileWallInstance, true, outStatics)
         addStaticBatch(engine, scene, pipeBatch, materials.rustedMetalInstance, true, outStatics)

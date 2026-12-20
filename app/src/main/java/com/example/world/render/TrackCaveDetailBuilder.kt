@@ -72,7 +72,7 @@ object TrackCaveDetailBuilder {
         colliders.add(shutter.toCollider())
         boxes.add(PureBox("BAR_SOUTH_SHUTTER_frame_w", 17.35f, 1.85f, 35.88f, 0.50f, 3.9f, 0.42f, 0.5f, MeshMaterialRole.RAIL_METAL, false))
         boxes.add(PureBox("BAR_SOUTH_SHUTTER_frame_e", 22.65f, 1.85f, 35.88f, 0.50f, 3.9f, 0.42f, 0.5f, MeshMaterialRole.RAIL_METAL, false))
-        signs.add(PureSignAnchor("SOUTH SEALED", 20.0, 4.1, 35.70, PureAxis.Z, false, 0.042f, MeshMaterialRole.SIGNAGE_AMBER, "SOUTH OPEN"))
+        signs.add(PureSignAnchor("SOUTH SEALED", 20.0, 3.92, 35.70, PureAxis.Z, false, 0.032f, MeshMaterialRole.SIGNAGE_AMBER, "SOUTH OPEN"))
 
         // 4. WEST_EXPANSION — BAR_WEST_UNDERPASS_GATE socket at (-12.5, 0.0), y = -6.0 m
         val gate = PureBox(

@@ -296,6 +296,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         camera.setExposure(16.0f, 1.0f / 125.0f, 100.0f)
 
         materialFactory = MaterialFactory(engine)
+        val engineGen = nextEngineGeneration.getAndIncrement()
         worldChunkManager = WorldChunkManager(
             engine = engine,
             scene = scene,
@@ -305,6 +306,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             initialCompletedTransits = bootTransits,
             initialDoorStates = bootDoorStates,
             initialQuality = presetToStreamingQuality(settingsManager.activePreset.value),
+            engineGeneration = engineGen,
             onTransitCommitted = ::handleTransitCommitted
         )
         lightingRig = LightingRig(engine, scene, filamentView)
@@ -330,6 +332,13 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                     if (isEngineDestroyed) return
                     swapChain?.let { engine.destroySwapChain(it) }
                     swapChain = engine.createSwapChain(surface)
+                    if (::surfaceView.isInitialized && ::worldChunkManager.isInitialized) {
+                        surfaceView.post {
+                            if (!isEngineDestroyed) {
+                                hudMetroLining.value = worldChunkManager.ensureMetroLiningReadyForResume()
+                            }
+                        }
+                    }
                 }
 
                 override fun onDetachedFromSurface() {
@@ -561,6 +570,9 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     override fun onResume() {
         super.onResume()
         configureImmersiveFullscreen()
+        if (!isEngineDestroyed && ::worldChunkManager.isInitialized) {
+            hudMetroLining.value = worldChunkManager.ensureMetroLiningReadyForResume()
+        }
         lastFrameNanos = 0L
         audioEngine.start()
         choreographer.postFrameCallback(this)
@@ -916,6 +928,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
 
     companion object {
         private const val TAG = "ProjectUnknown"
+        private val nextEngineGeneration = java.util.concurrent.atomic.AtomicLong(1L)
     }
 }
 

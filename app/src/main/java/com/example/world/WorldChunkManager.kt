@@ -84,6 +84,7 @@ class WorldChunkManager(
     initialStationId: String = "CENTRAL_METRO_STATION",
     initialTier: RenderTier = RenderTier.T1,
     initialQuality: StreamingQuality = StreamingQuality.MEDIUM,
+    private val engineGeneration: Long = 1L,
     private val onTransitCommitted: ((TransitCommitEvent) -> Unit)? = null
 ) {
     val persistentWorldSeed: Long = initialSeed
@@ -122,7 +123,7 @@ class WorldChunkManager(
     private val trainSlidingDoors = ArrayList<Pair<TrainAttachedEntity, Double>>()
     private val passingTunnelLights = ArrayList<WorldRenderEntity>()
     val testModularPreview = com.example.world.render.TestModularPreviewRenderer(engine, scene, assetManager)
-    val metroModularLining = com.example.world.render.MetroModularLiningRenderer(engine, scene, assetManager)
+    val metroModularLining = com.example.world.render.MetroModularLiningRenderer(engine, scene, assetManager, engineGeneration)
     val wrapTelemetry = TransitWrapTelemetry()
     var lastAuthoritativeTrainPose: TrainPose = TrainPose(TRAIN_ORIGIN_X, 0.0, 0.0, 0f, 0.0, 0f, 0f)
         private set
@@ -804,9 +805,16 @@ class WorldChunkManager(
         return metroModularLining.snapshot
     }
 
+    fun ensureMetroLiningReadyForResume(): com.example.world.render.MetroLiningDebugSnapshot {
+        metroModularLining.ensureReadyAndAttached(engineGeneration, stationHiddenForCruise)
+        syncReplaceableFloorAttachment()
+        return metroModularLining.snapshot
+    }
+
     private fun syncReplaceableFloorAttachment() {
-        val showOldFloor = !stationHiddenForCruise && !metroModularLining.isActiveAndLoaded
-        StationGeometryBuilder.setEntitiesAttached(scene, replaceableFloorEntities, showOldFloor)
+        val state = metroModularLining.lifecycleState(engineGeneration, stationHiddenForCruise)
+        val decision = com.example.world.render.FloorVisibilityPolicy.decide(state)
+        StationGeometryBuilder.setEntitiesAttached(scene, replaceableFloorEntities, decision.showProceduralFloor)
     }
 
     private fun createRenderable(mesh: GeneratedMesh, material: MaterialInstance, castShadows: Boolean): Int =

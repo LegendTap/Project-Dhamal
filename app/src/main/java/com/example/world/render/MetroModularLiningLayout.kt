@@ -68,7 +68,7 @@ data class MetroLiningDebugSnapshot(
     val shaVerifyMs: Long = 0L,
     val diskBytes: Int = MetroModularAssetCache.EXPECTED_BYTES + MetroModularLiningLayout.WALL_PLAIN_EXPECTED_BYTES,
     val estimatedGpuMipsBytes: Long =
-        MetroModularAssetCache.ESTIMATED_GPU_MIPS_BYTES + MetroModularLiningLayout.WALL_PLAIN_ESTIMATED_GPU_MIPS_BYTES,
+        MetroLiningMaterialPresets.ESTIMATED_GLB_TEXTURES_GPU_MIPS_BYTES + MetroModularLiningLayout.WALL_PLAIN_ESTIMATED_GPU_MIPS_BYTES,
     val drawCalls: Int = 0,
     val edgeFloorTriangles: Int = 0,
     val plainFloorTriangles: Int = 0,
@@ -126,10 +126,12 @@ object MetroModularLiningLayout {
     const val WALL_HEIGHT_M = 3.0049f * CANONICAL_SCALE      // 3.2053 m
     const val WALL_TOP_Y = WALL_BASE_Y + WALL_HEIGHT_M
     const val WALL_INSET_M = 0.02f                           // flush inside wall face, zero z-fighting
-    const val WALL_U_MIN = 0.0100f
-    const val WALL_U_MAX = 0.5304f
-    const val WALL_V_BOTTOM = 0.6772f
-    const val WALL_V_TOP = 0.9900f
+    // Inset strictly inside clean cream tile border to remove dark vertical seams (u<=0.016, u>=0.516)
+    // and dark-green base strip bleed (v<=0.703) while keeping WALL_ACCENT framing intact.
+    const val WALL_U_MIN = 0.0220f
+    const val WALL_U_MAX = 0.5100f
+    const val WALL_V_BOTTOM = 0.7060f
+    const val WALL_V_TOP = 0.9760f
 
     // Seamless cropped plain wall texture (allowlisted textures/wall_plain.jpg, 0.00% green)
     const val WALL_PLAIN_TEXTURE_PATH = "textures/wall_plain.jpg"

@@ -30,6 +30,7 @@ class MaterialFactory(private val engine: Engine) {
 
     val concreteInstance: MaterialInstance
     val concreteFloorInstance: MaterialInstance
+    val platformCurbInstance: MaterialInstance
     val tileWallInstance: MaterialInstance
     val rustedMetalInstance: MaterialInstance
     val railMetalInstance: MaterialInstance
@@ -289,6 +290,12 @@ class MaterialFactory(private val engine: Engine) {
             brutalistConcreteMaterial.createInstance("ConcreteFloor").apply {
                 setParameter("puddleCoverage", 0.50f)
                 setParameter("tintColor", 0.82f, 0.86f, 0.88f)
+            }
+        )
+        platformCurbInstance = registerInstance(
+            brutalistConcreteMaterial.createInstance("PlatformCurbNeutral").apply {
+                setParameter("puddleCoverage", 0.0f)
+                setParameter("tintColor", 1.55f, 1.54f, 1.48f)
             }
         )
         tileWallInstance = registerInstance(

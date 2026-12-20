@@ -72,14 +72,14 @@ class LightingRig(
         )
         indirectLight = IndirectLight.Builder()
             .irradiance(3, irradianceBands)
-            .intensity(46_000f)
+            .intensity(58_000f)
             .build(engine)
         scene.indirectLight = indirectLight
 
         ambientBounceEntity = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
-            .color(0.58f, 0.72f, 0.78f)
-            .intensity(20_000.0f)
+            .color(0.66f, 0.76f, 0.80f)
+            .intensity(26_000.0f)
             .direction(-0.35f, -0.82f, 0.45f)
             .castShadows(false)
             .build(engine, ambientBounceEntity)
@@ -162,11 +162,11 @@ class LightingRig(
         if (bounceInst != 0) {
             lm.setColor(
                 bounceInst,
-                wM * 0.58f + wF * 0.44f + wB * 0.74f,
-                wM * 0.72f + wF * 0.68f + wB * 0.44f,
-                wM * 0.78f + wF * 0.72f + wB * 0.38f
+                wM * 0.66f + wF * 0.44f + wB * 0.74f,
+                wM * 0.76f + wF * 0.68f + wB * 0.44f,
+                wM * 0.80f + wF * 0.72f + wB * 0.38f
             )
-            lm.setIntensity(bounceInst, wM * 20_000f + wF * 17_000f + wB * 16_500f)
+            lm.setIntensity(bounceInst, wM * 26_000f + wF * 17_000f + wB * 16_500f)
         }
 
         // 1. Smoothed Flashlight Lag + Anomaly Flicker

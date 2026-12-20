@@ -20,10 +20,6 @@ import com.google.android.filament.TextureSampler
 import com.google.android.filament.VertexBuffer
 import com.google.android.filament.android.TextureHelper
 import com.google.android.filament.filamat.MaterialBuilder
-import com.google.android.filament.gltfio.AssetLoader
-import com.google.android.filament.gltfio.FilamentAsset
-import com.google.android.filament.gltfio.ResourceLoader
-import com.google.android.filament.gltfio.UbershaderProvider
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
@@ -32,48 +28,110 @@ import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.sqrt
 
 /**
  * Render-only Central Metro modular lining renderer (`models/metro_floor_wall.glb` + `textures/wall_plain.jpg`).
  *
- * - Loads `metro_floor_wall.glb` ONCE via [MetroModularAssetCache] + Filament `AssetLoader`.
- * - Resolves GLB [MaterialInstance]s strictly by node/mesh/material NAME via [MetroModularRoleCatalog].
- * - Loads allowlisted `textures/wall_plain.jpg` (35,340 B, SHA-256 verified, 0.00% green) once with
- *   `WrapMode.REPEAT` + mipmaps for long [ModularPieceRole.WALL_PLAIN] runs.
- * - Keeps `WALL_ACCENT` strictly at station mouths (east portal, north portal, BAR_SOUTH_SHUTTER).
- * - Excludes `TRACK_BED`, `CEILING`, and `UNKNOWN`. Hides during `CRUISE`, disposes with [Engine].
+ * Hotfix highlights:
+ * - Extracts embedded JPEG `baseColor` + `normal` maps directly from the SHA-256-verified GLB by
+ *   material NAME (`SueloModular`, `ParedesModulares`) via [MetroModularGlbTextureExtractor].
+ *   Replaces `gltfio` `UbershaderProvider` material reuse so custom 3-stream quads (`POSITION`,
+ *   `TANGENTS`, `UV0` — NO `COLOR_0`, NO `UV1`) NEVER sample unbound vertex attributes (eliminating
+ *   neon RGB rainbow striping and pitch-black vertex patches).
+ * - Skips baked glossy `metallicRoughnessTexture` maps (0.27 floor / 0.165 wall) and applies matte/satin
+ *   worn metro stone PBR presets via [MetroLiningMaterialPresets] (~6.67 MiB est. GPU savings).
+ * - Tracks [engineGeneration] and validates `renderableManager.getInstance(e) != 0 && scene.hasEntity(e)`
+ *   so [WorldChunkManager] only hides `station_floor`/`platform_tactile_strip` when lining is genuinely
+ *   built, material-bound, and attached to the *current* Engine & Scene.
  */
 class MetroModularLiningRenderer(
     private val engine: Engine,
     private val scene: Scene,
-    private val assetManager: AssetManager
+    private val assetManager: AssetManager,
+    private val engineGeneration: Long = 1L
 ) {
-    private var materialProvider: UbershaderProvider? = null
-    private var assetLoader: AssetLoader? = null
-    private var resourceLoader: ResourceLoader? = null
-    private var materialSourceAsset: FilamentAsset? = null
+    private val texturesToDestroy = ArrayList<Texture>(6)
+    private var mappedPbrMaterial: Material? = null
+    private var floorMaterialInstance: MaterialInstance? = null
+    private var wallAccentMaterialInstance: MaterialInstance? = null
 
     private var wallPlainMaterial: Material? = null
     private var wallPlainMaterialInstance: MaterialInstance? = null
-    private var wallPlainTexture: Texture? = null
 
+    private val floorEntities = ArrayList<WorldRenderEntity>(8)
+    private val wallEntities = ArrayList<WorldRenderEntity>(16)
     private val liningEntities = ArrayList<WorldRenderEntity>(24)
     private val matrixScratch = FloatArray(16)
 
     var snapshot: MetroLiningDebugSnapshot = MetroLiningDebugSnapshot(enabled = true)
         private set
 
+    private var builtForEngineGeneration: Long = -1L
     private var liningEnabled: Boolean = true
     private var hiddenForCruise: Boolean = false
     private var attached: Boolean = false
     private var loadAttempted: Boolean = false
 
     val isActiveAndLoaded: Boolean
-        get() = liningEnabled && snapshot.status == "OK" && liningEntities.isNotEmpty()
+        get() = lifecycleState(engineGeneration, hiddenForCruise).isLiningReadyForCurrentEngine
+
+    fun lifecycleState(expectedGeneration: Long, stationHiddenForCruise: Boolean): FloorLiningLifecycleState {
+        val allValid = floorEntities.isNotEmpty() &&
+            floorMaterialInstance != null &&
+            floorEntities.all { item ->
+                engine.renderableManager.getInstance(item.entity) != 0 &&
+                    (stationHiddenForCruise || scene.hasEntity(item.entity))
+            }
+        return FloorLiningLifecycleState(
+            engineGeneration = expectedGeneration,
+            builtForEngineGeneration = builtForEngineGeneration,
+            liningEnabledPref = liningEnabled,
+            status = snapshot.status,
+            floorEntityCount = floorEntities.size,
+            allEntitiesValidAndInScene = allValid,
+            stationHiddenForCruise = stationHiddenForCruise
+        )
+    }
 
     fun initializeOnce(initiallyVisible: Boolean): Boolean {
-        if (loadAttempted) return snapshot.status == "OK"
+        if (loadAttempted && builtForEngineGeneration == engineGeneration && snapshot.status == "OK") {
+            hiddenForCruise = !initiallyVisible
+            syncAttachment()
+            return isActiveAndLoaded
+        }
+        return buildAndAttachForCurrentEngine(initiallyVisible)
+    }
+
+    /**
+     * Reconciles lining state on Activity reopen, resume, Surface recreate, or Engine-generation change.
+     * Re-reads from disk if `onTrimMemory` evicted the buffer; restores procedural floor on any failure.
+     */
+    fun ensureReadyAndAttached(expectedGeneration: Long, stationHiddenForCruise: Boolean): Boolean {
+        hiddenForCruise = stationHiddenForCruise
+        if (!liningEnabled) {
+            syncAttachment()
+            return false
+        }
+        val decision = FloorVisibilityPolicy.decide(lifecycleState(expectedGeneration, stationHiddenForCruise))
+        if (decision.requiresRebuild) {
+            Log.i(TAG, "Rebuilding modular lining for engineGen=$expectedGeneration (built=$builtForEngineGeneration, entities=${floorEntities.size})")
+            destroyEntitiesAndMaterialsOnly()
+            loadAttempted = false
+            return buildAndAttachForCurrentEngine(initiallyVisible = !stationHiddenForCruise)
+        }
+        // Re-assert attachment for any entity silently dropped by Scene/Engine transitions
+        if (!stationHiddenForCruise && snapshot.status == "OK" && builtForEngineGeneration == engineGeneration) {
+            for (item in liningEntities) {
+                if (engine.renderableManager.getInstance(item.entity) != 0 && !scene.hasEntity(item.entity)) {
+                    scene.addEntity(item.entity)
+                }
+            }
+            attached = floorEntities.isNotEmpty() && floorEntities.all { scene.hasEntity(it.entity) }
+        }
+        return isActiveAndLoaded
+    }
+
+    private fun buildAndAttachForCurrentEngine(initiallyVisible: Boolean): Boolean {
         loadAttempted = true
         val startNs = System.nanoTime()
 
@@ -81,68 +139,37 @@ class MetroModularLiningRenderer(
             val buffer = MetroModularAssetCache.getOrLoad(assetManager)
                 ?: error(MetroModularAssetCache.lastError ?: "Missing ${MetroModularAssetCache.ASSET_PATH}")
 
-            val provider = UbershaderProvider(engine)
-            val loader = AssetLoader(engine, provider, EntityManager.get())
-            val resLoader = ResourceLoader(engine)
-            val asset = loader.createAsset(buffer) ?: run {
-                resLoader.destroy()
-                loader.destroy()
-                provider.destroy()
-                error("gltfio createAsset returned null for ${MetroModularAssetCache.ASSET_PATH}")
-            }
-            resLoader.loadResources(asset)
-            asset.releaseSourceData()
+            val floorTexBytes = MetroModularGlbTextureExtractor.extractByMaterialName(
+                buffer, MetroModularRoleCatalog.KEY_PLATFORM_FLOOR
+            )
+            val wallAccentTexBytes = MetroModularGlbTextureExtractor.extractByMaterialName(
+                buffer, MetroModularRoleCatalog.KEY_WALL_TILE_MAT
+            )
 
-            // Resolve materials STRICTLY by node/mesh/material name (never by index).
-            val rm = engine.renderableManager
-            var floorMat: MaterialInstance? = null
-            var wallAccentMat: MaterialInstance? = null
+            MaterialBuilder.init()
+            val pbrMat = compileMappedPbrMaterial()
+            mappedPbrMaterial = pbrMat
+
+            val floorMat = createMappedInstance(
+                material = pbrMat,
+                name = "MetroFloorMattePbr",
+                texBytes = floorTexBytes,
+                preset = MetroLiningMaterialPresets.FLOOR
+            )
+            floorMaterialInstance = floorMat
+
+            val wallAccentMat = createMappedInstance(
+                material = pbrMat,
+                name = "MetroWallAccentMattePbr",
+                texBytes = wallAccentTexBytes,
+                preset = MetroLiningMaterialPresets.WALL_ACCENT
+            )
+            wallAccentMaterialInstance = wallAccentMat
+
             val usedRoles = LinkedHashSet<ModularPieceRole>()
-
-            for (entity in asset.entities) {
-                val ri = rm.getInstance(entity)
-                if (ri == 0) continue
-                val entityName = asset.getName(entity)
-                val primCount = rm.getPrimitiveCount(ri)
-                for (p in 0 until primCount) {
-                    val matInst = rm.getMaterialInstanceAt(ri, p) ?: continue
-                    val role = MetroModularRoleCatalog.resolveRole(
-                        nodeName = entityName,
-                        meshName = entityName,
-                        materialName = matInst.name
-                    )
-                    if (!MetroModularRoleCatalog.isAllowedInGameplay(role)) {
-                        Log.i(TAG, "Skipping non-gameplay modular role=$role entity='$entityName' mat='${matInst.name}'")
-                        continue
-                    }
-                    when (role) {
-                        ModularPieceRole.PLATFORM_EDGE_FLOOR -> if (floorMat == null) {
-                            floorMat = matInst
-                            usedRoles.add(ModularPieceRole.PLATFORM_EDGE_FLOOR)
-                            usedRoles.add(ModularPieceRole.PLAIN_FLOOR)
-                        }
-                        ModularPieceRole.WALL_ACCENT -> if (wallAccentMat == null) {
-                            wallAccentMat = matInst
-                            usedRoles.add(ModularPieceRole.WALL_ACCENT)
-                        }
-                        else -> Unit
-                    }
-                }
-            }
-
-            if (floorMat == null) {
-                loader.destroyAsset(asset)
-                resLoader.destroy()
-                loader.destroy()
-                provider.destroy()
-                error("Floor material (SueloModular) not found by name in ${MetroModularAssetCache.ASSET_PATH}")
-            }
-
-            materialProvider = provider
-            assetLoader = loader
-            resourceLoader = resLoader
-            materialSourceAsset = asset
-
+            usedRoles.add(ModularPieceRole.PLATFORM_EDGE_FLOOR)
+            usedRoles.add(ModularPieceRole.PLAIN_FLOOR)
+            usedRoles.add(ModularPieceRole.WALL_ACCENT)
             val cellSet = LinkedHashSet<Int>()
 
             // Stage 1: PLATFORM_EDGE_FLOOR + PLAIN_FLOOR batched per 16 m cell.
@@ -156,26 +183,26 @@ class MetroModularLiningRenderer(
             for ((cellIdx, quads) in combinedFloorByCell.toSortedMap()) {
                 if (quads.isEmpty()) continue
                 cellSet.add(cellIdx)
-                addLiningEntity(uploadQuads(quads), floorMat, castShadows = false, receiveShadows = true)
+                val ent = addLiningEntity(uploadQuads(quads), floorMat, castShadows = false, receiveShadows = true)
+                floorEntities.add(ent)
+            }
+            if (floorEntities.isEmpty()) {
+                error("No floor lining entities generated")
             }
 
-            // Stage 2A: WALL_ACCENT strictly on station mouths.
+            // Stage 2A: WALL_ACCENT strictly on 6 station mouths.
             var wallAccentTris = 0
-            if (wallAccentMat != null) {
-                val accentByCell = MetroModularLiningLayout.buildWallAccentQuads().groupBy { it.cellZIndex }
-                for ((cellIdx, quads) in accentByCell.toSortedMap()) {
-                    if (quads.isEmpty()) continue
-                    cellSet.add(cellIdx)
-                    wallAccentTris += quads.size * 2
-                    addLiningEntity(uploadQuads(quads), wallAccentMat, castShadows = false, receiveShadows = true)
-                }
-            } else {
-                Log.w(TAG, "WALL_ACCENT material (ParedesModulares) missing by name; skipping mouth accents.")
+            val accentByCell = MetroModularLiningLayout.buildWallAccentQuads().groupBy { it.cellZIndex }
+            for ((cellIdx, quads) in accentByCell.toSortedMap()) {
+                if (quads.isEmpty()) continue
+                cellSet.add(cellIdx)
+                wallAccentTris += quads.size * 2
+                wallEntities.add(addLiningEntity(uploadQuads(quads), wallAccentMat, castShadows = false, receiveShadows = true))
             }
 
             // Stage 2B: WALL_PLAIN long runs using allowlisted seamless textures/wall_plain.jpg.
             var wallPlainTris = 0
-            var estGpuBytes = MetroModularAssetCache.ESTIMATED_GPU_MIPS_BYTES
+            var estGpuBytes = MetroLiningMaterialPresets.ESTIMATED_GLB_TEXTURES_GPU_MIPS_BYTES
             var totalDiskBytes = MetroModularAssetCache.cachedBytes
             val plainWallMat = loadWallPlainMaterial()
             if (plainWallMat != null) {
@@ -187,14 +214,24 @@ class MetroModularLiningRenderer(
                     if (quads.isEmpty()) continue
                     cellSet.add(cellIdx)
                     wallPlainTris += quads.size * 2
-                    addLiningEntity(uploadQuads(quads), plainWallMat, castShadows = false, receiveShadows = true)
+                    wallEntities.add(addLiningEntity(uploadQuads(quads), plainWallMat, castShadows = false, receiveShadows = true))
                 }
             }
 
-            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            builtForEngineGeneration = engineGeneration
             hiddenForCruise = !initiallyVisible
+            attached = false // force clean attach pass
             syncAttachment()
 
+            // Verify atomic post-condition before reporting OK
+            val okAttached = !initiallyVisible || floorEntities.all {
+                engine.renderableManager.getInstance(it.entity) != 0 && scene.hasEntity(it.entity)
+            }
+            if (!okAttached) {
+                error("Floor lining entities failed Scene attachment verification")
+            }
+
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
             snapshot = MetroLiningDebugSnapshot(
                 enabled = liningEnabled,
                 status = "OK",
@@ -215,17 +252,19 @@ class MetroModularLiningRenderer(
             )
             Log.i(
                 TAG,
-                "Loaded modular lining OK in ${elapsedMs}ms | draws=${liningEntities.size} " +
+                "Loaded matte PBR modular lining OK in ${elapsedMs}ms | gen=$engineGeneration draws=${liningEntities.size} " +
                     "edgeF=$edgeFloorTris plainF=$plainFloorTris wallA=$wallAccentTris wallP=$wallPlainTris " +
-                    "cells=${cellSet.size} roles=$usedRoles"
+                    "cells=${cellSet.size} estGpu=${estGpuBytes / (1024 * 1024)}MiB"
             )
             true
         }.getOrElse { err ->
             val msg = err.message ?: err.javaClass.simpleName
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            destroyEntitiesAndMaterialsOnly()
             liningEnabled = false
+            builtForEngineGeneration = -1L
             hiddenForCruise = true
-            syncAttachment()
+            attached = false
             snapshot = MetroLiningDebugSnapshot(
                 enabled = false,
                 status = "FAILED",
@@ -244,9 +283,123 @@ class MetroModularLiningRenderer(
                 excludedRoles = listOf(ModularPieceRole.TRACK_BED, ModularPieceRole.CEILING),
                 error = msg
             )
-            Log.e(TAG, "Failed initializing modular lining, defaulting OFF: $msg", err)
+            Log.e(TAG, "Failed initializing modular lining, restoring procedural floor: $msg", err)
             false
         }
+    }
+
+    private fun compileMappedPbrMaterial(): Material {
+        val targetApi = when (engine.backend) {
+            Engine.Backend.VULKAN -> MaterialBuilder.TargetApi.VULKAN
+            else -> MaterialBuilder.TargetApi.OPENGL
+        }
+        val pkg = MaterialBuilder()
+            .name("MetroLiningTexturedPbr")
+            .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
+            .shading(MaterialBuilder.Shading.LIT)
+            .platform(MaterialBuilder.Platform.MOBILE)
+            .targetApi(targetApi)
+            .optimization(MaterialBuilder.Optimization.NONE)
+            .require(MaterialBuilder.VertexAttribute.UV0)
+            .samplerParameter(
+                MaterialBuilder.SamplerType.SAMPLER_2D,
+                MaterialBuilder.SamplerFormat.FLOAT,
+                MaterialBuilder.ParameterPrecision.DEFAULT,
+                "albedoMap"
+            )
+            .samplerParameter(
+                MaterialBuilder.SamplerType.SAMPLER_2D,
+                MaterialBuilder.SamplerFormat.FLOAT,
+                MaterialBuilder.ParameterPrecision.DEFAULT,
+                "normalMap"
+            )
+            .uniformParameter(MaterialBuilder.UniformType.FLOAT, "roughnessVal")
+            .uniformParameter(MaterialBuilder.UniformType.FLOAT, "reflectanceVal")
+            .uniformParameter(MaterialBuilder.UniformType.FLOAT, "normalScale")
+            .material(
+                """
+                void material(inout MaterialInputs material) {
+                    vec2 uv = getUV0();
+                    vec3 n = texture(materialParams_normalMap, uv).xyz * 2.0 - 1.0;
+                    n.xy *= clamp(materialParams.normalScale, 0.0, 1.0);
+                    material.normal = normalize(n);
+                    prepareMaterial(material);
+                    vec3 col = texture(materialParams_albedoMap, uv).rgb;
+                    material.baseColor = vec4(col, 1.0);
+                    material.metallic = 0.0;
+                    material.roughness = clamp(materialParams.roughnessVal, 0.08, 0.98);
+                    material.reflectance = clamp(materialParams.reflectanceVal, 0.05, 0.95);
+                }
+                """.trimIndent()
+            )
+            .build()
+        check(pkg.isValid) { "Failed compiling MetroLiningTexturedPbr material" }
+        return Material.Builder().payload(pkg.buffer, pkg.buffer.remaining()).build(engine)
+    }
+
+    private fun createMappedInstance(
+        material: Material,
+        name: String,
+        texBytes: ExtractedGlbMaterialTextures,
+        preset: MetroLiningMaterialPreset
+    ): MaterialInstance {
+        val albedoTex = uploadJpegTexture(texBytes.baseColorJpeg, srgb = true)
+        val normalTex = texBytes.normalJpeg?.let { uploadJpegTexture(it, srgb = false) }
+            ?: uploadFlatNormalTexture()
+
+        val wrap = if (preset.wrapRepeat) TextureSampler.WrapMode.REPEAT else TextureSampler.WrapMode.CLAMP_TO_EDGE
+        val sampler = TextureSampler(
+            TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR,
+            TextureSampler.MagFilter.LINEAR,
+            wrap
+        )
+        return material.createInstance(name).apply {
+            setParameter("albedoMap", albedoTex, sampler)
+            setParameter("normalMap", normalTex, sampler)
+            setParameter("roughnessVal", preset.roughness)
+            setParameter("reflectanceVal", preset.reflectance)
+            setParameter("normalScale", preset.normalScale)
+        }
+    }
+
+    private fun uploadJpegTexture(bytes: ByteArray, srgb: Boolean): Texture {
+        val opts = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inScaled = false
+        }
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            ?: error("BitmapFactory failed decoding embedded JPEG (${bytes.size} B)")
+        val maxDim = max(bitmap.width, bitmap.height)
+        val mipLevels = (floor(ln(maxDim.toDouble()) / ln(2.0)).toInt() + 1).coerceAtLeast(1)
+        val format = if (srgb) Texture.InternalFormat.SRGB8_A8 else Texture.InternalFormat.RGBA8
+
+        val tex = Texture.Builder()
+            .width(bitmap.width)
+            .height(bitmap.height)
+            .levels(mipLevels)
+            .sampler(Texture.Sampler.SAMPLER_2D)
+            .format(format)
+            .build(engine)
+        TextureHelper.setBitmap(engine, tex, 0, bitmap)
+        tex.generateMipmaps(engine)
+        bitmap.recycle()
+        texturesToDestroy.add(tex)
+        return tex
+    }
+
+    private fun uploadFlatNormalTexture(): Texture {
+        val buf = ByteBuffer.allocateDirect(4).apply {
+            put(128.toByte()).put(128.toByte()).put(255.toByte()).put(255.toByte())
+            flip()
+        }
+        val tex = Texture.Builder()
+            .width(1).height(1).levels(1)
+            .sampler(Texture.Sampler.SAMPLER_2D)
+            .format(Texture.InternalFormat.RGBA8)
+            .build(engine)
+        tex.setImage(engine, 0, Texture.PixelBufferDescriptor(buf, Texture.Format.RGBA, Texture.Type.UBYTE))
+        texturesToDestroy.add(tex)
+        return tex
     }
 
     private fun loadWallPlainMaterial(): MaterialInstance? = runCatching {
@@ -261,26 +414,8 @@ class MetroModularLiningRenderer(
             error("wall_plain.jpg SHA-256 mismatch: got=$sha")
         }
 
-        val opts = BitmapFactory.Options().apply {
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-            inScaled = false
-        }
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-            ?: error("BitmapFactory failed decoding ${MetroModularLiningLayout.WALL_PLAIN_TEXTURE_PATH}")
-        val maxDim = max(bitmap.width, bitmap.height)
-        val mipLevels = (floor(ln(maxDim.toDouble()) / ln(2.0)).toInt() + 1).coerceAtLeast(1)
-
-        val tex = Texture.Builder()
-            .width(bitmap.width)
-            .height(bitmap.height)
-            .levels(mipLevels)
-            .sampler(Texture.Sampler.SAMPLER_2D)
-            .format(Texture.InternalFormat.SRGB8_A8)
-            .build(engine)
-        TextureHelper.setBitmap(engine, tex, 0, bitmap)
-        tex.generateMipmaps(engine)
-        bitmap.recycle()
-
+        val tex = uploadJpegTexture(bytes, srgb = true)
+        val preset = MetroLiningMaterialPresets.WALL_PLAIN
         val targetApi = when (engine.backend) {
             Engine.Backend.VULKAN -> MaterialBuilder.TargetApi.VULKAN
             else -> MaterialBuilder.TargetApi.OPENGL
@@ -306,8 +441,8 @@ class MetroModularLiningRenderer(
                     vec3 col = texture(materialParams_albedoMap, getUV0()).rgb;
                     material.baseColor = vec4(col, 1.0);
                     material.metallic = 0.0;
-                    material.roughness = 0.72;
-                    material.reflectance = 0.35;
+                    material.roughness = ${preset.roughness};
+                    material.reflectance = ${preset.reflectance};
                 }
                 """.trimIndent()
             )
@@ -315,7 +450,7 @@ class MetroModularLiningRenderer(
         check(pkg.isValid) { "Failed compiling WallPlainSeamless material" }
 
         val mat = Material.Builder().payload(pkg.buffer, pkg.buffer.remaining()).build(engine)
-        val inst = mat.createInstance()
+        val inst = mat.createInstance("WallPlainSeamlessInst")
         val sampler = TextureSampler(
             TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR,
             TextureSampler.MagFilter.LINEAR,
@@ -323,7 +458,6 @@ class MetroModularLiningRenderer(
         )
         inst.setParameter("albedoMap", tex, sampler)
 
-        wallPlainTexture = tex
         wallPlainMaterial = mat
         wallPlainMaterialInstance = inst
         inst
@@ -333,15 +467,14 @@ class MetroModularLiningRenderer(
     }
 
     fun setLiningEnabled(enabled: Boolean): Boolean {
-        if (enabled && snapshot.status != "OK") {
-            liningEnabled = false
-            snapshot = snapshot.copy(enabled = false)
-            syncAttachment()
-            return false
-        }
         liningEnabled = enabled
-        snapshot = snapshot.copy(enabled = enabled)
-        syncAttachment()
+        if (enabled && (builtForEngineGeneration != engineGeneration || snapshot.status != "OK")) {
+            loadAttempted = false
+            buildAndAttachForCurrentEngine(initiallyVisible = !hiddenForCruise)
+        } else {
+            syncAttachment()
+        }
+        snapshot = snapshot.copy(enabled = liningEnabled && snapshot.status == "OK")
         return isActiveAndLoaded
     }
 
@@ -370,12 +503,19 @@ class MetroModularLiningRenderer(
     }
 
     private fun syncAttachment() {
-        val shouldAttach = liningEnabled && !hiddenForCruise && snapshot.status == "OK" && liningEntities.isNotEmpty()
-        if (attached == shouldAttach) return
-        attached = shouldAttach
+        val shouldAttach = liningEnabled &&
+            !hiddenForCruise &&
+            snapshot.status == "OK" &&
+            builtForEngineGeneration == engineGeneration &&
+            floorEntities.isNotEmpty()
         for (item in liningEntities) {
-            if (shouldAttach) scene.addEntity(item.entity) else scene.remove(item.entity)
+            if (shouldAttach) {
+                if (!scene.hasEntity(item.entity)) scene.addEntity(item.entity)
+            } else {
+                if (scene.hasEntity(item.entity)) scene.remove(item.entity)
+            }
         }
+        attached = shouldAttach && floorEntities.all { scene.hasEntity(it.entity) }
     }
 
     private fun addLiningEntity(
@@ -383,7 +523,7 @@ class MetroModularLiningRenderer(
         material: MaterialInstance,
         castShadows: Boolean,
         receiveShadows: Boolean
-    ) {
+    ): WorldRenderEntity {
         val entity = EntityManager.get().create()
         RenderableManager.Builder(1)
             .boundingBox(mesh.boundingBox)
@@ -392,7 +532,9 @@ class MetroModularLiningRenderer(
             .castShadows(castShadows)
             .receiveShadows(receiveShadows)
             .build(engine, entity)
-        liningEntities.add(WorldRenderEntity(entity, mesh, 0.0, 0.0, 0.0, castShadows))
+        val item = WorldRenderEntity(entity, mesh, 0.0, 0.0, 0.0, castShadows)
+        liningEntities.add(item)
+        return item
     }
 
     private fun uploadQuads(quads: List<LiningQuadSpec>): GeneratedMesh {
@@ -412,7 +554,7 @@ class MetroModularLiningRenderer(
         var maxZ = Float.NEGATIVE_INFINITY
 
         quads.forEachIndexed { qi, q ->
-            val quat = frameToTangentQuat(q.tx, q.ty, q.tz, q.nx, q.ny, q.nz)
+            val quat = MetroLiningTangentMath.frameToTangentQuat(q.tx, q.ty, q.tz, q.nx, q.ny, q.nz)
             fun pushVert(x: Float, y: Float, z: Float, u: Float, v: Float) {
                 posBuf.put(x).put(y).put(z)
                 tanBuf.put(quat[0]).put(quat[1]).put(quat[2]).put(quat[3])
@@ -432,9 +574,10 @@ class MetroModularLiningRenderer(
         }
         posBuf.flip(); tanBuf.flip(); uvBuf.flip(); idxBuf.flip()
 
+        // Exact 3-stream layout matching MetroLiningVertexLayout (NO COLOR_0, NO UV1).
         val vb = VertexBuffer.Builder()
             .vertexCount(vertCount)
-            .bufferCount(3)
+            .bufferCount(MetroLiningVertexLayout.BUFFER_COUNT)
             .attribute(VertexBuffer.VertexAttribute.POSITION, 0, VertexBuffer.AttributeType.FLOAT3, 0, 12)
             .attribute(VertexBuffer.VertexAttribute.TANGENTS, 1, VertexBuffer.AttributeType.FLOAT4, 0, 16)
             .attribute(VertexBuffer.VertexAttribute.UV0, 2, VertexBuffer.AttributeType.FLOAT2, 0, 8)
@@ -458,62 +601,34 @@ class MetroModularLiningRenderer(
         return GeneratedMesh(vb, ib, idxCount, Box(cx, cy, cz, hx, hy, hz))
     }
 
-    private fun frameToTangentQuat(
-        txIn: Float, tyIn: Float, tzIn: Float,
-        nxIn: Float, nyIn: Float, nzIn: Float
-    ): FloatArray {
-        val nLen = sqrt(nxIn * nxIn + nyIn * nyIn + nzIn * nzIn).coerceAtLeast(1e-6f)
-        val nx = nxIn / nLen; val ny = nyIn / nLen; val nz = nzIn / nLen
-        val tLen = sqrt(txIn * txIn + tyIn * tyIn + tzIn * tzIn).coerceAtLeast(1e-6f)
-        val tx = txIn / tLen; val ty = tyIn / tLen; val tz = tzIn / tLen
-        val bx = ny * tz - nz * ty
-        val by = nz * tx - nx * tz
-        val bz = nx * ty - ny * tx
-
-        val trace = tx + by + nz
-        val qw: Float; val qx: Float; val qy: Float; val qz: Float
-        when {
-            trace > 0f -> {
-                val s = sqrt(trace + 1f) * 2f
-                qw = 0.25f * s; qx = (bz - ny) / s; qy = (nx - tz) / s; qz = (ty - bx) / s
-            }
-            tx > by && tx > nz -> {
-                val s = sqrt(1f + tx - by - nz) * 2f
-                qw = (bz - ny) / s; qx = 0.25f * s; qy = (bx + ty) / s; qz = (nx + tz) / s
-            }
-            by > nz -> {
-                val s = sqrt(1f + by - tx - nz) * 2f
-                qw = (nx - tz) / s; qx = (bx + ty) / s; qy = 0.25f * s; qz = (ny + bz) / s
-            }
-            else -> {
-                val s = sqrt(1f + nz - tx - by) * 2f
-                qw = (ty - bx) / s; qx = (nx + tz) / s; qy = (ny + bz) / s; qz = 0.25f * s
-            }
-        }
-        val norm = sqrt(qx * qx + qy * qy + qz * qz + qw * qw).coerceAtLeast(1e-6f)
-        return floatArrayOf(qx / norm, qy / norm, qz / norm, qw / norm)
-    }
-
-    fun destroy() {
+    private fun destroyEntitiesAndMaterialsOnly() {
         for (item in liningEntities) {
-            scene.remove(item.entity)
+            if (scene.hasEntity(item.entity)) scene.remove(item.entity)
             engine.destroyEntity(item.entity)
             EntityManager.get().destroy(item.entity)
             item.mesh.destroy(engine)
         }
         liningEntities.clear()
+        floorEntities.clear()
+        wallEntities.clear()
         attached = false
+        floorMaterialInstance?.let { engine.destroyMaterialInstance(it) }
+        floorMaterialInstance = null
+        wallAccentMaterialInstance?.let { engine.destroyMaterialInstance(it) }
+        wallAccentMaterialInstance = null
+        mappedPbrMaterial?.let { engine.destroyMaterial(it) }
+        mappedPbrMaterial = null
         wallPlainMaterialInstance?.let { engine.destroyMaterialInstance(it) }
         wallPlainMaterialInstance = null
         wallPlainMaterial?.let { engine.destroyMaterial(it) }
         wallPlainMaterial = null
-        wallPlainTexture?.let { engine.destroyTexture(it) }
-        wallPlainTexture = null
-        materialSourceAsset?.let { assetLoader?.destroyAsset(it) }
-        materialSourceAsset = null
-        resourceLoader?.destroy(); resourceLoader = null
-        assetLoader?.destroy(); assetLoader = null
-        materialProvider?.destroy(); materialProvider = null
+        for (tex in texturesToDestroy) engine.destroyTexture(tex)
+        texturesToDestroy.clear()
+    }
+
+    fun destroy() {
+        destroyEntitiesAndMaterialsOnly()
+        builtForEngineGeneration = -1L
     }
 
     companion object {
