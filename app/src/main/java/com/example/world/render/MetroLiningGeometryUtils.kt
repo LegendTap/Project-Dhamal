@@ -256,3 +256,79 @@ object MetroLiningTextureSpecs {
     )
 }
 
+/**
+ * Pure-Kotlin attachment gating and post-attach verification policy.
+ * Separates build-phase attachment (before `snapshot.status` is promoted to `"OK"`)
+ * from steady-state synchronization (which strictly requires `status == "OK"`).
+ */
+data class LiningAttachmentCheckInput(
+    val expectedEngineGeneration: Long,
+    val builtForEngineGeneration: Long,
+    val liningEnabled: Boolean,
+    val hiddenForCruise: Boolean,
+    val initiallyVisible: Boolean,
+    val status: String,
+    val floorEntityCount: Int,
+    val floorHasRenderableCount: Int,
+    val floorInSceneCount: Int,
+    val attached: Boolean,
+    val isBuildPhaseAttach: Boolean
+)
+
+data class LiningAttachmentCheckResult(
+    val shouldAttach: Boolean,
+    val verified: Boolean,
+    val diagnosticMessage: String
+)
+
+object MetroLiningAttachmentPolicy {
+    fun shouldAttach(
+        liningEnabled: Boolean,
+        hiddenForCruise: Boolean,
+        builtForEngineGeneration: Long,
+        expectedEngineGeneration: Long,
+        floorEntityCount: Int,
+        status: String,
+        isBuildPhaseAttach: Boolean
+    ): Boolean {
+        val statusAllowsAttach = isBuildPhaseAttach || status == "OK"
+        return liningEnabled &&
+            !hiddenForCruise &&
+            statusAllowsAttach &&
+            builtForEngineGeneration == expectedEngineGeneration &&
+            floorEntityCount > 0
+    }
+
+    fun verify(input: LiningAttachmentCheckInput): LiningAttachmentCheckResult {
+        val wantAttach = shouldAttach(
+            liningEnabled = input.liningEnabled,
+            hiddenForCruise = input.hiddenForCruise,
+            builtForEngineGeneration = input.builtForEngineGeneration,
+            expectedEngineGeneration = input.expectedEngineGeneration,
+            floorEntityCount = input.floorEntityCount,
+            status = input.status,
+            isBuildPhaseAttach = input.isBuildPhaseAttach
+        )
+        val genOk = input.builtForEngineGeneration == input.expectedEngineGeneration
+        val nonEmpty = input.floorEntityCount > 0
+        val allHaveRm = nonEmpty && input.floorHasRenderableCount == input.floorEntityCount
+        val sceneOk = !input.initiallyVisible ||
+            (nonEmpty && input.floorInSceneCount == input.floorEntityCount && input.attached)
+        val verified = genOk && nonEmpty && allHaveRm && sceneOk
+        val msg = if (verified) {
+            "OK"
+        } else {
+            "Floor attach verify failed: gen=${input.builtForEngineGeneration}/${input.expectedEngineGeneration} " +
+                "inScene=${input.floorInSceneCount}/${input.floorEntityCount} " +
+                "hasRm=${input.floorHasRenderableCount}/${input.floorEntityCount} " +
+                "attached=${input.attached} cruiseHidden=${input.hiddenForCruise}"
+        }
+        return LiningAttachmentCheckResult(
+            shouldAttach = wantAttach,
+            verified = verified,
+            diagnosticMessage = msg
+        )
+    }
+}
+
+

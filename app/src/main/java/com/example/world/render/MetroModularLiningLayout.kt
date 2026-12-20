@@ -75,6 +75,8 @@ data class MetroLiningDebugSnapshot(
     val wallAccentTriangles: Int = 0,
     val wallPlainTriangles: Int = 0,
     val cellCount: Int = 0,
+    val mipsOkCount: Int = 0,
+    val mipsTotalCount: Int = 0,
     val usedRoles: List<ModularPieceRole> = emptyList(),
     val excludedRoles: List<ModularPieceRole> = listOf(ModularPieceRole.TRACK_BED, ModularPieceRole.CEILING),
     val error: String? = null

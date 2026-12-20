@@ -6,8 +6,11 @@ import com.example.world.WorldChunkManager
 import com.example.world.render.FilamentTextureUsageFlags
 import com.example.world.render.FloorLiningLifecycleState
 import com.example.world.render.FloorVisibilityPolicy
+import com.example.world.render.LiningAttachmentCheckInput
 import com.example.world.render.LiningInternalFormat
 import com.example.world.render.LiningWrapMode
+import com.example.world.render.MetroLiningAttachmentPolicy
+import com.example.world.render.MetroLiningDebugSnapshot
 import com.example.world.render.MetroLiningMaterialPresets
 import com.example.world.render.MetroLiningTangentMath
 import com.example.world.render.MetroLiningTextureSpecs
@@ -289,6 +292,172 @@ class MetroModularHotfixTest {
         assertEquals(FilamentTextureUsageFlags.DEFAULT, fallback.usageFlags)
         assertEquals(0, fallback.usageFlags and FilamentTextureUsageFlags.GEN_MIPMAPPABLE)
         assertFalse(fallback.generateMipmaps)
+    }
+
+    @Test
+    fun testSceneAttachmentPolicyAndDiagnostics() {
+        // Exact bug regression: cold launch (IDLE) and manual retry (LOADING) must attach during build phase
+        // even before snapshot.status is promoted to "OK", while steady-state sync stays gated on "OK".
+        for (preOkStatus in listOf("IDLE", "LOADING")) {
+            assertTrue(
+                "Build-phase attach must proceed when status=$preOkStatus",
+                MetroLiningAttachmentPolicy.shouldAttach(
+                    liningEnabled = true,
+                    hiddenForCruise = false,
+                    builtForEngineGeneration = 1L,
+                    expectedEngineGeneration = 1L,
+                    floorEntityCount = 5,
+                    status = preOkStatus,
+                    isBuildPhaseAttach = true
+                )
+            )
+            assertFalse(
+                "Steady-state sync must NOT attach when status=$preOkStatus",
+                MetroLiningAttachmentPolicy.shouldAttach(
+                    liningEnabled = true,
+                    hiddenForCruise = false,
+                    builtForEngineGeneration = 1L,
+                    expectedEngineGeneration = 1L,
+                    floorEntityCount = 5,
+                    status = preOkStatus,
+                    isBuildPhaseAttach = false
+                )
+            )
+        }
+
+        // Exact failure observed on phone when syncAttachment refused to attach (inScene=0/5)
+        val coldBug = MetroLiningAttachmentPolicy.verify(
+            LiningAttachmentCheckInput(
+                expectedEngineGeneration = 1L,
+                builtForEngineGeneration = 1L,
+                liningEnabled = true,
+                hiddenForCruise = false,
+                initiallyVisible = true,
+                status = "IDLE",
+                floorEntityCount = 5,
+                floorHasRenderableCount = 5,
+                floorInSceneCount = 0,
+                attached = false,
+                isBuildPhaseAttach = true
+            )
+        )
+        assertFalse(coldBug.verified)
+        assertEquals(
+            "Floor attach verify failed: gen=1/1 inScene=0/5 hasRm=5/5 attached=false cruiseHidden=false",
+            coldBug.diagnosticMessage
+        )
+
+        // Clean cold-launch attach succeeds
+        val okCold = MetroLiningAttachmentPolicy.verify(
+            LiningAttachmentCheckInput(
+                expectedEngineGeneration = 1L,
+                builtForEngineGeneration = 1L,
+                liningEnabled = true,
+                hiddenForCruise = false,
+                initiallyVisible = true,
+                status = "IDLE",
+                floorEntityCount = 5,
+                floorHasRenderableCount = 5,
+                floorInSceneCount = 5,
+                attached = true,
+                isBuildPhaseAttach = true
+            )
+        )
+        assertTrue(okCold.shouldAttach)
+        assertTrue(okCold.verified)
+        assertEquals("OK", okCold.diagnosticMessage)
+
+        // Non-renderable parent/root node leaked into floorEntities (hasRm=4/5) fails explicitly
+        val nonRenderable = MetroLiningAttachmentPolicy.verify(
+            LiningAttachmentCheckInput(
+                expectedEngineGeneration = 1L,
+                builtForEngineGeneration = 1L,
+                liningEnabled = true,
+                hiddenForCruise = false,
+                initiallyVisible = true,
+                status = "LOADING",
+                floorEntityCount = 5,
+                floorHasRenderableCount = 4,
+                floorInSceneCount = 5,
+                attached = true,
+                isBuildPhaseAttach = true
+            )
+        )
+        assertFalse(nonRenderable.verified)
+        assertEquals(
+            "Floor attach verify failed: gen=1/1 inScene=5/5 hasRm=4/5 attached=true cruiseHidden=false",
+            nonRenderable.diagnosticMessage
+        )
+
+        // Engine-generation mismatch fails explicitly and blocks attachment
+        val genMismatch = MetroLiningAttachmentPolicy.verify(
+            LiningAttachmentCheckInput(
+                expectedEngineGeneration = 2L,
+                builtForEngineGeneration = 1L,
+                liningEnabled = true,
+                hiddenForCruise = false,
+                initiallyVisible = true,
+                status = "LOADING",
+                floorEntityCount = 5,
+                floorHasRenderableCount = 5,
+                floorInSceneCount = 5,
+                attached = true,
+                isBuildPhaseAttach = true
+            )
+        )
+        assertFalse(genMismatch.shouldAttach)
+        assertFalse(genMismatch.verified)
+        assertEquals(
+            "Floor attach verify failed: gen=1/2 inScene=5/5 hasRm=5/5 attached=true cruiseHidden=false",
+            genMismatch.diagnosticMessage
+        )
+
+        // Empty floorEntities fails explicitly
+        val emptyFloor = MetroLiningAttachmentPolicy.verify(
+            LiningAttachmentCheckInput(
+                expectedEngineGeneration = 1L,
+                builtForEngineGeneration = 1L,
+                liningEnabled = true,
+                hiddenForCruise = false,
+                initiallyVisible = true,
+                status = "IDLE",
+                floorEntityCount = 0,
+                floorHasRenderableCount = 0,
+                floorInSceneCount = 0,
+                attached = false,
+                isBuildPhaseAttach = true
+            )
+        )
+        assertFalse(emptyFloor.shouldAttach)
+        assertFalse(emptyFloor.verified)
+        assertEquals(
+            "Floor attach verify failed: gen=1/1 inScene=0/0 hasRm=0/0 attached=false cruiseHidden=false",
+            emptyFloor.diagnosticMessage
+        )
+
+        // CRUISE hide (initiallyVisible = false, hiddenForCruise = true) stays detached cleanly
+        val cruise = MetroLiningAttachmentPolicy.verify(
+            LiningAttachmentCheckInput(
+                expectedEngineGeneration = 2L,
+                builtForEngineGeneration = 2L,
+                liningEnabled = true,
+                hiddenForCruise = true,
+                initiallyVisible = false,
+                status = "IDLE",
+                floorEntityCount = 5,
+                floorHasRenderableCount = 5,
+                floorInSceneCount = 0,
+                attached = false,
+                isBuildPhaseAttach = true
+            )
+        )
+        assertFalse(cruise.shouldAttach)
+        assertTrue(cruise.verified)
+
+        // Default snapshot mips counters start at 0/0
+        val defaultSnap = MetroLiningDebugSnapshot()
+        assertEquals(0, defaultSnap.mipsOkCount)
+        assertEquals(0, defaultSnap.mipsTotalCount)
     }
 
     private fun assertJpegSoi(bytes: ByteArray) {

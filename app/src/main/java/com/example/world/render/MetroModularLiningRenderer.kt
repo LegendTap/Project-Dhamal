@@ -69,6 +69,8 @@ class MetroModularLiningRenderer(
     private var hiddenForCruise: Boolean = false
     private var attached: Boolean = false
     private var loadAttempted: Boolean = false
+    private var mipsOkCount: Int = 0
+    private var mipsTotalCount: Int = 0
 
     val isActiveAndLoaded: Boolean
         get() = lifecycleState(engineGeneration, hiddenForCruise).isLiningReadyForCurrentEngine
@@ -131,6 +133,8 @@ class MetroModularLiningRenderer(
 
     private fun buildAndAttachForCurrentEngine(initiallyVisible: Boolean): Boolean {
         loadAttempted = true
+        mipsOkCount = 0
+        mipsTotalCount = 0
         val startNs = System.nanoTime()
 
         return runCatching {
@@ -221,14 +225,28 @@ class MetroModularLiningRenderer(
             builtForEngineGeneration = engineGeneration
             hiddenForCruise = !initiallyVisible
             attached = false // force clean attach pass
-            syncAttachment()
+            syncAttachment(isBuildPhaseAttach = true)
 
-            // Verify atomic post-condition before reporting OK
-            val okAttached = !initiallyVisible || floorEntities.all {
-                engine.renderableManager.getInstance(it.entity) != 0 && scene.hasEntity(it.entity)
-            }
-            if (!okAttached) {
-                error("Floor lining entities failed Scene attachment verification")
+            // Verify atomic post-condition before promoting snapshot.status to "OK"
+            val hasRmCount = floorEntities.count { engine.renderableManager.getInstance(it.entity) != 0 }
+            val inSceneCount = floorEntities.count { scene.hasEntity(it.entity) }
+            val check = MetroLiningAttachmentPolicy.verify(
+                LiningAttachmentCheckInput(
+                    expectedEngineGeneration = engineGeneration,
+                    builtForEngineGeneration = builtForEngineGeneration,
+                    liningEnabled = liningEnabled,
+                    hiddenForCruise = hiddenForCruise,
+                    initiallyVisible = initiallyVisible,
+                    status = snapshot.status,
+                    floorEntityCount = floorEntities.size,
+                    floorHasRenderableCount = hasRmCount,
+                    floorInSceneCount = inSceneCount,
+                    attached = attached,
+                    isBuildPhaseAttach = true
+                )
+            )
+            if (!check.verified) {
+                error(check.diagnosticMessage)
             }
 
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
@@ -246,16 +264,17 @@ class MetroModularLiningRenderer(
                 wallAccentTriangles = wallAccentTris,
                 wallPlainTriangles = wallPlainTris,
                 cellCount = cellSet.size,
+                mipsOkCount = mipsOkCount,
+                mipsTotalCount = mipsTotalCount,
                 usedRoles = usedRoles.toList(),
                 excludedRoles = listOf(ModularPieceRole.TRACK_BED, ModularPieceRole.CEILING),
                 error = null
             )
-            Log.i(
-                TAG,
-                "Loaded matte PBR modular lining OK in ${elapsedMs}ms | gen=$engineGeneration draws=${liningEntities.size} " +
-                    "edgeF=$edgeFloorTris plainF=$plainFloorTris wallA=$wallAccentTris wallP=$wallPlainTris " +
-                    "cells=${cellSet.size} estGpu=${estGpuBytes / (1024 * 1024)}MiB"
-            )
+            val summary = "Loaded matte PBR modular lining OK in ${elapsedMs}ms | gen=$engineGeneration " +
+                "draws=${liningEntities.size} edgeF=$edgeFloorTris plainF=$plainFloorTris " +
+                "wallA=$wallAccentTris wallP=$wallPlainTris cells=${cellSet.size} " +
+                "mips=$mipsOkCount/$mipsTotalCount estGpu=${estGpuBytes / (1024 * 1024)}MiB"
+            if (mipsOkCount < mipsTotalCount) Log.w(TAG, summary) else Log.i(TAG, summary)
             true
         }.getOrElse { err ->
             val msg = err.message ?: err.javaClass.simpleName
@@ -279,6 +298,8 @@ class MetroModularLiningRenderer(
                 wallAccentTriangles = 0,
                 wallPlainTriangles = 0,
                 cellCount = 0,
+                mipsOkCount = mipsOkCount,
+                mipsTotalCount = mipsTotalCount,
                 usedRoles = emptyList(),
                 excludedRoles = listOf(ModularPieceRole.TRACK_BED, ModularPieceRole.CEILING),
                 error = msg
@@ -434,6 +455,8 @@ class MetroModularLiningRenderer(
                     TextureHelper.setBitmap(engine, tex, 0, bitmap)
                     tex.generateMipmaps(engine)
                     texturesToDestroy.add(tex)
+                    mipsTotalCount++
+                    mipsOkCount++
                     Log.i(
                         TAG,
                         "Uploaded $texId ${mipSpec.width}x${mipSpec.height} fmt=${mipSpec.internalFormat} " +
@@ -475,6 +498,7 @@ class MetroModularLiningRenderer(
                 .build(engine)
             texturesToDestroy.add(fallbackTex)
             TextureHelper.setBitmap(engine, fallbackTex, 0, bitmap)
+            mipsTotalCount++
             return UploadedTexture(fallbackTex, hasMipmaps = false)
         } finally {
             if (!bitmap.isRecycled) bitmap.recycle()
@@ -617,12 +641,16 @@ class MetroModularLiningRenderer(
         }
     }
 
-    private fun syncAttachment() {
-        val shouldAttach = liningEnabled &&
-            !hiddenForCruise &&
-            snapshot.status == "OK" &&
-            builtForEngineGeneration == engineGeneration &&
-            floorEntities.isNotEmpty()
+    private fun syncAttachment(isBuildPhaseAttach: Boolean = false) {
+        val shouldAttach = MetroLiningAttachmentPolicy.shouldAttach(
+            liningEnabled = liningEnabled,
+            hiddenForCruise = hiddenForCruise,
+            builtForEngineGeneration = builtForEngineGeneration,
+            expectedEngineGeneration = engineGeneration,
+            floorEntityCount = floorEntities.size,
+            status = snapshot.status,
+            isBuildPhaseAttach = isBuildPhaseAttach
+        )
         for (item in liningEntities) {
             if (shouldAttach) {
                 if (!scene.hasEntity(item.entity)) scene.addEntity(item.entity)

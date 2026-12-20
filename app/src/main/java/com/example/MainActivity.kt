@@ -1247,7 +1247,7 @@ private fun GameHudOverlay(
                         val liningText = if (metroLining.status == "FAILED") {
                             "LINING FAILED (OFF): ${metroLining.error ?: "error"}"
                         } else {
-                            "LINING ${if (metroLining.enabled) "ON" else "OFF"} | ${metroLining.status} ${metroLining.drawCalls}dc | ${metroLining.totalTriangles}t (F=${metroLining.floorTriangles}/W=${metroLining.wallTriangles}) | ${liningGpuMb}MB est."
+                            "LINING ${if (metroLining.enabled) "ON" else "OFF"} | ${metroLining.status} ${metroLining.drawCalls}dc | ${metroLining.totalTriangles}t (F=${metroLining.floorTriangles}/W=${metroLining.wallTriangles}) | mips=${metroLining.mipsOkCount}/${metroLining.mipsTotalCount} | ${liningGpuMb}MB est."
                         }
                         Text(
                             text = liningText,
