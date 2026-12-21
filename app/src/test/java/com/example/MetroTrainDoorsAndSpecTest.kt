@@ -7,6 +7,7 @@ import com.example.world.TransitController
 import com.example.world.render.MetroTrainDoorLayout
 import com.example.world.render.MetroTrainGangwayLayout
 import com.example.world.render.TrackCaveDetailBuilder
+import com.example.world.render.TrainGlassMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -69,7 +70,8 @@ class MetroTrainDoorsAndSpecTest {
         assertTrue("Open adjacent leaf gap must be > 0.50 m (got ${report.minAdjacentOpenGapM})", report.minAdjacentOpenGapM > 0.50f)
         assertTrue("Outer leaf margin to car end must be > 1.0 m (got ${report.minEndMarginM})", report.minEndMarginM > 1.0f)
 
-        // Paired train_glass extraction: 32 panes x 12 tris = 384, both cab partition panes stripped, 6,808 fixed kept
+        // Paired train_glass extraction: 32 panes x 12 tris = 384, both cab partition panes stripped (24),
+        // both inter-car gangway door panes stripped (24), 6,784 fixed kept -> total 7,216
         val splitGlass = MetroTrainDoorLayout.extractSplitTrainGlass(glbBytes)
         assertNotNull(splitGlass)
         splitGlass!!
@@ -77,14 +79,61 @@ class MetroTrainDoorsAndSpecTest {
         assertEquals(MetroTrainDoorLayout.EXPECTED_DOOR_GLASS_TOTAL_TRIS, splitGlass.doorGlassTotalTris)
         assertEquals(12, splitGlass.strippedCabNegGlassTris)
         assertEquals(12, splitGlass.strippedCabPosGlassTris)
+        assertEquals(12, splitGlass.strippedGangwayNegGlassTris)
+        assertEquals(12, splitGlass.strippedGangwayPosGlassTris)
+        assertEquals(
+            MetroTrainDoorLayout.EXPECTED_STRIPPED_GANGWAY_GLASS_TRIS,
+            splitGlass.strippedGangwayNegGlassTris + splitGlass.strippedGangwayPosGlassTris
+        )
         assertEquals(MetroTrainDoorLayout.EXPECTED_FIXED_GLASS_TRIS, splitGlass.fixedGlassTriangleCount)
         assertEquals(
             MetroTrainDoorLayout.EXPECTED_GLASS_TOTAL_TRIS,
             splitGlass.fixedGlassTriangleCount +
                 splitGlass.doorGlassTotalTris +
                 splitGlass.strippedCabNegGlassTris +
-                splitGlass.strippedCabPosGlassTris
+                splitGlass.strippedCabPosGlassTris +
+                splitGlass.strippedGangwayNegGlassTris +
+                splitGlass.strippedGangwayPosGlassTris
         )
+
+        // Verify 0 remaining glass tris inside the open inter-car gangway door aperture (|Z|<=1.0, |X|<=0.45, Y in 0.2..2.5)
+        val fPos = splitGlass.fixedGlassPositions
+        val fIdx = splitGlass.fixedGlassIndices
+        var gangwayResidual = 0
+        var flankingFixedCount = 0
+        var outerStormNegCount = 0
+        var outerStormPosCount = 0
+        for (t in 0 until fIdx.size step 3) {
+            val i0 = fIdx[t]; val i1 = fIdx[t + 1]; val i2 = fIdx[t + 2]
+            val xc = (fPos[i0 * 3] + fPos[i1 * 3] + fPos[i2 * 3]) / 3f
+            val yc = (fPos[i0 * 3 + 1] + fPos[i1 * 3 + 1] + fPos[i2 * 3 + 1]) / 3f
+            val zc = (fPos[i0 * 3 + 2] + fPos[i1 * 3 + 2] + fPos[i2 * 3 + 2]) / 3f
+            val ax = kotlin.math.abs(xc)
+            val az = kotlin.math.abs(zc)
+            if (az <= 1.0f && ax <= 0.45f && yc in 0.2f..2.5f) gangwayResidual++
+            if (az in 0.52f..0.97f && ax in 0.70f..1.60f && yc in 1.10f..2.50f) flankingFixedCount++
+            if (ax <= 0.40f && zc in -24.42f..-24.08f && yc in 1.20f..2.40f) outerStormNegCount++
+            if (ax <= 0.40f && zc in 24.08f..24.42f && yc in 1.20f..2.40f) outerStormPosCount++
+        }
+        assertEquals("Inter-car gangway door aperture must have 0 glass tris", 0, gangwayResidual)
+        assertEquals("Flanking car-end fixed windows (4 x 12 tris) must remain intact", 48, flankingFixedCount)
+        assertEquals("Outer -Z storm door glass must remain intact", 12, outerStormNegCount)
+        assertEquals("Outer +Z storm door glass must remain intact", 12, outerStormPosCount)
+
+        for (gLeaf in splitGlass.doorGlassLeaves) {
+            val lp = gLeaf.positions
+            val li = gLeaf.indices
+            for (t in 0 until li.size step 3) {
+                val i0 = li[t]; val i1 = li[t + 1]; val i2 = li[t + 2]
+                val wx = gLeaf.centerLocalX + (lp[i0 * 3] + lp[i1 * 3] + lp[i2 * 3]) / 3f
+                val wy = gLeaf.centerLocalY + (lp[i0 * 3 + 1] + lp[i1 * 3 + 1] + lp[i2 * 3 + 1]) / 3f
+                val wz = gLeaf.centerLocalZ + (lp[i0 * 3 + 2] + lp[i1 * 3 + 2] + lp[i2 * 3 + 2]) / 3f
+                assertFalse(
+                    "Door leaf glass leaked into gangway aperture at ($wx,$wy,$wz)",
+                    kotlin.math.abs(wz) <= 1.0f && kotlin.math.abs(wx) <= 0.45f && wy in 0.2f..2.5f
+                )
+            }
+        }
 
         val steelByKey = leaves.associateBy { Triple(it.side, it.bayIndex, it.leafSign) }
         for (gLeaf in splitGlass.doorGlassLeaves) {
@@ -261,5 +310,42 @@ class MetroTrainDoorsAndSpecTest {
         assertTrue(MetroTrainGeometrySpec.CMD_PLATFORM_BAY_MIN_Z <= bay0.first)
         assertTrue(MetroTrainGeometrySpec.CMD_PLATFORM_BAY_MAX_Z >= bay0.second - 0.20)
         assertEquals(8, MetroTrainGeometrySpec.buildTrainDoorColliders().size)
+    }
+
+    @Test
+    fun testTrainGlassBlendingModeAndPresetsMatchTargets() {
+        val clear = TrainGlassMode.CLEAR.spec
+        assertEquals("FADE", clear.blendingModeName)
+        assertEquals(0.015f, clear.baseColorR, 1e-5f)
+        assertEquals(0.022f, clear.baseColorG, 1e-5f)
+        assertEquals(0.026f, clear.baseColorB, 1e-5f)
+        assertEquals(0.10f, clear.alpha, 1e-5f)
+        assertEquals(0.0f, clear.metallic, 1e-5f)
+        assertTrue("CLEAR roughness must be in 0.04..0.05", clear.roughness in 0.04f..0.05f)
+        assertTrue("CLEAR reflectance must be in 0.30..0.35", clear.reflectance in 0.30f..0.35f)
+        assertFalse("CLEAR glass must be single-sided to avoid double-blending thin box panes", clear.doubleSided)
+        assertFalse("CLEAR glass must disable depthWrite", clear.depthWrite)
+        assertEquals(0.10f, clear.singlePaneEffectiveAlpha, 1e-5f)
+        assertEquals(0.19f, clear.twoPaneEffectiveAlpha, 1e-5f)
+
+        val light = TrainGlassMode.LIGHT.spec
+        assertEquals("FADE", light.blendingModeName)
+        assertFalse(light.doubleSided)
+        assertFalse(light.depthWrite)
+        assertTrue(light.alpha > clear.alpha && light.alpha < TrainGlassMode.CURRENT.spec.alpha)
+        assertEquals(0.16f, light.singlePaneEffectiveAlpha, 1e-5f)
+        assertEquals(0.2944f, light.twoPaneEffectiveAlpha, 1e-4f)
+
+        val current = TrainGlassMode.CURRENT.spec
+        assertEquals("FADE", current.blendingModeName)
+        assertEquals(0.28f, current.alpha, 1e-5f)
+        assertTrue(current.doubleSided)
+        assertFalse(current.depthWrite)
+        assertEquals(0.4816f, current.singlePaneEffectiveAlpha, 1e-4f)
+        assertEquals(0.731264f, current.twoPaneEffectiveAlpha, 1e-4f)
+
+        assertEquals(TrainGlassMode.LIGHT, TrainGlassMode.CLEAR.next())
+        assertEquals(TrainGlassMode.CURRENT, TrainGlassMode.LIGHT.next())
+        assertEquals(TrainGlassMode.CLEAR, TrainGlassMode.CURRENT.next())
     }
 }

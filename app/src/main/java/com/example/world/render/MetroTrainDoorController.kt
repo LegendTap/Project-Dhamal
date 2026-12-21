@@ -30,8 +30,9 @@ import kotlin.math.min
  * and non-blooming emissiveFactor clamps (`DriverCabin`, `CabezaTren`).
  *
  * Uses dedicated `MaterialBuilder` shaders (`MetroTrainDoorPbr` MASKED + `MetroTrainDoorGlass`
- * TRANSPARENT) instead of reusing `gltfio` `UbershaderProvider` `MaterialInstance`s on custom
- * 3-stream meshes, eliminating the invisible-door attribute-binding bug seen on Vulkan hardware.
+ * FADE) instead of reusing `gltfio` `UbershaderProvider` `MaterialInstance`s on custom
+ * 3-stream meshes, eliminating the invisible-door attribute-binding bug seen on Vulkan hardware
+ * and scaling both diffuse tint and specular reflection by alpha to prevent flashlight glare.
  */
 class MetroTrainDoorController(
     private val engine: Engine,
@@ -62,8 +63,12 @@ class MetroTrainDoorController(
     private val createdInstances = ArrayList<MaterialInstance>()
     private val createdTextures = ArrayList<Texture>()
     private val animatedEastLeaves = ArrayList<AnimatedLeaf>()
+    private var glassMaterialInstance: MaterialInstance? = null
 
     var enabled: Boolean = true
+        private set
+
+    var glassMode: TrainGlassMode = TrainGlassMode.CLEAR
         private set
 
     var doorVisualMode: String = "R46_SPLIT"
@@ -149,6 +154,31 @@ class MetroTrainDoorController(
             Log.i(TAG, "TRAIN FIX toggled -> enabled=$enabled mode=$doorVisualMode")
         }
         return snapshot()
+    }
+
+    fun setGlassMode(mode: TrainGlassMode): TrainGlassMode {
+        glassMode = mode
+        applyGlassModeParams()
+        Log.i(
+            TAG,
+            "Train glass mode -> $glassMode (blend=${mode.spec.blendingModeName} " +
+                "alpha=${mode.spec.alpha} doubleSided=${mode.spec.doubleSided} " +
+                "singleEff=${"%.3f".format(mode.spec.singlePaneEffectiveAlpha)})"
+        )
+        return glassMode
+    }
+
+    fun cycleGlassMode(): TrainGlassMode = setGlassMode(glassMode.next())
+
+    private fun applyGlassModeParams() {
+        val inst = glassMaterialInstance ?: return
+        val spec = glassMode.spec
+        inst.setParameter("glassBaseColor", spec.baseColorR, spec.baseColorG, spec.baseColorB, spec.alpha)
+        inst.setParameter("glassRoughness", spec.roughness)
+        inst.setParameter("glassReflectance", spec.reflectance)
+        inst.setDoubleSided(spec.doubleSided)
+        inst.setCullingMode(if (spec.doubleSided) Material.CullingMode.NONE else Material.CullingMode.BACK)
+        inst.setDepthWrite(spec.depthWrite)
     }
 
     private fun applyShadowSplit(asset: FilamentAsset) {
@@ -282,22 +312,25 @@ class MetroTrainDoorController(
             .name("MetroTrainDoorGlass")
             .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
             .shading(MaterialBuilder.Shading.LIT)
-            .blending(MaterialBuilder.BlendingMode.TRANSPARENT)
+            .blending(MaterialBuilder.BlendingMode.FADE)
             .depthWrite(false)
-            .doubleSided(true)
+            .doubleSided(false)
             .platform(MaterialBuilder.Platform.MOBILE)
             .targetApi(targetApi)
             .optimization(MaterialBuilder.Optimization.NONE)
             .flipUV(false)
             .require(MaterialBuilder.VertexAttribute.UV0)
+            .parameter(MaterialBuilder.UniformType.FLOAT4, "glassBaseColor")
+            .parameter(MaterialBuilder.UniformType.FLOAT, "glassRoughness")
+            .parameter(MaterialBuilder.UniformType.FLOAT, "glassReflectance")
             .material(
                 """
                 void material(inout MaterialInputs material) {
                     prepareMaterial(material);
-                    material.baseColor = vec4(0.04, 0.06, 0.07, 0.28);
+                    material.baseColor = materialParams.glassBaseColor;
                     material.metallic = 0.0;
-                    material.roughness = 0.08;
-                    material.reflectance = 0.5;
+                    material.roughness = materialParams.glassRoughness;
+                    material.reflectance = materialParams.glassReflectance;
                 }
                 """.trimIndent()
             )
@@ -466,6 +499,8 @@ class MetroTrainDoorController(
         }
         val glassInst = glassMat.createInstance("MetroTrainDoorGlassInst")
         createdInstances.add(glassInst)
+        glassMaterialInstance = glassInst
+        applyGlassModeParams()
 
         val fixedGpu = uploadSubmesh(
             split.fixedGlassPositions, split.fixedGlassTangents, split.fixedGlassUvs, split.fixedGlassIndices
@@ -504,7 +539,9 @@ class MetroTrainDoorController(
             TAG,
             "Split train_glass: fixed=${split.fixedGlassTriangleCount} tris, " +
                 "doorGlass=${split.doorGlassTotalTris} tris (${split.doorGlassLeaves.size} panes), " +
-                "strippedCabNeg=${split.strippedCabNegGlassTris}, strippedCabPos=${split.strippedCabPosGlassTris}"
+                "strippedCabNeg=${split.strippedCabNegGlassTris}, strippedCabPos=${split.strippedCabPosGlassTris}, " +
+                "strippedGangwayNeg=${split.strippedGangwayNegGlassTris}, strippedGangwayPos=${split.strippedGangwayPosGlassTris}, " +
+                "mode=$glassMode"
         )
         true
     }.getOrElse { err ->
@@ -608,6 +645,7 @@ class MetroTrainDoorController(
     private fun clearBindings() {
         animatedEastLeaves.clear()
         boundEmissives.clear()
+        glassMaterialInstance = null
         for (mi in createdEmissiveInstances.values) engine.destroyMaterialInstance(mi)
         createdEmissiveInstances.clear()
         for (mi in createdInstances) engine.destroyMaterialInstance(mi)

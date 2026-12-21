@@ -762,6 +762,12 @@ class WorldChunkManager(
     fun setTrainExteriorFixEnabled(enabled: Boolean): com.example.world.render.TrainExteriorFixSnapshot =
         metroTrainDoors.setEnabled(enabled)
 
+    val trainGlassMode: com.example.world.render.TrainGlassMode
+        get() = metroTrainDoors.glassMode
+
+    fun cycleTrainGlassMode(): com.example.world.render.TrainGlassMode =
+        metroTrainDoors.cycleGlassMode()
+
     fun setMetroLiningEnabled(enabled: Boolean): com.example.world.render.MetroLiningDebugSnapshot {
         metroModularLining.setLiningEnabled(enabled)
         syncReplaceableFloorAttachment()

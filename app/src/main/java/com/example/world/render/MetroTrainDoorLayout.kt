@@ -11,14 +11,93 @@ import kotlin.math.min
  * - Splits `train_PuertasLaterales` (21,376 tris) into 16 doorway bays x 2 sliding leaves = 32 leaf
  *   meshes (exact 668 tris per leaf, 0 straddling triangles across bay centers).
  * - Splits `train_glass` (7,216 tris) into 32 matching doorway glass panes (12 tris each = 384 tris)
- *   plus fixed glass (6,808 tris, stripping the two 12-tri cab partition door glass panes while
- *   keeping both outer storm door windows, windshields, and car-end gangway windows).
+ *   plus fixed glass (6,784 tris, stripping the two 12-tri cab partition door glass panes AND both
+ *   12-tri inter-car gangway door glass panes while keeping both outer storm door windows,
+ *   windshields, and car-end flanking windows).
  * - Filters `train_PuertaDelantera` (26,432 tris) to omit the 2 gangway doors (8,992 tris) AND both
  *   cab partition doors (-Z: 4,224 tris, +Z: 4,224 tris), preserving BOTH outer end storm doors
  *   (8,992 tris kept).
  * - Extracts embedded PNG/JPEG texture payloads by glTF material name so Filament uploads use
  *   dedicated MaterialBuilder shaders instead of reusing UbershaderProvider MaterialInstances.
  */
+enum class TrainGlassMode(val spec: TrainGlassSpec) {
+    CLEAR(
+        TrainGlassSpec(
+            blendingModeName = "FADE",
+            baseColorR = 0.015f,
+            baseColorG = 0.022f,
+            baseColorB = 0.026f,
+            alpha = 0.10f,
+            metallic = 0.0f,
+            roughness = 0.045f,
+            reflectance = 0.32f,
+            doubleSided = false,
+            depthWrite = false
+        )
+    ),
+    LIGHT(
+        TrainGlassSpec(
+            blendingModeName = "FADE",
+            baseColorR = 0.025f,
+            baseColorG = 0.036f,
+            baseColorB = 0.042f,
+            alpha = 0.16f,
+            metallic = 0.0f,
+            roughness = 0.06f,
+            reflectance = 0.38f,
+            doubleSided = false,
+            depthWrite = false
+        )
+    ),
+    CURRENT(
+        TrainGlassSpec(
+            blendingModeName = "FADE",
+            baseColorR = 0.04f,
+            baseColorG = 0.06f,
+            baseColorB = 0.07f,
+            alpha = 0.28f,
+            metallic = 0.0f,
+            roughness = 0.08f,
+            reflectance = 0.50f,
+            doubleSided = true,
+            depthWrite = false
+        )
+    );
+
+    fun next(): TrainGlassMode {
+        val all = entries
+        return all[(ordinal + 1) % all.size]
+    }
+}
+
+data class TrainGlassSpec(
+    val blendingModeName: String,
+    val baseColorR: Float,
+    val baseColorG: Float,
+    val baseColorB: Float,
+    val alpha: Float,
+    val metallic: Float,
+    val roughness: Float,
+    val reflectance: Float,
+    val doubleSided: Boolean,
+    val depthWrite: Boolean
+) {
+    fun effectiveAlphaForFaces(faceCount: Int): Float {
+        if (faceCount <= 0) return 0f
+        var trans = 1.0
+        repeat(faceCount) { trans *= (1.0 - alpha.toDouble()) }
+        return (1.0 - trans).toFloat()
+    }
+
+    /** Effective alpha when looking through one closed glass pane (2 faces if doubleSided, 1 if single-sided). */
+    val singlePaneEffectiveAlpha: Float
+        get() = effectiveAlphaForFaces(if (doubleSided) 2 else 1)
+
+    /** Effective alpha when looking straight across the car through two opposite glass panes. */
+    val twoPaneEffectiveAlpha: Float
+        get() = effectiveAlphaForFaces(if (doubleSided) 4 else 2)
+}
+
 data class MetroDoorLeafMesh(
     val side: String,       // "E" (+X platform side) or "W" (-X cave side)
     val bayIndex: Int,      // 0..7 matching MetroTrainGeometrySpec.DOORWAY_BAYS_Z
@@ -61,7 +140,9 @@ data class MetroSplitGlassResult(
     val fixedGlassUvs: FloatArray,
     val fixedGlassIndices: IntArray,
     val strippedCabNegGlassTris: Int,
-    val strippedCabPosGlassTris: Int
+    val strippedCabPosGlassTris: Int,
+    val strippedGangwayNegGlassTris: Int,
+    val strippedGangwayPosGlassTris: Int
 ) {
     val doorGlassTotalTris: Int get() = doorGlassLeaves.sumOf { it.triangleCount }
     val fixedGlassTriangleCount: Int get() = fixedGlassIndices.size / 3
@@ -98,7 +179,8 @@ object MetroTrainDoorLayout {
     const val EXPECTED_TRIS_PER_LEAF = 668
     const val EXPECTED_DOOR_GLASS_TRIS_PER_LEAF = 12
     const val EXPECTED_DOOR_GLASS_TOTAL_TRIS = 384
-    const val EXPECTED_FIXED_GLASS_TRIS = 6_808
+    const val EXPECTED_STRIPPED_GANGWAY_GLASS_TRIS = 24
+    const val EXPECTED_FIXED_GLASS_TRIS = 6_784
     const val EXPECTED_GLASS_TOTAL_TRIS = 7_216
     const val EXPECTED_END_DOORS_TOTAL_TRIS = 26_432
     const val EXPECTED_KEPT_END_DOORS_TRIS = 8_992
@@ -134,7 +216,8 @@ object MetroTrainDoorLayout {
 
     /**
      * Splits `train_glass` into 32 paired doorway glass panes (12 tris each) plus fixed glass
-     * with both cab partition door glass panes removed.
+     * with both cab partition door glass panes AND both inter-car gangway door glass panes removed.
+     * Preserves flanking car-end fixed windows (|X| in 0.72..1.57) and outer storm door glass.
      */
     fun extractSplitTrainGlass(
         glbBytes: ByteArray,
@@ -146,6 +229,11 @@ object MetroTrainDoorLayout {
         val fixedIdx = ArrayList<Int>(parsed.indices.size)
         var strippedCabNeg = 0
         var strippedCabPos = 0
+        var strippedGangwayNeg = 0
+        var strippedGangwayPos = 0
+
+        val gangwayNegRange = MetroTrainGeometrySpec.GANGWAY_DOOR_STRIP_Z_RANGES[0]
+        val gangwayPosRange = MetroTrainGeometrySpec.GANGWAY_DOOR_STRIP_Z_RANGES[1]
 
         val pos = parsed.positions
         val idx = parsed.indices
@@ -156,6 +244,7 @@ object MetroTrainDoorLayout {
             val xc = (pos[i0 * 3] + pos[i1 * 3] + pos[i2 * 3]) / 3f
             val yc = (pos[i0 * 3 + 1] + pos[i1 * 3 + 1] + pos[i2 * 3 + 1]) / 3f
             val zc = (pos[i0 * 3 + 2] + pos[i1 * 3 + 2] + pos[i2 * 3 + 2]) / 3f
+            val zcd = zc.toDouble()
 
             val absX = abs(xc)
             if (absX in 1.70f..1.95f && yc in 0.14f..2.52f) {
@@ -178,6 +267,14 @@ object MetroTrainDoorLayout {
                 strippedCabPos++
                 continue
             }
+            if (absX <= 0.40f && yc in 0.13f..2.60f && zcd in gangwayNegRange) {
+                strippedGangwayNeg++
+                continue
+            }
+            if (absX <= 0.40f && yc in 0.13f..2.60f && zcd in gangwayPosRange) {
+                strippedGangwayPos++
+                continue
+            }
             fixedIdx.add(i0); fixedIdx.add(i1); fixedIdx.add(i2)
         }
         val fixedBuilt = buildCenteredSubmesh(parsed, fixedIdx, recenter = false)
@@ -188,7 +285,9 @@ object MetroTrainDoorLayout {
             fixedGlassUvs = fixedBuilt.uvs,
             fixedGlassIndices = fixedBuilt.indices,
             strippedCabNegGlassTris = strippedCabNeg,
-            strippedCabPosGlassTris = strippedCabPos
+            strippedCabPosGlassTris = strippedCabPos,
+            strippedGangwayNegGlassTris = strippedGangwayNeg,
+            strippedGangwayPosGlassTris = strippedGangwayPos
         )
     }
 
