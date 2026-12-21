@@ -80,25 +80,31 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.audio.AudioEngine
+import com.example.audio.EnvironmentAudioController
 import com.example.game.ActiveInteractionPrompt
+import com.example.game.DualScaleSectorMapOverlay
 import com.example.game.GameSessionManager
 import com.example.game.InteractionType
 import com.example.game.OutcomeOverlay
 import com.example.game.SaveGameRepository
 import com.example.game.SavedExpeditionState
-import com.example.game.SectorMapModal
 import com.example.game.SessionHudSnapshot
 import com.example.game.SessionPhase
 import com.example.game.StalkerEntity
 import com.example.game.StalkerRenderer
 import com.example.game.StalkerSoundEvent
 import com.example.game.StalkerState
+import com.example.game.TransitSelectorSheet
 import com.example.graphics.GraphicsSettingsManager
 import com.example.graphics.GraphicsSettingsModal
 import com.example.graphics.LightingRig
 import com.example.graphics.MaterialFactory
 import com.example.graphics.QualityPreset
 import com.example.graphics.RendererBackendPref
+import com.example.graphics.RuntimeMaterialCache
+import com.example.world.ChunkLayoutGenerator
+import com.example.world.blueprint.RegionCatalog
+import com.example.world.render.EnvironmentProfileCatalog
 import com.example.net.CoordinateFrame
 import com.example.net.OfflineMultiplayerHook
 import com.example.net.PlayerTransformPacket
@@ -175,6 +181,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private val hudHitFlash = mutableFloatStateOf(0f)
     private val hudShowSettings = mutableStateOf(false)
     private val hudShowSectorMap = mutableStateOf(false)
+    private val hudShowTransitSelector = mutableStateOf(false)
     private val hudShowDebugCoords = mutableStateOf(false)
     private val hudDebugExpanded = mutableStateOf(false)
     private val hudModularPreview = mutableStateOf(com.example.world.render.TestModularDebugSnapshot())
@@ -298,7 +305,9 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         filamentView.camera = camera
         camera.setExposure(16.0f, 1.0f / 125.0f, 100.0f)
 
+        RuntimeMaterialCache.configureShared(cacheDir)
         materialFactory = MaterialFactory(engine)
+        materialFactory.updateWaterQuality(settingsManager.activePreset.value.name)
         val engineGen = nextEngineGeneration.getAndIncrement()
         worldChunkManager = WorldChunkManager(
             engine = engine,
@@ -384,9 +393,13 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                     val activePreset by settingsManager.activePreset.collectAsStateWithLifecycle()
                     val backendPref by settingsManager.backendPref.collectAsStateWithLifecycle()
                     val showMap = hudShowSectorMap.value
-                    BackHandler(enabled = showMap || hudShowSettings.value) {
-                        if (showMap) hudShowSectorMap.value = false
-                        else if (hudShowSettings.value) hudShowSettings.value = false
+                    val showTransitSheet = hudShowTransitSelector.value
+                    BackHandler(enabled = showMap || showTransitSheet || hudShowSettings.value) {
+                        when {
+                            showTransitSheet -> hudShowTransitSelector.value = false
+                            showMap -> hudShowSectorMap.value = false
+                            hudShowSettings.value -> hudShowSettings.value = false
+                        }
                     }
                     GameHudOverlay(
                         fps = hudFps.intValue,
@@ -444,7 +457,10 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                             wantsSprintInput = hudSprintLocked.value
                         },
                         onTriggerTransit = {
-                            triggerExtractionOrTransit()
+                            if (worldChunkManager.isInCar1ConsoleRange(playerController) && !worldChunkManager.isTransitMode) {
+                                hudShowSectorMap.value = false
+                                hudShowTransitSelector.value = true
+                            }
                         },
                         onInteract = {
                             performContextInteraction()
@@ -500,6 +516,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         onCloseSettings = { hudShowSettings.value = false },
                         onSelectPreset = { preset ->
                             settingsManager.setPreset(preset)
+                            materialFactory.updateWaterQuality(preset.name)
                             worldChunkManager.setStreamingQuality(presetToStreamingQuality(preset))
                             settingsManager.applyToFilamentView(
                                 view = filamentView,
@@ -535,26 +552,13 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                     )
 
                     if (showMap) {
-                        SectorMapModal(
-                            worldSeed = worldChunkManager.worldSeed,
-                            sectorNumber = sessionManager.sectorNumber,
-                            bestSector = sessionManager.bestSector,
-                            totalRestoredCareer = sessionManager.totalRestoredCareer,
-                            totalExtractions = sessionManager.totalExtractions,
-                            totalDeaths = sessionManager.totalDeaths,
+                        DualScaleSectorMapOverlay(
                             playerWorldX = playerController.worldX,
                             playerWorldZ = playerController.worldZ,
                             playerYawRad = playerController.yawRad,
-                            breakers = sessionManager.breakers.toList(),
-                            discoveredChunks = sessionManager.discoveredChunks.toSet(),
+                            discoveredChunks = com.example.game.DualScaleMapModel.parseChunkCoords(sessionManager.discoveredChunks.toSet()),
                             loadedDoors = worldChunkManager.getLoadedDoors(),
                             lockedDoorStates = worldChunkManager.lockedDoorStates.toMap(),
-                            stalkerWorldX = stalker.worldX,
-                            stalkerWorldZ = stalker.worldZ,
-                            stalkerBlipVisible = lastStalkerBlipVisible,
-                            stalkerState = stalker.state,
-                            elapsedTime = hudTimeSec.floatValue,
-                            getDistrictAtChunk = worldChunkManager::getDistrictAtChunk,
                             onResetExpedition = {
                                 val freshSeed = (System.nanoTime() xor 0x554E4B4EL)
                                 saveRepo.clear()
@@ -568,6 +572,22 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                                 persistCurrentState()
                             },
                             onDismiss = { hudShowSectorMap.value = false }
+                        )
+                    }
+
+                    if (showTransitSheet) {
+                        TransitSelectorSheet(
+                            currentStationId = worldChunkManager.currentStationId,
+                            isTransitActive = worldChunkManager.isTransitMode,
+                            onSelectDestination = { destId ->
+                                val started = worldChunkManager.toggleTransitMode(playerController, destId)
+                                if (started) {
+                                    hudTransitActive.value = true
+                                    persistCurrentState()
+                                }
+                                started
+                            },
+                            onDismiss = { hudShowTransitSelector.value = false }
                         )
                     }
                 }
@@ -596,7 +616,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         super.onPause()
         persistCurrentState()
         choreographer.removeFrameCallback(this)
-        audioEngine.stop()
+        audioEngine.pause()
     }
 
     override fun onTrimMemory(level: Int) {
@@ -666,7 +686,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
 
         // 1. Update Session & Movement State (pause locomotion while modal or end overlay is open)
         val inputBlocked = hudShowSettings.value || hudShowSectorMap.value ||
-            sessionManager.phase != SessionPhase.ACTIVE
+            hudShowTransitSelector.value || sessionManager.phase != SessionPhase.ACTIVE
         val rawMoveLen = hypot(playerController.moveInputX, playerController.moveInputY)
         val allowSprint = sessionManager.update(
             dt = dt,
@@ -693,8 +713,21 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             isAtDoorwayZ = worldChunkManager::isAtDoorwayZ,
             isTransitMode = worldChunkManager.isTransitMode
         )
+        val playerCoord = ChunkLayoutGenerator.chunkCoordForWorldPos(playerController.worldX, playerController.worldZ)
+        val activeRegionId = if (worldChunkManager.isTransitMode || (playerController.worldX <= ChunkLayoutGenerator.STATION_MAX_X && playerController.worldZ in -51.0..76.0)) {
+            "CENTRAL_METRO_CORE"
+        } else {
+            RegionCatalog.regionForChunk(playerCoord.cx, playerCoord.cz).id
+        }
+        audioEngine.setEnvironmentRegion(activeRegionId, EnvironmentProfileCatalog.defaultBusForRegion(activeRegionId))
         if (stepTriggered) {
-            audioEngine.playFootstep(playerController.isSprinting)
+            val surface = EnvironmentAudioController.classifySurface(
+                inTrainFrame = playerController.currentFrame == CoordinateFrame.TRAIN,
+                inStationConcourse = playerController.worldX in -1.5..42.6 && playerController.worldZ in -36.2..36.2,
+                inTrackBed = playerController.worldX in -12.6..-1.5 && playerController.worldZ in -76.0..76.0,
+                regionId = activeRegionId
+            )
+            audioEngine.playFootstep(playerController.isSprinting, surface)
             if (playerController.isSprinting) {
                 stalker.notifySound(
                     StalkerSoundEvent(playerController.worldX, playerController.worldZ, loudnessMeters = 36.0)

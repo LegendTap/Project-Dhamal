@@ -251,56 +251,64 @@ class MetroTrainDoorController(
             Engine.Backend.VULKAN -> MaterialBuilder.TargetApi.VULKAN
             else -> MaterialBuilder.TargetApi.OPENGL
         }
-        val pkg = MaterialBuilder()
-            .name("MetroTrainDoorPbr")
-            .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
-            .shading(MaterialBuilder.Shading.LIT)
-            .blending(MaterialBuilder.BlendingMode.MASKED)
-            .maskThreshold(MetroTrainGeometrySpec.DOOR_MASK_CUTOFF)
-            .doubleSided(true)
-            .platform(MaterialBuilder.Platform.MOBILE)
-            .targetApi(targetApi)
-            .optimization(MaterialBuilder.Optimization.NONE)
-            .flipUV(false)
-            .require(MaterialBuilder.VertexAttribute.UV0)
-            .samplerParameter(
-                MaterialBuilder.SamplerType.SAMPLER_2D,
-                MaterialBuilder.SamplerFormat.FLOAT,
-                MaterialBuilder.ParameterPrecision.DEFAULT,
-                "albedoMap"
-            )
-            .samplerParameter(
-                MaterialBuilder.SamplerType.SAMPLER_2D,
-                MaterialBuilder.SamplerFormat.FLOAT,
-                MaterialBuilder.ParameterPrecision.DEFAULT,
-                "normalMap"
-            )
-            .samplerParameter(
-                MaterialBuilder.SamplerType.SAMPLER_2D,
-                MaterialBuilder.SamplerFormat.FLOAT,
-                MaterialBuilder.ParameterPrecision.DEFAULT,
-                "mrMap"
-            )
-            .material(
-                """
-                void material(inout MaterialInputs material) {
-                    vec2 uv = getUV0();
-                    vec3 n = texture(materialParams_normalMap, uv).xyz * 2.0 - 1.0;
-                    material.normal = normalize(n);
-                    prepareMaterial(material);
-                    vec4 base = texture(materialParams_albedoMap, uv);
-                    material.baseColor = base;
-                    vec3 mr = texture(materialParams_mrMap, uv).rgb;
-                    material.metallic = clamp(mr.b, 0.0, 0.85);
-                    material.roughness = clamp(mr.g, 0.18, 0.95);
-                    material.ambientOcclusion = clamp(mr.r, 0.25, 1.0);
-                    material.reflectance = 0.55;
-                }
-                """.trimIndent()
-            )
-            .build()
-        check(pkg.isValid) { "Failed compiling MetroTrainDoorPbr material" }
-        return Material.Builder().payload(pkg.buffer, pkg.buffer.remaining()).build(engine)
+        val frag = """
+            void material(inout MaterialInputs material) {
+                vec2 uv = getUV0();
+                vec3 n = texture(materialParams_normalMap, uv).xyz * 2.0 - 1.0;
+                material.normal = normalize(n);
+                prepareMaterial(material);
+                vec4 base = texture(materialParams_albedoMap, uv);
+                material.baseColor = base;
+                vec3 mr = texture(materialParams_mrMap, uv).rgb;
+                material.metallic = clamp(mr.b, 0.0, 0.85);
+                material.roughness = clamp(mr.g, 0.18, 0.95);
+                material.ambientOcclusion = clamp(mr.r, 0.25, 1.0);
+                material.reflectance = 0.55;
+            }
+        """.trimIndent()
+        val cacheKey = com.example.graphics.RuntimeMaterialCache.keyFor(
+            backend = targetApi.name,
+            materialName = "MetroTrainDoorPbr",
+            optionsSignature = "SURFACE|LIT|MASKED=${MetroTrainGeometrySpec.DOOR_MASK_CUTOFF}|ds=true|PERF|flipUV=false",
+            fragmentSource = frag
+        )
+        val buffer = com.example.graphics.RuntimeMaterialCache.shared.loadOrCompile(cacheKey) {
+            val pkg = MaterialBuilder()
+                .name("MetroTrainDoorPbr")
+                .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
+                .shading(MaterialBuilder.Shading.LIT)
+                .blending(MaterialBuilder.BlendingMode.MASKED)
+                .maskThreshold(MetroTrainGeometrySpec.DOOR_MASK_CUTOFF)
+                .doubleSided(true)
+                .platform(MaterialBuilder.Platform.MOBILE)
+                .targetApi(targetApi)
+                .optimization(MaterialBuilder.Optimization.PERFORMANCE)
+                .flipUV(false)
+                .require(MaterialBuilder.VertexAttribute.UV0)
+                .samplerParameter(
+                    MaterialBuilder.SamplerType.SAMPLER_2D,
+                    MaterialBuilder.SamplerFormat.FLOAT,
+                    MaterialBuilder.ParameterPrecision.DEFAULT,
+                    "albedoMap"
+                )
+                .samplerParameter(
+                    MaterialBuilder.SamplerType.SAMPLER_2D,
+                    MaterialBuilder.SamplerFormat.FLOAT,
+                    MaterialBuilder.ParameterPrecision.DEFAULT,
+                    "normalMap"
+                )
+                .samplerParameter(
+                    MaterialBuilder.SamplerType.SAMPLER_2D,
+                    MaterialBuilder.SamplerFormat.FLOAT,
+                    MaterialBuilder.ParameterPrecision.DEFAULT,
+                    "mrMap"
+                )
+                .material(frag)
+                .build()
+            check(pkg.isValid) { "Failed compiling MetroTrainDoorPbr material" }
+            pkg.buffer
+        }
+        return Material.Builder().payload(buffer, buffer.remaining()).build(engine)
     }
 
     private fun compileDoorGlassMaterial(): Material {
@@ -308,35 +316,43 @@ class MetroTrainDoorController(
             Engine.Backend.VULKAN -> MaterialBuilder.TargetApi.VULKAN
             else -> MaterialBuilder.TargetApi.OPENGL
         }
-        val pkg = MaterialBuilder()
-            .name("MetroTrainDoorGlass")
-            .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
-            .shading(MaterialBuilder.Shading.LIT)
-            .blending(MaterialBuilder.BlendingMode.FADE)
-            .depthWrite(false)
-            .doubleSided(false)
-            .platform(MaterialBuilder.Platform.MOBILE)
-            .targetApi(targetApi)
-            .optimization(MaterialBuilder.Optimization.NONE)
-            .flipUV(false)
-            .require(MaterialBuilder.VertexAttribute.UV0)
-            .parameter(MaterialBuilder.UniformType.FLOAT4, "glassBaseColor")
-            .parameter(MaterialBuilder.UniformType.FLOAT, "glassRoughness")
-            .parameter(MaterialBuilder.UniformType.FLOAT, "glassReflectance")
-            .material(
-                """
-                void material(inout MaterialInputs material) {
-                    prepareMaterial(material);
-                    material.baseColor = materialParams.glassBaseColor;
-                    material.metallic = 0.0;
-                    material.roughness = materialParams.glassRoughness;
-                    material.reflectance = materialParams.glassReflectance;
-                }
-                """.trimIndent()
-            )
-            .build()
-        check(pkg.isValid) { "Failed compiling MetroTrainDoorGlass material" }
-        return Material.Builder().payload(pkg.buffer, pkg.buffer.remaining()).build(engine)
+        val frag = """
+            void material(inout MaterialInputs material) {
+                prepareMaterial(material);
+                material.baseColor = materialParams.glassBaseColor;
+                material.metallic = 0.0;
+                material.roughness = materialParams.glassRoughness;
+                material.reflectance = materialParams.glassReflectance;
+            }
+        """.trimIndent()
+        val cacheKey = com.example.graphics.RuntimeMaterialCache.keyFor(
+            backend = targetApi.name,
+            materialName = "MetroTrainDoorGlass",
+            optionsSignature = "SURFACE|LIT|FADE|dw=false|ds=false|PERF|flipUV=false",
+            fragmentSource = frag
+        )
+        val buffer = com.example.graphics.RuntimeMaterialCache.shared.loadOrCompile(cacheKey) {
+            val pkg = MaterialBuilder()
+                .name("MetroTrainDoorGlass")
+                .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
+                .shading(MaterialBuilder.Shading.LIT)
+                .blending(MaterialBuilder.BlendingMode.FADE)
+                .depthWrite(false)
+                .doubleSided(false)
+                .platform(MaterialBuilder.Platform.MOBILE)
+                .targetApi(targetApi)
+                .optimization(MaterialBuilder.Optimization.PERFORMANCE)
+                .flipUV(false)
+                .require(MaterialBuilder.VertexAttribute.UV0)
+                .parameter(MaterialBuilder.UniformType.FLOAT4, "glassBaseColor")
+                .parameter(MaterialBuilder.UniformType.FLOAT, "glassRoughness")
+                .parameter(MaterialBuilder.UniformType.FLOAT, "glassReflectance")
+                .material(frag)
+                .build()
+            check(pkg.isValid) { "Failed compiling MetroTrainDoorGlass material" }
+            pkg.buffer
+        }
+        return Material.Builder().payload(buffer, buffer.remaining()).build(engine)
     }
 
     private fun createDoorMaterialInstance(

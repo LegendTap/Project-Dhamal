@@ -45,7 +45,7 @@ object LandmarkBuilder {
             MeshMaterialRole.SIGNAGE_AMBER -> materials.signageAmberInstance
             MeshMaterialRole.SIGNAGE_CYAN -> materials.signageCyanInstance
             MeshMaterialRole.GLASS_BLEND -> materials.glassTintInstance
-            MeshMaterialRole.WATER_FILM -> materials.concreteFloorInstance
+            MeshMaterialRole.WATER_FILM -> materials.waterFilmInstance
             MeshMaterialRole.DARK_SILHOUETTE -> materials.silhouetteInstance
         }
 

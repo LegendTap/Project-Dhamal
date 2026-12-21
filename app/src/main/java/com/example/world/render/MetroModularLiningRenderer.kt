@@ -322,49 +322,57 @@ class MetroModularLiningRenderer(
             Engine.Backend.VULKAN -> MaterialBuilder.TargetApi.VULKAN
             else -> MaterialBuilder.TargetApi.OPENGL
         }
-        val pkg = MaterialBuilder()
-            .name("MetroLiningTexturedPbr")
-            .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
-            .shading(MaterialBuilder.Shading.LIT)
-            .platform(MaterialBuilder.Platform.MOBILE)
-            .targetApi(targetApi)
-            .optimization(MaterialBuilder.Optimization.NONE)
-            .flipUV(false)
-            .require(MaterialBuilder.VertexAttribute.UV0)
-            .samplerParameter(
-                MaterialBuilder.SamplerType.SAMPLER_2D,
-                MaterialBuilder.SamplerFormat.FLOAT,
-                MaterialBuilder.ParameterPrecision.DEFAULT,
-                "albedoMap"
-            )
-            .samplerParameter(
-                MaterialBuilder.SamplerType.SAMPLER_2D,
-                MaterialBuilder.SamplerFormat.FLOAT,
-                MaterialBuilder.ParameterPrecision.DEFAULT,
-                "normalMap"
-            )
-            .uniformParameter(MaterialBuilder.UniformType.FLOAT, "roughnessVal")
-            .uniformParameter(MaterialBuilder.UniformType.FLOAT, "reflectanceVal")
-            .uniformParameter(MaterialBuilder.UniformType.FLOAT, "normalScale")
-            .material(
-                """
-                void material(inout MaterialInputs material) {
-                    vec2 uv = getUV0();
-                    vec3 n = texture(materialParams_normalMap, uv).xyz * 2.0 - 1.0;
-                    n.xy *= clamp(materialParams.normalScale, 0.0, 1.0);
-                    material.normal = normalize(n);
-                    prepareMaterial(material);
-                    vec3 col = texture(materialParams_albedoMap, uv).rgb;
-                    material.baseColor = vec4(col, 1.0);
-                    material.metallic = 0.0;
-                    material.roughness = clamp(materialParams.roughnessVal, 0.08, 0.98);
-                    material.reflectance = clamp(materialParams.reflectanceVal, 0.05, 0.95);
-                }
-                """.trimIndent()
-            )
-            .build()
-        check(pkg.isValid) { "Failed compiling MetroLiningTexturedPbr material" }
-        return Material.Builder().payload(pkg.buffer, pkg.buffer.remaining()).build(engine)
+        val frag = """
+            void material(inout MaterialInputs material) {
+                vec2 uv = getUV0();
+                vec3 n = texture(materialParams_normalMap, uv).xyz * 2.0 - 1.0;
+                n.xy *= clamp(materialParams.normalScale, 0.0, 1.0);
+                material.normal = normalize(n);
+                prepareMaterial(material);
+                vec3 col = texture(materialParams_albedoMap, uv).rgb;
+                material.baseColor = vec4(col, 1.0);
+                material.metallic = 0.0;
+                material.roughness = clamp(materialParams.roughnessVal, 0.08, 0.98);
+                material.reflectance = clamp(materialParams.reflectanceVal, 0.05, 0.95);
+            }
+        """.trimIndent()
+        val cacheKey = com.example.graphics.RuntimeMaterialCache.keyFor(
+            backend = targetApi.name,
+            materialName = "MetroLiningTexturedPbr",
+            optionsSignature = "SURFACE|LIT|MOBILE|PERF|flipUV=false|uv=true",
+            fragmentSource = frag
+        )
+        val buffer = com.example.graphics.RuntimeMaterialCache.shared.loadOrCompile(cacheKey) {
+            val pkg = MaterialBuilder()
+                .name("MetroLiningTexturedPbr")
+                .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
+                .shading(MaterialBuilder.Shading.LIT)
+                .platform(MaterialBuilder.Platform.MOBILE)
+                .targetApi(targetApi)
+                .optimization(MaterialBuilder.Optimization.PERFORMANCE)
+                .flipUV(false)
+                .require(MaterialBuilder.VertexAttribute.UV0)
+                .samplerParameter(
+                    MaterialBuilder.SamplerType.SAMPLER_2D,
+                    MaterialBuilder.SamplerFormat.FLOAT,
+                    MaterialBuilder.ParameterPrecision.DEFAULT,
+                    "albedoMap"
+                )
+                .samplerParameter(
+                    MaterialBuilder.SamplerType.SAMPLER_2D,
+                    MaterialBuilder.SamplerFormat.FLOAT,
+                    MaterialBuilder.ParameterPrecision.DEFAULT,
+                    "normalMap"
+                )
+                .uniformParameter(MaterialBuilder.UniformType.FLOAT, "roughnessVal")
+                .uniformParameter(MaterialBuilder.UniformType.FLOAT, "reflectanceVal")
+                .uniformParameter(MaterialBuilder.UniformType.FLOAT, "normalScale")
+                .material(frag)
+                .build()
+            check(pkg.isValid) { "Failed compiling MetroLiningTexturedPbr material" }
+            pkg.buffer
+        }
+        return Material.Builder().payload(buffer, buffer.remaining()).build(engine)
     }
 
     private data class TextureCropRect(
@@ -579,37 +587,45 @@ class MetroModularLiningRenderer(
                 Engine.Backend.VULKAN -> MaterialBuilder.TargetApi.VULKAN
                 else -> MaterialBuilder.TargetApi.OPENGL
             }
-            val pkg = MaterialBuilder()
-                .name("WallPlainSeamless")
-                .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
-                .shading(MaterialBuilder.Shading.LIT)
-                .platform(MaterialBuilder.Platform.MOBILE)
-                .targetApi(targetApi)
-                .optimization(MaterialBuilder.Optimization.NONE)
-                .flipUV(false)
-                .require(MaterialBuilder.VertexAttribute.UV0)
-                .samplerParameter(
-                    MaterialBuilder.SamplerType.SAMPLER_2D,
-                    MaterialBuilder.SamplerFormat.FLOAT,
-                    MaterialBuilder.ParameterPrecision.DEFAULT,
-                    "albedoMap"
-                )
-                .material(
-                    """
-                    void material(inout MaterialInputs material) {
-                        prepareMaterial(material);
-                        vec3 col = texture(materialParams_albedoMap, getUV0()).rgb;
-                        material.baseColor = vec4(col, 1.0);
-                        material.metallic = 0.0;
-                        material.roughness = ${preset.roughness};
-                        material.reflectance = ${preset.reflectance};
-                    }
-                    """.trimIndent()
-                )
-                .build()
-            check(pkg.isValid) { "Failed compiling WallPlainSeamless material" }
+            val frag = """
+                void material(inout MaterialInputs material) {
+                    prepareMaterial(material);
+                    vec3 col = texture(materialParams_albedoMap, getUV0()).rgb;
+                    material.baseColor = vec4(col, 1.0);
+                    material.metallic = 0.0;
+                    material.roughness = ${preset.roughness};
+                    material.reflectance = ${preset.reflectance};
+                }
+            """.trimIndent()
+            val cacheKey = com.example.graphics.RuntimeMaterialCache.keyFor(
+                backend = targetApi.name,
+                materialName = "WallPlainSeamless",
+                optionsSignature = "SURFACE|LIT|MOBILE|PERF|flipUV=false|uv=true|r=${preset.roughness}|rf=${preset.reflectance}",
+                fragmentSource = frag
+            )
+            val buffer = com.example.graphics.RuntimeMaterialCache.shared.loadOrCompile(cacheKey) {
+                val pkg = MaterialBuilder()
+                    .name("WallPlainSeamless")
+                    .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
+                    .shading(MaterialBuilder.Shading.LIT)
+                    .platform(MaterialBuilder.Platform.MOBILE)
+                    .targetApi(targetApi)
+                    .optimization(MaterialBuilder.Optimization.PERFORMANCE)
+                    .flipUV(false)
+                    .require(MaterialBuilder.VertexAttribute.UV0)
+                    .samplerParameter(
+                        MaterialBuilder.SamplerType.SAMPLER_2D,
+                        MaterialBuilder.SamplerFormat.FLOAT,
+                        MaterialBuilder.ParameterPrecision.DEFAULT,
+                        "albedoMap"
+                    )
+                    .material(frag)
+                    .build()
+                check(pkg.isValid) { "Failed compiling WallPlainSeamless material" }
+                pkg.buffer
+            }
 
-            compiledMat = Material.Builder().payload(pkg.buffer, pkg.buffer.remaining()).build(engine)
+            compiledMat = Material.Builder().payload(buffer, buffer.remaining()).build(engine)
             createdInst = compiledMat.createInstance("WallPlainSeamlessInst")
             val sampler = TextureSampler(
                 if (uploaded.hasMipmaps) TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR else TextureSampler.MinFilter.LINEAR,

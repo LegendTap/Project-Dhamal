@@ -10,7 +10,7 @@
       "expectedSha256": "8405d09543cb8bf98fecbb2aa4f6843a7ef876dafc6a73fca9925a5368e721b5",
       "budgetBytes": 26000000,
       "sizeBudgetBytes": 26000000,
-      "purpose": "Primary playable R46 2-car train consist (1.0x scale, 49.91 m length) with runtime-split sliding side doors, open inter-car gangway + lead -Z cab partition, and gangway floor/bellows bridge.",
+      "purpose": "Primary playable R46 2-car train consist (1.0x scale, 49.91 m length) with runtime-split sliding side doors, open inter-car gangway + lead -Z cab partition, and open gangway floor threshold.",
       "filamentNotes": "glTF 2.0, 16 nodes/16 meshes/398,158 tris (193,198 shadow OFF / 204,960 shadow ON). Runtime emissiveFactor clamps on DriverCabin (7.8919->0.35) and CabezaTren (1.6367->0.65). KHR_materials_specular supported; gltfio auto-generates tangents for 13 NM_WITHOUT_TAN prims; img[44] is 512x512 2-bit paletted PNG (PLTE supported)."
     },
     {

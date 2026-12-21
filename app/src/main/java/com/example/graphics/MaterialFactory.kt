@@ -27,6 +27,8 @@ class MaterialFactory(private val engine: Engine) {
     val fluorescentTubeMaterial: Material
     val silhouetteMaterial: Material
     val glassTintMaterial: Material
+    val undergroundWaterMaterial: Material
+    val undergroundWaterOpaqueMaterial: Material
 
     val concreteInstance: MaterialInstance
     val concreteFloorInstance: MaterialInstance
@@ -42,12 +44,27 @@ class MaterialFactory(private val engine: Engine) {
     val glassTintInstance: MaterialInstance
     val silhouetteInstance: MaterialInstance
 
+    val dampWaterFilmInstance: MaterialInstance
+    val shallowWaterInstance: MaterialInstance
+    val standingWaterInstance: MaterialInstance
+    val deepWaterInstance: MaterialInstance
+    val lowOpaqueWaterInstance: MaterialInstance
+
+    @Volatile
+    private var activeWaterPreset: String = "MEDIUM"
+
+    val waterFilmInstance: MaterialInstance
+        get() = if (activeWaterPreset.equals("LOW", ignoreCase = true)) {
+            lowOpaqueWaterInstance
+        } else {
+            shallowWaterInstance
+        }
+
     private val floodedConcreteWalls: MaterialInstance
     private val floodedConcreteFloor: MaterialInstance
     private val floodedTileWall: MaterialInstance
     private val floodedRustedMetal: MaterialInstance
     private val floodedLightTube: MaterialInstance
-    private val floodedWaterFilm: MaterialInstance
 
     private val bunkerConcreteWalls: MaterialInstance
     private val bunkerConcreteFloor: MaterialInstance
@@ -58,6 +75,7 @@ class MaterialFactory(private val engine: Engine) {
     private val metroSet: DistrictMaterialSet
     private val floodedSet: DistrictMaterialSet
     private val bunkerSet: DistrictMaterialSet
+    private val regionSets = HashMap<String, DistrictMaterialSet>()
 
     init {
         MaterialBuilder.init()
@@ -282,6 +300,8 @@ class MaterialFactory(private val engine: Engine) {
         )
 
         glassTintMaterial = compileTransparentGlassMaterial(targetApi)
+        undergroundWaterMaterial = compileUndergroundWaterMaterial(targetApi, opaqueFallback = false)
+        undergroundWaterOpaqueMaterial = compileUndergroundWaterMaterial(targetApi, opaqueFallback = true)
 
         // Base & ABANDONED_METRO MaterialInstances (muted aged tile tint & damp concrete)
         concreteInstance = registerInstance(
@@ -398,10 +418,29 @@ class MaterialFactory(private val engine: Engine) {
                 setParameter("flickerIntensity", 1.6f)
             }
         )
-        floodedWaterFilm = registerInstance(
-            brutalistConcreteMaterial.createInstance("FloodedWaterFilm").apply {
-                setParameter("puddleCoverage", 0.95f)
-                setParameter("tintColor", 0.14f, 0.22f, 0.25f)
+        dampWaterFilmInstance = registerWaterInstance(
+            undergroundWaterMaterial.createInstance("WaterDampFilm"),
+            WaterSurfaceVariant.DAMP_FILM
+        )
+        shallowWaterInstance = registerWaterInstance(
+            undergroundWaterMaterial.createInstance("WaterShallow"),
+            WaterSurfaceVariant.SHALLOW_WATER
+        )
+        standingWaterInstance = registerWaterInstance(
+            undergroundWaterMaterial.createInstance("WaterStanding"),
+            WaterSurfaceVariant.STANDING_WATER
+        )
+        deepWaterInstance = registerWaterInstance(
+            undergroundWaterMaterial.createInstance("WaterDeep"),
+            WaterSurfaceVariant.FLOODED_DEEP
+        )
+        lowOpaqueWaterInstance = registerInstance(
+            undergroundWaterOpaqueMaterial.createInstance("WaterLowOpaque").apply {
+                setPolygonOffset(
+                    WaterMaterialPolicy.POLYGON_OFFSET_FACTOR,
+                    WaterMaterialPolicy.POLYGON_OFFSET_UNITS
+                )
+                applyWaterParams(this, WaterMaterialPolicy.resolveParams(WaterSurfaceVariant.SHALLOW_WATER, "LOW"))
             }
         )
 
@@ -451,7 +490,7 @@ class MaterialFactory(private val engine: Engine) {
             tileWall = floodedTileWall,
             rustedMetal = floodedRustedMetal,
             lightTube = floodedLightTube,
-            waterFilm = floodedWaterFilm
+            waterFilm = shallowWaterInstance
         )
         bunkerSet = DistrictMaterialSet(
             concreteWalls = bunkerConcreteWalls,
@@ -461,12 +500,112 @@ class MaterialFactory(private val engine: Engine) {
             lightTube = bunkerLightTube,
             waterFilm = null
         )
+
+        // Populate all 6 authoritative region material sets (zero extra shader compilations)
+        for (profile in com.example.world.render.EnvironmentProfileCatalog.regions) {
+            val baseWater = profile.waterVariant?.let { waterInstanceForVariant(it) }
+            val rTiles = registerInstance(
+                metroTilesMaterial.createInstance("RegionTiles_${profile.regionId}").apply {
+                    setParameter("tileTint", profile.wallTintR, profile.wallTintG, profile.wallTintB)
+                    setParameter("grimeAmount", profile.grimeAmount)
+                }
+            )
+            val rFloor = registerInstance(
+                brutalistConcreteMaterial.createInstance("RegionFloor_${profile.regionId}").apply {
+                    setParameter("puddleCoverage", profile.floorPuddleCoverage)
+                    setParameter("tintColor", 0.62f + profile.wallTintR * 0.65f, 0.62f + profile.wallTintG * 0.65f, 0.62f + profile.wallTintB * 0.65f)
+                }
+            )
+            val rLight = registerInstance(
+                fluorescentTubeMaterial.createInstance("RegionTube_${profile.regionId}").apply {
+                    setParameter("emissiveColor", profile.fixtureR, profile.fixtureG, profile.fixtureB)
+                    setParameter("flickerIntensity", 1.7f * profile.fixtureIntensityScale)
+                }
+            )
+            val baseWalls = when (profile.compatibleDistrict) {
+                DistrictType.FLOODED_MAINTENANCE -> floodedConcreteWalls
+                DistrictType.DEEP_BUNKER -> bunkerConcreteWalls
+                DistrictType.ABANDONED_METRO -> concreteInstance
+            }
+            val baseMetal = when (profile.compatibleDistrict) {
+                DistrictType.FLOODED_MAINTENANCE -> floodedRustedMetal
+                DistrictType.DEEP_BUNKER -> bunkerRustedMetal
+                DistrictType.ABANDONED_METRO -> rustedMetalInstance
+            }
+            regionSets[profile.regionId] = DistrictMaterialSet(
+                concreteWalls = baseWalls,
+                concreteFloor = rFloor,
+                tileWall = rTiles,
+                rustedMetal = baseMetal,
+                lightTube = rLight,
+                waterFilm = baseWater
+            )
+        }
     }
 
     fun forDistrict(district: DistrictType): DistrictMaterialSet = when (district) {
         DistrictType.ABANDONED_METRO -> metroSet
-        DistrictType.FLOODED_MAINTENANCE -> floodedSet
+        DistrictType.FLOODED_MAINTENANCE -> floodedSet.copy(waterFilm = waterFilmInstance)
         DistrictType.DEEP_BUNKER -> bunkerSet
+    }
+
+    fun forRegion(regionId: String): DistrictMaterialSet {
+        val set = regionSets[regionId] ?: metroSet
+        return if (set.waterFilm != null && activeWaterPreset.equals("LOW", ignoreCase = true)) {
+            set.copy(waterFilm = lowOpaqueWaterInstance)
+        } else {
+            set
+        }
+    }
+
+    fun waterInstanceForVariant(variant: WaterSurfaceVariant): MaterialInstance {
+        if (activeWaterPreset.equals("LOW", ignoreCase = true)) return lowOpaqueWaterInstance
+        return when (variant) {
+            WaterSurfaceVariant.DAMP_FILM -> dampWaterFilmInstance
+            WaterSurfaceVariant.SHALLOW_WATER -> shallowWaterInstance
+            WaterSurfaceVariant.STANDING_WATER -> standingWaterInstance
+            WaterSurfaceVariant.FLOODED_DEEP -> deepWaterInstance
+        }
+    }
+
+    fun updateWaterQuality(presetName: String) {
+        activeWaterPreset = presetName
+        applyWaterParams(dampWaterFilmInstance, WaterMaterialPolicy.resolveParams(WaterSurfaceVariant.DAMP_FILM, presetName))
+        applyWaterParams(shallowWaterInstance, WaterMaterialPolicy.resolveParams(WaterSurfaceVariant.SHALLOW_WATER, presetName))
+        applyWaterParams(standingWaterInstance, WaterMaterialPolicy.resolveParams(WaterSurfaceVariant.STANDING_WATER, presetName))
+        applyWaterParams(deepWaterInstance, WaterMaterialPolicy.resolveParams(WaterSurfaceVariant.FLOODED_DEEP, presetName))
+    }
+
+    fun updateWaterTime(timeSec: Float) {
+        val wrapped = timeSec % 628.3185f
+        if (activeWaterPreset.equals("LOW", ignoreCase = true)) return
+        dampWaterFilmInstance.setParameter("rippleTime", wrapped)
+        shallowWaterInstance.setParameter("rippleTime", wrapped)
+        standingWaterInstance.setParameter("rippleTime", wrapped)
+        deepWaterInstance.setParameter("rippleTime", wrapped)
+    }
+
+    private fun registerWaterInstance(
+        inst: MaterialInstance,
+        variant: WaterSurfaceVariant
+    ): MaterialInstance {
+        inst.setPolygonOffset(
+            WaterMaterialPolicy.POLYGON_OFFSET_FACTOR,
+            WaterMaterialPolicy.POLYGON_OFFSET_UNITS
+        )
+        applyWaterParams(inst, WaterMaterialPolicy.resolveParams(variant, activeWaterPreset))
+        return registerInstance(inst)
+    }
+
+    private fun applyWaterParams(inst: MaterialInstance, p: ResolvedWaterShaderParams) {
+        inst.setParameter("waterTint", p.tintR, p.tintG, p.tintB)
+        inst.setParameter("opacity", p.opacity)
+        inst.setParameter("roughnessVal", p.roughness)
+        inst.setParameter("reflectanceVal", p.reflectance)
+        inst.setParameter("rippleStrength", p.rippleStrength)
+        inst.setParameter("rippleFreq", p.rippleFreq)
+        inst.setParameter("fresnelBoost", p.fresnelBoost)
+        inst.setParameter("rippleTime", 0f)
     }
 
     private fun registerInstance(inst: MaterialInstance): MaterialInstance {
@@ -481,65 +620,151 @@ class MaterialFactory(private val engine: Engine) {
         configure: MaterialBuilder.() -> Unit,
         fragmentCode: String
     ): Material {
-        val builder = MaterialBuilder()
-            .name(name)
-            .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
-            .shading(MaterialBuilder.Shading.LIT)
-            .platform(MaterialBuilder.Platform.MOBILE)
-            .targetApi(targetApi)
-            .optimization(MaterialBuilder.Optimization.NONE)
+        val cacheKey = RuntimeMaterialCache.keyFor(
+            backend = targetApi.name,
+            materialName = name,
+            optionsSignature = "SURFACE|LIT|MOBILE|PERF|uv=$requireUv",
+            fragmentSource = fragmentCode
+        )
+        val buffer = RuntimeMaterialCache.shared.loadOrCompile(cacheKey) {
+            val builder = MaterialBuilder()
+                .name(name)
+                .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
+                .shading(MaterialBuilder.Shading.LIT)
+                .platform(MaterialBuilder.Platform.MOBILE)
+                .targetApi(targetApi)
+                .optimization(MaterialBuilder.Optimization.PERFORMANCE)
 
-        if (requireUv) {
-            builder.require(MaterialBuilder.VertexAttribute.UV0)
+            if (requireUv) {
+                builder.require(MaterialBuilder.VertexAttribute.UV0)
+            }
+            builder.configure()
+            builder.material(fragmentCode)
+
+            val pkg = builder.build()
+            check(pkg.isValid) { "Failed to compile procedural Filament material: $name" }
+            pkg.buffer
         }
-        builder.configure()
-        builder.material(fragmentCode)
 
-        val pkg = builder.build()
-        check(pkg.isValid) { "Failed to compile procedural Filament material: $name" }
-
-        val buffer = pkg.buffer
         val material = Material.Builder()
             .payload(buffer, buffer.remaining())
             .build(engine)
 
-        Log.i(TAG, "Compiled runtime procedural PBR material: $name")
+        Log.i(TAG, "Loaded/compiled runtime procedural PBR material: $name")
         materials.add(material)
         return material
     }
 
     private fun compileTransparentGlassMaterial(targetApi: MaterialBuilder.TargetApi): Material {
-        val builder = MaterialBuilder()
-            .name("ArchitecturalGlassBlend")
-            .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
-            .shading(MaterialBuilder.Shading.LIT)
-            .blending(MaterialBuilder.BlendingMode.TRANSPARENT)
-            .depthWrite(BLEND_GLASS_DEPTH_WRITE)
-            .doubleSided(true)
-            .platform(MaterialBuilder.Platform.MOBILE)
-            .targetApi(targetApi)
-            .optimization(MaterialBuilder.Optimization.NONE)
-            .uniformParameter(MaterialBuilder.UniformType.FLOAT3, "tintColor")
-            .uniformParameter(MaterialBuilder.UniformType.FLOAT, "opacity")
-            .material(
-                """
-                void material(inout MaterialInputs material) {
-                    prepareMaterial(material);
-                    float a = clamp(materialParams.opacity, 0.02, 0.45);
-                    material.baseColor = vec4(materialParams.tintColor * a, a);
-                    material.metallic = 0.0;
-                    material.roughness = 0.12;
-                    material.reflectance = 0.55;
-                }
-                """.trimIndent()
-            )
-        val pkg = builder.build()
-        check(pkg.isValid) { "Failed to compile ArchitecturalGlassBlend" }
-        val buffer = pkg.buffer
+        val frag = """
+            void material(inout MaterialInputs material) {
+                prepareMaterial(material);
+                float a = clamp(materialParams.opacity, 0.02, 0.45);
+                material.baseColor = vec4(materialParams.tintColor * a, a);
+                material.metallic = 0.0;
+                material.roughness = 0.12;
+                material.reflectance = 0.55;
+            }
+        """.trimIndent()
+        val cacheKey = RuntimeMaterialCache.keyFor(
+            backend = targetApi.name,
+            materialName = "ArchitecturalGlassBlend",
+            optionsSignature = "SURFACE|LIT|TRANSPARENT|dw=$BLEND_GLASS_DEPTH_WRITE|ds=true|PERF",
+            fragmentSource = frag
+        )
+        val buffer = RuntimeMaterialCache.shared.loadOrCompile(cacheKey) {
+            val pkg = MaterialBuilder()
+                .name("ArchitecturalGlassBlend")
+                .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
+                .shading(MaterialBuilder.Shading.LIT)
+                .blending(MaterialBuilder.BlendingMode.TRANSPARENT)
+                .depthWrite(BLEND_GLASS_DEPTH_WRITE)
+                .doubleSided(true)
+                .platform(MaterialBuilder.Platform.MOBILE)
+                .targetApi(targetApi)
+                .optimization(MaterialBuilder.Optimization.PERFORMANCE)
+                .uniformParameter(MaterialBuilder.UniformType.FLOAT3, "tintColor")
+                .uniformParameter(MaterialBuilder.UniformType.FLOAT, "opacity")
+                .material(frag)
+                .build()
+            check(pkg.isValid) { "Failed to compile ArchitecturalGlassBlend" }
+            pkg.buffer
+        }
         val material = Material.Builder()
             .payload(buffer, buffer.remaining())
             .build(engine)
-        Log.i(TAG, "Compiled runtime BLEND glass material (depthWrite=$BLEND_GLASS_DEPTH_WRITE)")
+        Log.i(TAG, "Loaded/compiled BLEND glass material (depthWrite=$BLEND_GLASS_DEPTH_WRITE)")
+        materials.add(material)
+        return material
+    }
+
+    private fun compileUndergroundWaterMaterial(
+        targetApi: MaterialBuilder.TargetApi,
+        opaqueFallback: Boolean
+    ): Material {
+        val matName = if (opaqueFallback) "UndergroundWaterOpaque" else "UndergroundWaterSurface"
+        val frag = """
+            void material(inout MaterialInputs material) {
+                vec2 uv = getUV0() * max(0.5, materialParams.rippleFreq);
+                float t = materialParams.rippleTime;
+                float rAmp = clamp(materialParams.rippleStrength, 0.0, 0.25);
+                float wx = sin(uv.x * 5.2 + t * 1.15 + cos(uv.y * 3.7 - t * 0.72));
+                float wy = cos(uv.y * 4.8 - t * 0.95 + sin(uv.x * 3.1 + t * 0.64));
+                material.normal = normalize(vec3(wx * rAmp, wy * rAmp, 1.0));
+                prepareMaterial(material);
+
+                vec3 viewDir = normalize(getWorldViewVector());
+                vec3 surfN = normalize(getWorldNormalVector());
+                float ndv = clamp(dot(surfN, viewDir), 0.0, 1.0);
+                float fresnel = pow(1.0 - ndv, 3.5) * clamp(materialParams.fresnelBoost, 0.0, 1.0);
+
+                float alpha = ${if (opaqueFallback) "1.0" else "clamp(mix(materialParams.opacity, 0.96, fresnel * 0.45), 0.20, 0.96)"};
+                vec3 mineralBase = materialParams.waterTint;
+                vec3 skyTint = vec3(0.11, 0.16, 0.18) * fresnel;
+                vec3 color = clamp(mineralBase + skyTint, 0.005, 0.38);
+
+                material.baseColor = vec4(color * alpha, alpha);
+                material.metallic = 0.0;
+                material.roughness = clamp(materialParams.roughnessVal, 0.025, 0.25);
+                material.reflectance = clamp(materialParams.reflectanceVal, 0.50, 0.96);
+            }
+        """.trimIndent()
+        val cacheKey = RuntimeMaterialCache.keyFor(
+            backend = targetApi.name,
+            materialName = matName,
+            optionsSignature = "SURFACE|LIT|opaque=$opaqueFallback|PERF|uv=true",
+            fragmentSource = frag
+        )
+        val buffer = RuntimeMaterialCache.shared.loadOrCompile(cacheKey) {
+            val builder = MaterialBuilder()
+                .name(matName)
+                .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
+                .shading(MaterialBuilder.Shading.LIT)
+                .platform(MaterialBuilder.Platform.MOBILE)
+                .targetApi(targetApi)
+                .optimization(MaterialBuilder.Optimization.PERFORMANCE)
+                .require(MaterialBuilder.VertexAttribute.UV0)
+                .uniformParameter(MaterialBuilder.UniformType.FLOAT3, "waterTint")
+                .uniformParameter(MaterialBuilder.UniformType.FLOAT, "opacity")
+                .uniformParameter(MaterialBuilder.UniformType.FLOAT, "roughnessVal")
+                .uniformParameter(MaterialBuilder.UniformType.FLOAT, "reflectanceVal")
+                .uniformParameter(MaterialBuilder.UniformType.FLOAT, "rippleStrength")
+                .uniformParameter(MaterialBuilder.UniformType.FLOAT, "rippleFreq")
+                .uniformParameter(MaterialBuilder.UniformType.FLOAT, "fresnelBoost")
+                .uniformParameter(MaterialBuilder.UniformType.FLOAT, "rippleTime")
+                .material(frag)
+            if (!opaqueFallback) {
+                builder.blending(MaterialBuilder.BlendingMode.TRANSPARENT)
+                builder.depthWrite(false)
+            }
+            val pkg = builder.build()
+            check(pkg.isValid) { "Failed to compile $matName" }
+            pkg.buffer
+        }
+        val material = Material.Builder()
+            .payload(buffer, buffer.remaining())
+            .build(engine)
+        Log.i(TAG, "Loaded/compiled underground water material: $matName")
         materials.add(material)
         return material
     }
