@@ -13,6 +13,8 @@ import java.util.concurrent.atomic.AtomicLong
  * Pure Kotlin (zero android.* / Filament dependencies) so keying, atomic write, corruption
  * recovery, eviction, and hit/miss accounting are JVM-unit-testable.
  *
+ * Strictly stores raw ByteArray payloads encoded as "FMTC" v1 — NEVER Engine/Material handles.
+ *
  * File format (little-endian):
  *   [4B magic "FMTC"] [4B schemaVersion=1] [4B payloadLen] [32B payloadSha256] [payloadLen B bytecode]
  */
@@ -48,6 +50,43 @@ data class MaterialCacheStats(
     val bytesWritten: Long,
     val evictions: Int
 )
+
+/**
+ * Pure-Kotlin state machine guaranteeing backend-switch flags and HUD visibility always recover,
+ * even when teardown or engine creation throws.
+ */
+class BackendSwitchState {
+    @Volatile
+    var isSwitching: Boolean = false
+        private set
+
+    @Volatile
+    var lastError: String? = null
+        private set
+
+    fun <T> runSwitch(block: () -> T): Result<T>? {
+        synchronized(this) {
+            if (isSwitching) return null
+            isSwitching = true
+        }
+        return try {
+            val value = block()
+            lastError = null
+            Result.success(value)
+        } catch (err: Throwable) {
+            lastError = err.message ?: err.javaClass.simpleName
+            Result.failure(err)
+        } finally {
+            synchronized(this) {
+                isSwitching = false
+            }
+        }
+    }
+
+    fun clearError() {
+        lastError = null
+    }
+}
 
 class RuntimeMaterialCache(
     private val cacheDir: File?,
@@ -107,6 +146,20 @@ class RuntimeMaterialCache(
         }
     }
 
+    fun invalidate(key: MaterialCacheKey): Boolean {
+        val dir = cacheDir ?: return false
+        val file = File(dir, "${key.toDigest()}.fmat")
+        val tmp = File(dir, "${key.toDigest()}.fmat.tmp")
+        synchronized(lock) {
+            runCatching { if (tmp.exists()) tmp.delete() }
+            val deleted = runCatching { file.isFile && file.delete() }.getOrDefault(false)
+            if (deleted) {
+                corruptRecoveries.incrementAndGet()
+            }
+            return deleted
+        }
+    }
+
     fun store(key: MaterialCacheKey, payload: ByteArray): Boolean {
         val dir = cacheDir ?: return false
         if (payload.isEmpty()) return false
@@ -117,11 +170,14 @@ class RuntimeMaterialCache(
                 if (!dir.exists()) dir.mkdirs()
                 val encoded = encode(payload)
                 tmp.writeBytes(encoded)
-                if (file.exists()) file.delete()
+                // Attempt POSIX atomic replace first before falling back to delete + write.
                 val renamed = tmp.renameTo(file)
                 if (!renamed) {
-                    file.writeBytes(encoded)
-                    tmp.delete()
+                    if (file.exists()) file.delete()
+                    if (!tmp.renameTo(file)) {
+                        file.writeBytes(encoded)
+                        tmp.delete()
+                    }
                 }
                 writes.incrementAndGet()
                 bytesWritten.addAndGet(encoded.size.toLong())
@@ -139,6 +195,35 @@ class RuntimeMaterialCache(
         compile: () -> ByteBuffer
     ): ByteBuffer {
         load(key)?.let { return it }
+        return compileAndStore(key, compile)
+    }
+
+    /**
+     * Loads cached bytecode and constructs the runtime object via [build].
+     * If loading a cached entry fails inside [build] (corrupt or driver-rejected payload),
+     * the cached file is purged immediately and [compile] + [build] is retried from scratch.
+     */
+    fun <T> loadOrCompileWithFallback(
+        key: MaterialCacheKey,
+        compile: () -> ByteBuffer,
+        build: (ByteBuffer) -> T
+    ): T {
+        val cached = load(key)
+        if (cached != null) {
+            try {
+                return build(cached)
+            } catch (_: Throwable) {
+                invalidate(key)
+            }
+        }
+        val fresh = compileAndStore(key, compile)
+        return build(fresh)
+    }
+
+    private fun compileAndStore(
+        key: MaterialCacheKey,
+        compile: () -> ByteBuffer
+    ): ByteBuffer {
         val compiled = compile()
         val copy = compiled.duplicate()
         val bytes = ByteArray(copy.remaining())
@@ -189,6 +274,24 @@ class RuntimeMaterialCache(
             shared = RuntimeMaterialCache(subDir)
         }
 
+        /**
+         * Validates that cache keys strictly use a resolved graphics API backend
+         * (`VULKAN` or `OPENGL`) and never `"AUTO"` or blank/stale strings.
+         */
+        fun resolveBackendKey(backendName: String): String {
+            val normalized = backendName.trim().uppercase(Locale.ROOT)
+            require(normalized.isNotEmpty() && !normalized.contains("AUTO")) {
+                "Cache key backend must be a resolved API (VULKAN/OPENGL), got: '$backendName'"
+            }
+            return when (normalized) {
+                "VULKAN" -> "VULKAN"
+                "OPENGL", "OPENGL ES", "OPENGL ES 3.2", "GLES" -> "OPENGL"
+                else -> throw IllegalArgumentException(
+                    "Unsupported resolved cache backend: '$backendName' (expected VULKAN or OPENGL)"
+                )
+            }
+        }
+
         fun sha256Bytes(bytes: ByteArray): ByteArray =
             MessageDigest.getInstance("SHA-256").digest(bytes)
 
@@ -202,7 +305,7 @@ class RuntimeMaterialCache(
             fragmentSource: String
         ): MaterialCacheKey = MaterialCacheKey(
             filamentVersion = FILAMENT_VERSION,
-            backend = backend,
+            backend = resolveBackendKey(backend),
             materialName = materialName,
             optionsSignature = optionsSignature,
             sourceHash = sha256Hex(fragmentSource.toByteArray(Charsets.UTF_8))

@@ -53,6 +53,9 @@ class MaterialFactory(private val engine: Engine) {
     @Volatile
     private var activeWaterPreset: String = "MEDIUM"
 
+    @Volatile
+    private var isDestroyed: Boolean = false
+
     val waterFilmInstance: MaterialInstance
         get() = if (activeWaterPreset.equals("LOW", ignoreCase = true)) {
             lowOpaqueWaterInstance
@@ -440,7 +443,11 @@ class MaterialFactory(private val engine: Engine) {
                     WaterMaterialPolicy.POLYGON_OFFSET_FACTOR,
                     WaterMaterialPolicy.POLYGON_OFFSET_UNITS
                 )
-                applyWaterParams(this, WaterMaterialPolicy.resolveParams(WaterSurfaceVariant.SHALLOW_WATER, "LOW"))
+                applyWaterParams(
+                    this,
+                    WaterMaterialPolicy.resolveParams(WaterSurfaceVariant.SHALLOW_WATER, "LOW"),
+                    includeOpacity = false
+                )
             }
         )
 
@@ -569,6 +576,7 @@ class MaterialFactory(private val engine: Engine) {
     }
 
     fun updateWaterQuality(presetName: String) {
+        if (isDestroyed) return
         activeWaterPreset = presetName
         applyWaterParams(dampWaterFilmInstance, WaterMaterialPolicy.resolveParams(WaterSurfaceVariant.DAMP_FILM, presetName))
         applyWaterParams(shallowWaterInstance, WaterMaterialPolicy.resolveParams(WaterSurfaceVariant.SHALLOW_WATER, presetName))
@@ -577,6 +585,7 @@ class MaterialFactory(private val engine: Engine) {
     }
 
     fun updateWaterTime(timeSec: Float) {
+        if (isDestroyed) return
         val wrapped = timeSec % 628.3185f
         if (activeWaterPreset.equals("LOW", ignoreCase = true)) return
         dampWaterFilmInstance.setParameter("rippleTime", wrapped)
@@ -597,9 +606,15 @@ class MaterialFactory(private val engine: Engine) {
         return registerInstance(inst)
     }
 
-    private fun applyWaterParams(inst: MaterialInstance, p: ResolvedWaterShaderParams) {
+    private fun applyWaterParams(
+        inst: MaterialInstance,
+        p: ResolvedWaterShaderParams,
+        includeOpacity: Boolean = true
+    ) {
         inst.setParameter("waterTint", p.tintR, p.tintG, p.tintB)
-        inst.setParameter("opacity", p.opacity)
+        if (includeOpacity) {
+            inst.setParameter("opacity", p.opacity)
+        }
         inst.setParameter("roughnessVal", p.roughness)
         inst.setParameter("reflectanceVal", p.reflectance)
         inst.setParameter("rippleStrength", p.rippleStrength)
@@ -626,29 +641,33 @@ class MaterialFactory(private val engine: Engine) {
             optionsSignature = "SURFACE|LIT|MOBILE|PERF|uv=$requireUv",
             fragmentSource = fragmentCode
         )
-        val buffer = RuntimeMaterialCache.shared.loadOrCompile(cacheKey) {
-            val builder = MaterialBuilder()
-                .name(name)
-                .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
-                .shading(MaterialBuilder.Shading.LIT)
-                .platform(MaterialBuilder.Platform.MOBILE)
-                .targetApi(targetApi)
-                .optimization(MaterialBuilder.Optimization.PERFORMANCE)
+        val material = RuntimeMaterialCache.shared.loadOrCompileWithFallback(
+            key = cacheKey,
+            compile = {
+                val builder = MaterialBuilder()
+                    .name(name)
+                    .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
+                    .shading(MaterialBuilder.Shading.LIT)
+                    .platform(MaterialBuilder.Platform.MOBILE)
+                    .targetApi(targetApi)
+                    .optimization(MaterialBuilder.Optimization.PERFORMANCE)
 
-            if (requireUv) {
-                builder.require(MaterialBuilder.VertexAttribute.UV0)
+                if (requireUv) {
+                    builder.require(MaterialBuilder.VertexAttribute.UV0)
+                }
+                builder.configure()
+                builder.material(fragmentCode)
+
+                val pkg = builder.build()
+                check(pkg.isValid) { "Failed to compile procedural Filament material: $name" }
+                pkg.buffer
+            },
+            build = { buffer ->
+                Material.Builder()
+                    .payload(buffer, buffer.remaining())
+                    .build(engine)
             }
-            builder.configure()
-            builder.material(fragmentCode)
-
-            val pkg = builder.build()
-            check(pkg.isValid) { "Failed to compile procedural Filament material: $name" }
-            pkg.buffer
-        }
-
-        val material = Material.Builder()
-            .payload(buffer, buffer.remaining())
-            .build(engine)
+        )
 
         Log.i(TAG, "Loaded/compiled runtime procedural PBR material: $name")
         materials.add(material)
@@ -672,27 +691,32 @@ class MaterialFactory(private val engine: Engine) {
             optionsSignature = "SURFACE|LIT|TRANSPARENT|dw=$BLEND_GLASS_DEPTH_WRITE|ds=true|PERF",
             fragmentSource = frag
         )
-        val buffer = RuntimeMaterialCache.shared.loadOrCompile(cacheKey) {
-            val pkg = MaterialBuilder()
-                .name("ArchitecturalGlassBlend")
-                .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
-                .shading(MaterialBuilder.Shading.LIT)
-                .blending(MaterialBuilder.BlendingMode.TRANSPARENT)
-                .depthWrite(BLEND_GLASS_DEPTH_WRITE)
-                .doubleSided(true)
-                .platform(MaterialBuilder.Platform.MOBILE)
-                .targetApi(targetApi)
-                .optimization(MaterialBuilder.Optimization.PERFORMANCE)
-                .uniformParameter(MaterialBuilder.UniformType.FLOAT3, "tintColor")
-                .uniformParameter(MaterialBuilder.UniformType.FLOAT, "opacity")
-                .material(frag)
-                .build()
-            check(pkg.isValid) { "Failed to compile ArchitecturalGlassBlend" }
-            pkg.buffer
-        }
-        val material = Material.Builder()
-            .payload(buffer, buffer.remaining())
-            .build(engine)
+        val material = RuntimeMaterialCache.shared.loadOrCompileWithFallback(
+            key = cacheKey,
+            compile = {
+                val pkg = MaterialBuilder()
+                    .name("ArchitecturalGlassBlend")
+                    .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
+                    .shading(MaterialBuilder.Shading.LIT)
+                    .blending(MaterialBuilder.BlendingMode.TRANSPARENT)
+                    .depthWrite(BLEND_GLASS_DEPTH_WRITE)
+                    .doubleSided(true)
+                    .platform(MaterialBuilder.Platform.MOBILE)
+                    .targetApi(targetApi)
+                    .optimization(MaterialBuilder.Optimization.PERFORMANCE)
+                    .uniformParameter(MaterialBuilder.UniformType.FLOAT3, "tintColor")
+                    .uniformParameter(MaterialBuilder.UniformType.FLOAT, "opacity")
+                    .material(frag)
+                    .build()
+                check(pkg.isValid) { "Failed to compile ArchitecturalGlassBlend" }
+                pkg.buffer
+            },
+            build = { buffer ->
+                Material.Builder()
+                    .payload(buffer, buffer.remaining())
+                    .build(engine)
+            }
+        )
         Log.i(TAG, "Loaded/compiled BLEND glass material (depthWrite=$BLEND_GLASS_DEPTH_WRITE)")
         materials.add(material)
         return material
@@ -735,54 +759,64 @@ class MaterialFactory(private val engine: Engine) {
             optionsSignature = "SURFACE|LIT|opaque=$opaqueFallback|PERF|uv=true",
             fragmentSource = frag
         )
-        val buffer = RuntimeMaterialCache.shared.loadOrCompile(cacheKey) {
-            val builder = MaterialBuilder()
-                .name(matName)
-                .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
-                .shading(MaterialBuilder.Shading.LIT)
-                .platform(MaterialBuilder.Platform.MOBILE)
-                .targetApi(targetApi)
-                .optimization(MaterialBuilder.Optimization.PERFORMANCE)
-                .require(MaterialBuilder.VertexAttribute.UV0)
-                .uniformParameter(MaterialBuilder.UniformType.FLOAT3, "waterTint")
-                .uniformParameter(MaterialBuilder.UniformType.FLOAT, "opacity")
-                .uniformParameter(MaterialBuilder.UniformType.FLOAT, "roughnessVal")
-                .uniformParameter(MaterialBuilder.UniformType.FLOAT, "reflectanceVal")
-                .uniformParameter(MaterialBuilder.UniformType.FLOAT, "rippleStrength")
-                .uniformParameter(MaterialBuilder.UniformType.FLOAT, "rippleFreq")
-                .uniformParameter(MaterialBuilder.UniformType.FLOAT, "fresnelBoost")
-                .uniformParameter(MaterialBuilder.UniformType.FLOAT, "rippleTime")
-                .material(frag)
-            if (!opaqueFallback) {
-                builder.blending(MaterialBuilder.BlendingMode.TRANSPARENT)
-                builder.depthWrite(false)
+        val material = RuntimeMaterialCache.shared.loadOrCompileWithFallback(
+            key = cacheKey,
+            compile = {
+                val builder = MaterialBuilder()
+                    .name(matName)
+                    .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
+                    .shading(MaterialBuilder.Shading.LIT)
+                    .platform(MaterialBuilder.Platform.MOBILE)
+                    .targetApi(targetApi)
+                    .optimization(MaterialBuilder.Optimization.PERFORMANCE)
+                    .require(MaterialBuilder.VertexAttribute.UV0)
+                    .uniformParameter(MaterialBuilder.UniformType.FLOAT3, "waterTint")
+                    .uniformParameter(MaterialBuilder.UniformType.FLOAT, "roughnessVal")
+                    .uniformParameter(MaterialBuilder.UniformType.FLOAT, "reflectanceVal")
+                    .uniformParameter(MaterialBuilder.UniformType.FLOAT, "rippleStrength")
+                    .uniformParameter(MaterialBuilder.UniformType.FLOAT, "rippleFreq")
+                    .uniformParameter(MaterialBuilder.UniformType.FLOAT, "fresnelBoost")
+                    .uniformParameter(MaterialBuilder.UniformType.FLOAT, "rippleTime")
+                    .material(frag)
+                if (!opaqueFallback) {
+                    builder.uniformParameter(MaterialBuilder.UniformType.FLOAT, "opacity")
+                    builder.blending(MaterialBuilder.BlendingMode.TRANSPARENT)
+                    builder.depthWrite(false)
+                }
+                val pkg = builder.build()
+                check(pkg.isValid) { "Failed to compile $matName" }
+                pkg.buffer
+            },
+            build = { buffer ->
+                Material.Builder()
+                    .payload(buffer, buffer.remaining())
+                    .build(engine)
             }
-            val pkg = builder.build()
-            check(pkg.isValid) { "Failed to compile $matName" }
-            pkg.buffer
-        }
-        val material = Material.Builder()
-            .payload(buffer, buffer.remaining())
-            .build(engine)
+        )
         Log.i(TAG, "Loaded/compiled underground water material: $matName")
         materials.add(material)
         return material
     }
 
     fun updateFluorescentFlicker(mainIntensity: Float, emergencyIntensity: Float) {
+        if (isDestroyed) return
         fluorescentInstance.setParameter("flickerIntensity", mainIntensity)
         floodedLightTube.setParameter("flickerIntensity", mainIntensity * 0.85f)
         bunkerLightTube.setParameter("flickerIntensity", mainIntensity * 0.72f)
         emergencyLightInstance.setParameter("flickerIntensity", emergencyIntensity)
     }
 
-    fun destroy() {
+    fun destroy(shutdownMaterialBuilder: Boolean = true) {
+        if (isDestroyed) return
+        isDestroyed = true
         instances.forEach { engine.destroyMaterialInstance(it) }
         instances.clear()
 
         materials.forEach { engine.destroyMaterial(it) }
         materials.clear()
-        MaterialBuilder.shutdown()
+        if (shutdownMaterialBuilder) {
+            MaterialBuilder.shutdown()
+        }
     }
 
     companion object {

@@ -28,34 +28,27 @@ class LightingRig(
     private val ambientBounceEntity: Int
     private val indirectLight: IndirectLight
     private var activeColorGrading: ColorGrading? = null
+    private val colorGradingRetirer = DeferredHandleRetirer<ColorGrading>(
+        retireAfterFrames = DeferredHandleRetirer.DEFAULT_RETIRE_AFTER_FRAMES
+    )
+    private var isDestroyed: Boolean = false
     private val toneMapper = ToneMapper.ACES()
 
     private val pointLightPool = IntArray(POOL_SIZE)
     private val platformTrainFixtureEntities = IntArray(TrainExteriorFixPolicy.PLATFORM_FIXTURE_LIGHTS.size)
     private val lightFlickerSeeds = FloatArray(POOL_SIZE) { idx -> (idx + 1) * 1.73f }
-    private val assignedAnchors = arrayOfNulls<LightCandidate>(POOL_SIZE)
+    private val slotSelector = LightPoolSlotSelector(
+        poolSize = POOL_SIZE,
+        maxCandidatesTracked = MAX_CANDIDATE_TRACKED,
+        hysteresisAdvantageM = HYSTERESIS_ADVANTAGE_M
+    )
 
     private val regionProfiles = EnvironmentProfileCatalog.regions
     // Smooth ~2.0s 6-region blend weights matching EnvironmentProfileCatalog.regions order
     private val regionWeights = FloatArray(regionProfiles.size) { if (it == 0) 1f else 0f }
     private val blendedFogColor = floatArrayOf(0.011f, 0.014f, 0.016f)
-    private val candidateBuffer = ArrayList<LightCandidate>(64)
-    private val candidateTakenBuffer = BooleanArray(MAX_CANDIDATE_TRACKED)
+    private val candidateBuffer = ArrayList<LightAnchorCandidate>(64)
     private val colorGradingTracker = ColorGradingCacheTracker()
-
-    private data class LightCandidate(
-        val x: Double,
-        val y: Double,
-        val z: Double,
-        val isTrainInterior: Boolean,
-        val regionIndex: Int,
-        val distSq: Double = 0.0
-    ) {
-        fun samePosition(other: LightCandidate): Boolean =
-            abs(x - other.x) < 0.15 &&
-                abs(z - other.z) < 0.15 &&
-                isTrainInterior == other.isTrainInterior
-    }
 
     private val smoothFlashDir = floatArrayOf(1f, 0f, 0f)
     private val targetFwd = FloatArray(3)
@@ -157,6 +150,7 @@ class LightingRig(
         settingsManager: GraphicsSettingsManager,
         trainFixEnabled: Boolean = true
     ) {
+        if (isDestroyed) return
         elapsedTime += dt
         val lm = engine.lightManager
 
@@ -247,7 +241,7 @@ class LightingRig(
             val ddz = az - pz
             val dSq = ddx * ddx + ddz * ddz
             if (dSq <= CUTOFF_DIST_SQ && candidateBuffer.size < MAX_CANDIDATE_TRACKED) {
-                candidateBuffer.add(LightCandidate(ax, ay, az, isTrain, rIdx, dSq))
+                candidateBuffer.add(LightAnchorCandidate(ax, ay, az, isTrain, rIdx, dSq))
             }
         }
 
@@ -272,62 +266,7 @@ class LightingRig(
             }
         }
 
-        candidateBuffer.sortBy { it.distSq }
-        val candidates = candidateBuffer
-
-        for (i in activePoolCap until POOL_SIZE) {
-            assignedAnchors[i] = null
-        }
-
-        val candidateTaken = candidateTakenBuffer
-        for (i in candidates.indices) candidateTaken[i] = false
-        for (slot in 0 until activePoolCap) {
-            val prev = assignedAnchors[slot] ?: continue
-            var matchedIdx = -1
-            for (cIdx in candidates.indices) {
-                if (!candidateTaken[cIdx] && prev.samePosition(candidates[cIdx])) {
-                    matchedIdx = cIdx
-                    break
-                }
-            }
-            if (matchedIdx >= 0) {
-                assignedAnchors[slot] = candidates[matchedIdx]
-                candidateTaken[matchedIdx] = true
-            } else {
-                assignedAnchors[slot] = null
-            }
-        }
-
-        for (slot in 0 until activePoolCap) {
-            if (assignedAnchors[slot] != null) continue
-            val nextIdx = candidateTaken.indexOfFirst { !it }
-            if (nextIdx >= 0) {
-                assignedAnchors[slot] = candidates[nextIdx]
-                candidateTaken[nextIdx] = true
-            }
-        }
-
-        for (cIdx in candidates.indices) {
-            if (candidateTaken[cIdx]) continue
-            val cand = candidates[cIdx]
-            val candDist = sqrt(cand.distSq)
-            var worstSlot = -1
-            var worstDist = candDist
-            for (slot in 0 until activePoolCap) {
-                val cur = assignedAnchors[slot] ?: continue
-                val curDist = sqrt(cur.distSq)
-                if (curDist > worstDist) {
-                    worstDist = curDist
-                    worstSlot = slot
-                }
-            }
-            if (worstSlot >= 0 && candDist + HYSTERESIS_ADVANTAGE_M < worstDist) {
-                assignedAnchors[worstSlot] = cand
-                candidateTaken[cIdx] = true
-            } else {
-                break
-            }
-        }
+        val assignedAnchors = slotSelector.select(candidateBuffer, activePoolCap)
 
         var avgTubeFlicker = 0f
         var activeCount = 0
@@ -450,6 +389,7 @@ class LightingRig(
     }
 
     private fun updateColorGradingIfDirty(candidate: ColorGradingKey) {
+        if (isDestroyed) return
         if (!colorGradingTracker.markIfDirty(candidate)) return
         val next = ColorGrading.Builder()
             .toneMapper(toneMapper)
@@ -457,12 +397,28 @@ class LightingRig(
             .contrast(candidate.contrast)
             .saturation(candidate.saturation)
             .build(engine)
+        // Bind new ColorGrading first; defer destroying prior handle by >= 3 rendered frames.
         view.colorGrading = next
-        activeColorGrading?.let { engine.destroyColorGrading(it) }
+        activeColorGrading?.let { colorGradingRetirer.enqueue(it) }
         activeColorGrading = next
     }
 
+    /** Call once after renderer.endFrame() so retired ColorGrading handles are destroyed safely. */
+    fun tickDeferredDestroy() {
+        if (isDestroyed) return
+        val destroyed = colorGradingRetirer.tickFrame { cg ->
+            engine.destroyColorGrading(cg)
+        }
+        if (destroyed > 0) {
+            colorGradingTracker.onDeferredDestroyed(destroyed)
+        }
+    }
+
     fun destroy() {
+        if (isDestroyed) return
+        isDestroyed = true
+        slotSelector.clear()
+
         scene.remove(flashlightEntity)
         engine.destroyEntity(flashlightEntity)
         EntityManager.get().destroy(flashlightEntity)
@@ -482,12 +438,19 @@ class LightingRig(
             EntityManager.get().destroy(entity)
         }
 
-        colorGradingTracker.onDestroy()
+        view.colorGrading = null
+        var destroyedCount = colorGradingRetirer.drainAll { cg ->
+            engine.destroyColorGrading(cg)
+        }
         activeColorGrading?.let {
-            view.colorGrading = null
-            engine.destroyColorGrading(it)
+            if (colorGradingRetirer.destroyActiveIfNeeded(it) { cg -> engine.destroyColorGrading(cg) }) {
+                destroyedCount++
+            }
             activeColorGrading = null
         }
+        colorGradingTracker.onDestroy(destroyedCount)
+        colorGradingRetirer.reset()
+
         scene.indirectLight = null
         engine.destroyIndirectLight(indirectLight)
     }

@@ -2,6 +2,7 @@ package com.example.audio
 
 import com.example.world.render.AcousticFamily
 import com.example.world.render.EnvironmentProfileCatalog
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.exp
@@ -121,20 +122,27 @@ data class StereoGain(
 class EnvironmentAudioController(
     val maxConcurrentVoices: Int = DEFAULT_MAX_VOICES
 ) {
+    private val activeVoiceCounter = AtomicInteger(0)
+    private val droppedVoiceCounter = AtomicInteger(0)
+
+    @Volatile
     var state: AudioPlaybackState = AudioPlaybackState.IDLE
         private set
 
-    var activeVoices: Int = 0
-        private set
+    val activeVoices: Int
+        get() = activeVoiceCounter.get()
 
-    var droppedVoices: Int = 0
-        private set
+    val droppedVoices: Int
+        get() = droppedVoiceCounter.get()
 
+    @Volatile
     var usingProceduralFallback: Boolean = true
 
+    @Volatile
     var currentMix: AmbientMixParams = AmbientMixParams.forRegion("CENTRAL_METRO_CORE")
         private set
 
+    @Volatile
     var targetMix: AmbientMixParams = currentMix
         private set
 
@@ -157,34 +165,44 @@ class EnvironmentAudioController(
 
     fun release() {
         state = AudioPlaybackState.RELEASED
-        activeVoices = 0
+        activeVoiceCounter.set(0)
     }
 
     fun setTargetRegion(regionId: String, busId: String? = null) {
         val next = AmbientMixParams.forRegion(regionId, busId)
-        if (next.regionId != targetMix.regionId || next.busId != targetMix.busId) {
+        val cur = targetMix
+        if (next.regionId != cur.regionId || next.busId != cur.busId) {
             targetMix = next
         }
     }
 
     fun stepCrossfade(dtSec: Float, crossfadeDurationSec: Float = DEFAULT_CROSSFADE_SEC): AmbientMixParams {
         val alpha = (dtSec / crossfadeDurationSec.coerceAtLeast(0.05f)).coerceIn(0f, 1f)
-        currentMix = AmbientMixParams.lerp(currentMix, targetMix, alpha)
-        return currentMix
+        val next = AmbientMixParams.lerp(currentMix, targetMix, alpha)
+        currentMix = next
+        return next
     }
 
     fun tryAcquireVoice(): Boolean {
         if (state != AudioPlaybackState.RUNNING) return false
-        if (activeVoices >= maxConcurrentVoices) {
-            droppedVoices++
-            return false
+        while (true) {
+            val cur = activeVoiceCounter.get()
+            if (cur >= maxConcurrentVoices) {
+                droppedVoiceCounter.incrementAndGet()
+                return false
+            }
+            if (activeVoiceCounter.compareAndSet(cur, cur + 1)) {
+                return true
+            }
         }
-        activeVoices++
-        return true
     }
 
     fun releaseVoice() {
-        if (activeVoices > 0) activeVoices--
+        while (true) {
+            val cur = activeVoiceCounter.get()
+            if (cur <= 0) return
+            if (activeVoiceCounter.compareAndSet(cur, cur - 1)) return
+        }
     }
 
     companion object {
@@ -264,7 +282,7 @@ class EnvironmentAudioController(
                 val freq = (surface.thudFreqHz - t * 220.0).coerceAtLeast(36.0)
                 val thud = sin(2.0 * PI * freq * t) * env
                 val noise = nextNoise()
-                val gritEnv = exp(-t * (surface.decayRate * 1.4).toDouble())
+                val gritEnv = exp(-t * (surface.decayRate * 1.4))
                 lowPass = lowPass * 0.68 + noise * gritEnv * 0.32
                 val splash = if (surface.splashGain > 0f) {
                     val wave = sin(2.0 * PI * (380.0 + t * 420.0) * t) * 0.35 + noise * 0.65

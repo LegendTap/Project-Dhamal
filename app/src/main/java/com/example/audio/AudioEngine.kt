@@ -9,6 +9,7 @@ import android.media.SoundPool
 import java.util.EnumMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
 import kotlin.math.exp
@@ -31,10 +32,16 @@ class AudioEngine(private val context: Context) {
 
     private val running = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
+    private val droneTrackLock = Any()
+    private val footstepLock = Any()
     private var droneThread: Thread? = null
+    @Volatile
     private var droneTrack: AudioTrack? = null
     private val footstepTracks = EnumMap<SurfaceMaterialType, AudioTrack>(SurfaceMaterialType::class.java)
+    @Volatile
     private var oneShotExecutor: ExecutorService? = null
+
+    fun isRunning(): Boolean = running.get()
 
     @Volatile
     var anomalyIntensity: Float = 0f
@@ -99,14 +106,18 @@ class AudioEngine(private val context: Context) {
         if (!running.get() || paused.getAndSet(true)) return
         controller.pause()
         runCatching { mediaPlayer?.pause() }
-        runCatching { droneTrack?.pause() }
+        synchronized(droneTrackLock) {
+            runCatching { droneTrack?.pause() }
+        }
     }
 
     fun resume() {
         if (!running.get() || !paused.getAndSet(false)) return
         controller.resume()
         runCatching { mediaPlayer?.start() }
-        runCatching { droneTrack?.play() }
+        synchronized(droneTrackLock) {
+            runCatching { droneTrack?.play() }
+        }
     }
 
     fun playFootstep(
@@ -129,17 +140,20 @@ class AudioEngine(private val context: Context) {
             return
         }
 
-        val track = footstepTracks[surface] ?: footstepTracks[SurfaceMaterialType.CONCRETE] ?: return
-        try {
-            if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                track.stop()
+        synchronized(footstepLock) {
+            if (!running.get() || paused.get()) return
+            val track = footstepTracks[surface] ?: footstepTracks[SurfaceMaterialType.CONCRETE] ?: return
+            try {
+                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    track.stop()
+                }
+                track.reloadStaticData()
+                val gain = if (sprinting) 0.65f else 0.42f
+                track.setVolume(gain)
+                track.play()
+            } catch (_: Throwable) {
+                // Ignore transient AudioTrack/HAL errors during pause/stop/route change
             }
-            track.reloadStaticData()
-            val gain = if (sprinting) 0.65f else 0.42f
-            track.setVolume(gain)
-            track.play()
-        } catch (_: IllegalStateException) {
-            // Ignore transient AudioTrack state race during pause/stop
         }
     }
 
@@ -230,7 +244,8 @@ class AudioEngine(private val context: Context) {
         val exec = oneShotExecutor ?: return
         if (!controller.tryAcquireVoice()) return
 
-        exec.execute {
+        try {
+            exec.execute {
             var track: AudioTrack? = null
             try {
                 val sampleRate = SAMPLE_RATE
@@ -273,6 +288,9 @@ class AudioEngine(private val context: Context) {
                 runCatching { track?.release() }
                 controller.releaseVoice()
             }
+            }
+        } catch (_: RejectedExecutionException) {
+            controller.releaseVoice()
         }
     }
 
@@ -429,7 +447,12 @@ class AudioEngine(private val context: Context) {
                     pcm[i * 2 + 1] = (outR * Short.MAX_VALUE).toInt().toShort()
                 }
                 if (running.get() && !paused.get()) {
-                    runCatching { track.write(pcm, 0, pcm.size) }
+                    synchronized(droneTrackLock) {
+                        val liveTrack = droneTrack
+                        if (liveTrack != null && running.get() && !paused.get()) {
+                            runCatching { liveTrack.write(pcm, 0, pcm.size) }
+                        }
+                    }
                 }
             }
         }.apply {
@@ -473,8 +496,9 @@ class AudioEngine(private val context: Context) {
         paused.set(false)
         controller.release()
 
-        oneShotExecutor?.shutdownNow()
+        val exec = oneShotExecutor
         oneShotExecutor = null
+        runCatching { exec?.shutdownNow() }
 
         mediaPlayer?.let {
             runCatching { it.stop() }
@@ -485,21 +509,26 @@ class AudioEngine(private val context: Context) {
         runCatching { soundPool?.release() }
         soundPool = null
 
-        droneThread?.interrupt()
-        droneThread?.join(250)
+        val threadToStop = droneThread
         droneThread = null
+        threadToStop?.interrupt()
 
-        droneTrack?.let {
-            runCatching { it.stop() }
-            runCatching { it.release() }
+        // Release AudioTracks without blocking the UI thread via Thread.join().
+        synchronized(droneTrackLock) {
+            droneTrack?.let {
+                runCatching { it.stop() }
+                runCatching { it.release() }
+            }
+            droneTrack = null
         }
-        droneTrack = null
 
-        footstepTracks.values.forEach { track ->
-            runCatching { track.stop() }
-            runCatching { track.release() }
+        synchronized(footstepLock) {
+            footstepTracks.values.forEach { track ->
+                runCatching { track.stop() }
+                runCatching { track.release() }
+            }
+            footstepTracks.clear()
         }
-        footstepTracks.clear()
     }
 
     companion object {

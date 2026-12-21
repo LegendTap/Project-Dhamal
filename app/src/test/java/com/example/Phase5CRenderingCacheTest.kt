@@ -130,6 +130,11 @@ class Phase5CRenderingCacheTest {
         assertTrue(tracker.markIfDirty(kLow))
         assertTrue(tracker.markIfDirty(kBunker))
         assertEquals(3, tracker.rebuildCount)
+        assertEquals(2, tracker.retireQueuedCount)
+        assertEquals(0, tracker.destroyCount)
+        assertEquals(3, tracker.liveHandleCount)
+
+        tracker.onDeferredDestroyed(2)
         assertEquals(2, tracker.destroyCount)
         assertEquals(1, tracker.liveHandleCount)
 
