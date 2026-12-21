@@ -23,19 +23,19 @@ import kotlin.math.sqrt
 class Phase5CHotfix2Test {
 
     @Test
-    fun runtimeMaterialCache_usesSchemaV2AndRejectsV1Payload() {
-        assertEquals(2, MaterialCacheKey.CACHE_SCHEMA_VERSION)
+    fun runtimeMaterialCache_usesSchemaV3AndRejectsOldPayload() {
+        assertEquals(3, MaterialCacheKey.CACHE_SCHEMA_VERSION)
 
         val payload = byteArrayOf(10, 20, 30, 40, 50)
-        val encodedV2 = RuntimeMaterialCache.encode(payload)
-        val decodedV2 = RuntimeMaterialCache.decodeAndValidate(encodedV2)
-        assertNotNull(decodedV2)
-        assertTrue(payload.contentEquals(decodedV2!!))
+        val encodedV3 = RuntimeMaterialCache.encode(payload)
+        val decodedV3 = RuntimeMaterialCache.decodeAndValidate(encodedV3)
+        assertNotNull(decodedV3)
+        assertTrue(payload.contentEquals(decodedV3!!))
 
-        // Corrupt the schemaVersion field from 2 to 1 and confirm rejection.
-        val forgedV1 = encodedV2.copyOf()
-        ByteBuffer.wrap(forgedV1).order(ByteOrder.LITTLE_ENDIAN).putInt(4, 1)
-        assertNull("v1 cache payload must be rejected under schema v2", RuntimeMaterialCache.decodeAndValidate(forgedV1))
+        // Corrupt the schemaVersion field from 3 to 2 and confirm rejection.
+        val forgedV2 = encodedV3.copyOf()
+        ByteBuffer.wrap(forgedV2).order(ByteOrder.LITTLE_ENDIAN).putInt(4, 2)
+        assertNull("v2 cache payload must be rejected under schema v3", RuntimeMaterialCache.decodeAndValidate(forgedV2))
 
         val tmpDir = Files.createTempDirectory("fmat_v2_test").toFile()
         try {
@@ -49,10 +49,10 @@ class Phase5CHotfix2Test {
                 platform = "MOBILE"
             )
             val file = java.io.File(tmpDir, "${key.toDigest()}.fmat")
-            file.writeBytes(forgedV1)
+            file.writeBytes(forgedV2)
 
-            assertNull("v1 file on disk must miss and be deleted", cache.load(key))
-            assertFalse("Stale v1 file should have been purged", file.exists())
+            assertNull("v2 file on disk must miss and be deleted", cache.load(key))
+            assertFalse("Stale v2 file should have been purged", file.exists())
             assertEquals(1, cache.getStats().corruptRecoveries)
             assertEquals(1, cache.getStats().misses)
         } finally {
@@ -128,8 +128,9 @@ class Phase5CHotfix2Test {
         )
         assertTrue(abortedGles.previousLaunchAborted)
         assertTrue(abortedGles.forceFallbackToVulkan)
-        assertTrue(abortedGles.diagnosticLabel!!.contains("CREATE_ENGINE"))
-        assertTrue(abortedGles.diagnosticLabel!!.contains("OPENGL"))
+        val glesLabel = checkNotNull(abortedGles.diagnosticLabel)
+        assertTrue(glesLabel.contains("CREATE_ENGINE"))
+        assertTrue(glesLabel.contains("OPENGL"))
 
         val abortedVulkan = BackendSwitchBreadcrumb.evaluateStartupRecovery(
             BackendSwitchBreadcrumb.STEP_INIT_WORLD,
@@ -299,7 +300,7 @@ class Phase5CHotfix2Test {
                 isTransitMode = false,
                 hasLoadedFloodedChunk = true,
                 nearestFloodedDistM = 12.0,
-                camWorldY = 1.65
+                camEyeWorldY = 1.44
             )
         )
         assertFalse(
@@ -329,12 +330,12 @@ class Phase5CHotfix2Test {
     fun planarWaterMath_wetWallFactorSmoothlyDecaysOverBandHeight() {
         assertEquals(1f, PlanarWaterMath.wetWallFactor(-0.1f), 1e-6f)
         assertEquals(1f, PlanarWaterMath.wetWallFactor(0f), 1e-6f)
-        val q1 = PlanarWaterMath.wetWallFactor(0.08f)
-        val mid = PlanarWaterMath.wetWallFactor(0.16f)
-        val q3 = PlanarWaterMath.wetWallFactor(0.24f)
+        val q1 = PlanarWaterMath.wetWallFactor(0.075f)
+        val mid = PlanarWaterMath.wetWallFactor(0.15f)
+        val q3 = PlanarWaterMath.wetWallFactor(0.225f)
         assertTrue(q1 > mid && mid > q3)
         assertEquals(0.5f, mid, 1e-5f)
-        assertEquals(0f, PlanarWaterMath.wetWallFactor(0.32f), 1e-6f)
+        assertEquals(0f, PlanarWaterMath.wetWallFactor(0.30f), 1e-6f)
         assertEquals(0f, PlanarWaterMath.wetWallFactor(1.5f), 1e-6f)
     }
 }

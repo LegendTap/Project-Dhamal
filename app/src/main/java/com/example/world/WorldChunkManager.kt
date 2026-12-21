@@ -789,22 +789,25 @@ class WorldChunkManager(
     private fun createRenderable(mesh: GeneratedMesh, material: MaterialInstance, castShadows: Boolean): Int =
         renderAssembler.createRenderable(mesh, material, castShadows)
 
-    fun destroy() {
+    fun destroy(onStep: ((String) -> Unit)? = null) {
         clearStagedChunks()
-        metroModularLining.destroy()
-        testModularPreview.destroy()
-        metroTrainDoors.destroy()
-        streamer.destroy()
+        onStep?.invoke(com.example.graphics.BackendSwitchBreadcrumb.STEP_DESTROY_TRAIN)
+        trainSlidingDoors.forEach { (item, _) -> renderAssembler.destroyEntity(item.entity, item.mesh) }; trainSlidingDoors.clear()
+        trainAttachedStatics.forEach { renderAssembler.destroyEntity(it.entity, it.mesh) }; trainAttachedStatics.clear()
         trainGlbAsset?.let { scene.removeEntities(it.entities); assetLoader?.destroyAsset(it) }
         trainGlbAsset = null
+        metroTrainDoors.destroy()
         resourceLoader?.destroy(); resourceLoader = null
         assetLoader?.destroy(); assetLoader = null
         materialProvider?.destroy(); materialProvider = null
+        onStep?.invoke(com.example.graphics.BackendSwitchBreadcrumb.STEP_DESTROY_LINING)
+        metroModularLining.destroy()
+        testModularPreview.destroy()
+        onStep?.invoke(com.example.graphics.BackendSwitchBreadcrumb.STEP_DESTROY_WORLD)
+        streamer.destroy()
         renderAssembler.destroyRenderEntities(staticEntities); staticEntities.clear()
         renderAssembler.destroyRenderEntities(replaceableFloorEntities); replaceableFloorEntities.clear()
         renderAssembler.destroyRenderEntities(transitCaveModules); transitCaveModules.clear()
-        trainAttachedStatics.forEach { renderAssembler.destroyEntity(it.entity, it.mesh) }; trainAttachedStatics.clear()
-        trainSlidingDoors.forEach { (item, _) -> renderAssembler.destroyEntity(item.entity, item.mesh) }; trainSlidingDoors.clear()
         renderAssembler.destroyRenderEntities(passingTunnelLights); passingTunnelLights.clear()
         renderAssembler.destroy()
     }

@@ -137,7 +137,12 @@ object ChunkGeometryBuilder {
             spawned.add(WorldRenderEntity(entity, mesh, originX, 0.0, originZ, castShadows))
         }
 
-        emitBatch(floorBatch, districtMat.concreteFloor, false)
+        val floorLayer = if (isFlooded) {
+            com.example.graphics.PlanarWaterMath.SUB_WATER_FLOOR_LAYER_BIT
+        } else {
+            com.example.graphics.PlanarWaterMath.WORLD_LAYER_BIT
+        }
+        emitBatch(floorBatch, districtMat.concreteFloor, false, floorLayer)
         emitBatch(concreteBatch, districtMat.concreteWalls, true)
         emitBatch(tileBatch, districtMat.tileWall, true)
         emitBatch(pipeBatch, districtMat.rustedMetal, true)

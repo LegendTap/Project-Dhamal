@@ -44,11 +44,10 @@ class PlanarWaterReflectionController(
     )
 
     private var activeBundle: OwnedTargetBundle? = null
-    private var lastSyncedTier: EffectiveWaterTier? = null
-    private var lastSyncedChunkCount: Int = -1
     private val fwdScratch = FloatArray(3)
     private val upScratch = FloatArray(3)
     private var isDestroyed: Boolean = false
+    private var lastEffectiveTier: EffectiveWaterTier = EffectiveWaterTier.STANDARD_TRANSPARENT
 
     @Volatile
     var userMode: UltraWaterMode = UltraWaterMode.PLANAR
@@ -62,11 +61,27 @@ class PlanarWaterReflectionController(
     var isPassActiveThisFrame: Boolean = false
         private set
 
+    @Volatile
+    var visibleWaterEntityCount: Int = 0
+        private set
+
+    @Volatile
+    var fallbackReason: String? = null
+        private set
+
     val activeColorTexture: Texture
         get() = activeBundle?.colorTexture ?: fallbackTexture
 
     val targetSizeLabel: String
         get() = activeBundle?.let { "${it.width}x${it.height}" } ?: "FALLBACK"
+
+    fun statusLine(): String = PlanarWaterMath.formatWaterStatusLine(
+        visibleWaterEntities = visibleWaterEntityCount,
+        effectiveTier = lastEffectiveTier,
+        passActive = isPassActiveThisFrame,
+        rtLabel = targetSizeLabel,
+        fallbackReason = fallbackReason
+    )
 
     init {
         fallbackTexture = createFallbackSlateTexture()
@@ -95,15 +110,11 @@ class PlanarWaterReflectionController(
 
     fun toggleMode(): UltraWaterMode {
         userMode = if (userMode == UltraWaterMode.PLANAR) UltraWaterMode.STD else UltraWaterMode.PLANAR
-        lastSyncedTier = null
         return userMode
     }
 
     fun setMode(mode: UltraWaterMode) {
-        if (userMode != mode) {
-            userMode = mode
-            lastSyncedTier = null
-        }
+        userMode = mode
     }
 
     fun ensureSizedForViewport(mainWidth: Int, mainHeight: Int): Boolean {
@@ -119,6 +130,7 @@ class PlanarWaterReflectionController(
         }.getOrElse { err ->
             Log.w(TAG, "Planar reflection RenderTarget unavailable (${err.message}); falling back to STD water")
             isRenderTargetAvailable = false
+            fallbackReason = err.message ?: "RT_INIT_FAILED"
             return false
         }
         reflectionView.renderTarget = created.renderTarget
@@ -128,6 +140,7 @@ class PlanarWaterReflectionController(
         existing?.let { retiredTargets.enqueue(it) }
         activeBundle = created
         isRenderTargetAvailable = true
+        fallbackReason = null
         return true
     }
 
@@ -156,6 +169,8 @@ class PlanarWaterReflectionController(
         if (!isUltra || userMode != UltraWaterMode.PLANAR) {
             isPassActiveThisFrame = false
             val tier = PlanarWaterMath.resolveEffectiveWaterTier(presetName, userMode, isRenderTargetAvailable)
+            lastEffectiveTier = tier
+            if (isUltra && userMode == UltraWaterMode.STD) fallbackReason = null
             materialFactory.setUltraPlanarWaterState(
                 presetName = presetName,
                 userMode = userMode,
@@ -178,6 +193,9 @@ class PlanarWaterReflectionController(
             userMode = userMode,
             renderTargetAvailable = rtReady && activeBundle != null
         )
+        lastEffectiveTier = effectiveTier
+        val eyeOffsetY = (playerController.eyeHeightOffset + playerController.cameraShakeY).toDouble()
+        val camEyeWorldY = playerController.worldY + eyeOffsetY
         val shouldRun = PlanarWaterMath.shouldRenderPlanarPass(
             presetName = presetName,
             userMode = userMode,
@@ -185,7 +203,7 @@ class PlanarWaterReflectionController(
             isTransitMode = worldManager.isTransitMode,
             hasLoadedFloodedChunk = hasFlooded,
             nearestFloodedDistM = nearestDist,
-            camWorldY = playerController.worldY
+            camEyeWorldY = camEyeWorldY
         )
 
         materialFactory.setUltraPlanarWaterState(
@@ -207,9 +225,8 @@ class PlanarWaterReflectionController(
             return
         }
 
-        // Compute mirrored camera pose in camera-relative world coordinates (main eye at 0, 0, 0).
+        // Compute mirrored camera pose from the ACTUAL rendered eye (including eyeHeightOffset + shake).
         playerController.getForwardDirection(fwdScratch)
-        // Compute right-handed orthogonal camera up vector from forward and world up.
         val fx = fwdScratch[0].toDouble()
         val fy = fwdScratch[1].toDouble()
         val fz = fwdScratch[2].toDouble()
@@ -224,8 +241,8 @@ class PlanarWaterReflectionController(
 
         val relPlaneY = PlanarWaterMath.WATER_PLANE_Y_M - playerController.worldY
         val mirrored = PlanarWaterMath.computeMirroredCamera(
-            eyeX = 0.0,
-            eyeY = 0.0,
+            eyeX = playerController.cameraShakeX.toDouble(),
+            eyeY = eyeOffsetY,
             eyeZ = 0.0,
             fwdX = fx,
             fwdY = fy,
@@ -244,14 +261,19 @@ class PlanarWaterReflectionController(
         isPassActiveThisFrame = true
     }
 
+    /**
+     * Always reconciles every currently streamed flooded chunk's water MaterialInstance and layer
+     * mask so chunk swaps (same chunk count) or mode toggles (`PLANAR <-> STD`) never leave water
+     * bound to a hidden or stale material.
+     */
     private fun syncLiveWaterMaterials(
         worldManager: WorldChunkManager,
         materialFactory: MaterialFactory,
         effectiveTier: EffectiveWaterTier
     ) {
         val loadedChunks = worldManager.streamer.chunkEntities
-        if (lastSyncedTier == effectiveTier && lastSyncedChunkCount == loadedChunks.size) return
         val rm = engine.renderableManager
+        var waterCount = 0
         for ((coord, entities) in loadedChunks) {
             val layout = worldManager.streamer.chunkLayouts[coord] ?: continue
             val regionId = RegionCatalog.regionForChunk(coord.cx, coord.cz).id
@@ -265,13 +287,20 @@ class PlanarWaterReflectionController(
                 val rInst = rm.getInstance(item.entity)
                 if (rInst == 0 || rm.getPrimitiveCount(rInst) <= 0) continue
                 val currentMat = rm.getMaterialInstanceAt(rInst, 0)
-                if (materialFactory.isWaterMaterialInstance(currentMat) && currentMat !== desiredMat) {
-                    rm.setMaterialInstanceAt(rInst, 0, desiredMat)
+                if (materialFactory.isWaterMaterialInstance(currentMat)) {
+                    waterCount++
+                    if (currentMat !== desiredMat) {
+                        rm.setMaterialInstanceAt(rInst, 0, desiredMat)
+                    }
+                    rm.setLayerMask(
+                        rInst,
+                        PlanarWaterMath.MAIN_VISIBLE_LAYERS,
+                        PlanarWaterMath.WATER_LAYER_BIT
+                    )
                 }
             }
         }
-        lastSyncedTier = effectiveTier
-        lastSyncedChunkCount = loadedChunks.size
+        visibleWaterEntityCount = waterCount
     }
 
     /** Retires resized RenderTargets after >= 3 rendered frames. Call once after renderer.endFrame(). */
@@ -386,11 +415,23 @@ class PlanarWaterReflectionController(
         runCatching { engine.destroyTexture(bundle.colorTexture) }
     }
 
+    /** Detaches Scene/Camera/RenderTarget from reflectionView before Material/Scene teardown. */
+    fun detachViewAndTargets() {
+        if (isDestroyed) return
+        isPassActiveThisFrame = false
+        runCatching { reflectionView.renderTarget = null }
+        runCatching { reflectionView.scene = null }
+        runCatching { reflectionView.camera = null }
+    }
+
     fun destroy() {
         if (isDestroyed) return
         isDestroyed = true
         isPassActiveThisFrame = false
-        reflectionView.renderTarget = null
+        visibleWaterEntityCount = 0
+        runCatching { reflectionView.renderTarget = null }
+        runCatching { reflectionView.scene = null }
+        runCatching { reflectionView.camera = null }
         retiredTargets.drainAll { bundle -> destroyBundle(bundle) }
         activeBundle?.let {
             destroyBundle(it)

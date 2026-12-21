@@ -97,10 +97,12 @@ import com.example.game.StalkerState
 import com.example.game.TransitSelectorSheet
 import com.example.graphics.BackendSwitchBreadcrumb
 import com.example.graphics.BackendSwitchState
+import com.example.graphics.EngineTeardownGuard
 import com.example.graphics.GraphicsSettingsManager
 import com.example.graphics.GraphicsSettingsModal
 import com.example.graphics.LightingRig
 import com.example.graphics.MaterialFactory
+import com.example.graphics.PlanarWaterMath
 import com.example.graphics.PlanarWaterReflectionController
 import com.example.graphics.QualityPreset
 import com.example.graphics.RendererBackendPref
@@ -141,6 +143,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private lateinit var surfaceView: SurfaceView
     private lateinit var choreographer: Choreographer
     private val backendSwitchState = BackendSwitchState()
+    private val teardownGuard = EngineTeardownGuard()
 
     private lateinit var engine: Engine
     private lateinit var renderer: Renderer
@@ -217,6 +220,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private val hudLastError = mutableStateOf<String?>(null)
     private val hudBackendLabel = mutableStateOf("OPENGL ES 3.2")
     private val hudUltraWaterMode = mutableStateOf(UltraWaterMode.PLANAR)
+    private val hudWaterStatus = mutableStateOf("WTR: INIT")
     private val hudPreviousAbortBreadcrumb = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -341,9 +345,14 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
 
         filamentView.scene = scene
         filamentView.camera = camera
+        // Filament View defaults to layer 0 (0x01) only; enable world (0x01) | water (0x02) | flooded floor (0x04).
+        filamentView.setVisibleLayers(0xFF, PlanarWaterMath.MAIN_VISIBLE_LAYERS)
         camera.setExposure(16.0f, 1.0f / 125.0f, 100.0f)
 
         RuntimeMaterialCache.configureShared(cacheDir)
+        if (backendSwitchState.isSwitching) {
+            settingsManager.recordBackendSwitchStep(BackendSwitchBreadcrumb.STEP_CREATE_MATERIALS, actualPref)
+        }
         materialFactory = MaterialFactory(engine)
         materialFactory.updateWaterQuality(settingsManager.activePreset.value.name)
         val engineGen = nextEngineGeneration.getAndIncrement()
@@ -385,12 +394,19 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK).apply {
             renderCallback = object : UiHelper.RendererCallback {
                 override fun onNativeWindowChanged(surface: Surface) {
-                    if (isEngineDestroyed || !surface.isValid) return
-                    swapChain?.let { runCatching { engine.destroySwapChain(it) } }
+                    if (isEngineDestroyed || teardownGuard.isTearingDown || !surface.isValid) return
+                    swapChain?.let {
+                        runCatching { engine.flushAndWait() }
+                        runCatching { engine.destroySwapChain(it) }
+                        swapChain = null
+                    }
+                    if (awaitingFirstFrameAfterSwitch) {
+                        settingsManager.recordBackendSwitchStep(BackendSwitchBreadcrumb.STEP_CREATE_SWAPCHAIN)
+                    }
                     swapChain = engine.createSwapChain(surface)
                     if (::surfaceView.isInitialized && ::worldChunkManager.isInitialized) {
                         surfaceView.post {
-                            if (!isEngineDestroyed) {
+                            if (!isEngineDestroyed && !teardownGuard.isTearingDown) {
                                 hudMetroLining.value = worldChunkManager.ensureMetroLiningReadyForResume()
                             }
                         }
@@ -398,9 +414,12 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                 }
 
                 override fun onDetachedFromSurface() {
-                    if (isEngineDestroyed) return
+                    if (isEngineDestroyed || teardownGuard.isTearingDown) return
                     swapChain?.let {
-                        runCatching { engine.destroySwapChain(it) }
+                        if (teardownGuard.markSwapChainDestroyedOnce()) {
+                            runCatching { engine.flushAndWait() }
+                            runCatching { engine.destroySwapChain(it) }
+                        }
                         swapChain = null
                     }
                     runCatching { engine.flushAndWait() }
@@ -486,6 +505,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         backendPref = backendPref,
                         backendLabel = hudBackendLabel.value,
                         ultraWaterMode = hudUltraWaterMode.value,
+                        waterStatus = hudWaterStatus.value,
                         previousAbortBreadcrumb = hudPreviousAbortBreadcrumb.value,
                         switchingBackend = hudSwitchingBackend.value,
                         lastError = hudLastError.value,
@@ -560,6 +580,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         onToggleUltraWater = {
                             if (::planarWaterController.isInitialized) {
                                 hudUltraWaterMode.value = planarWaterController.toggleMode()
+                                hudWaterStatus.value = planarWaterController.statusLine()
                             }
                         },
                         onToggleSectorMap = {
@@ -657,26 +678,82 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         setContentView(rootContainer)
     }
 
-    private fun destroyFilamentStack(shutdownMaterialBuilder: Boolean) {
+    private fun destroyFilamentStack(
+        shutdownMaterialBuilder: Boolean,
+        breadcrumbTarget: RendererBackendPref? = null
+    ) {
+        if (!teardownGuard.beginTeardown()) return
+        val record: (String) -> Unit = { step ->
+            teardownGuard.recordStep(step)
+            if (breadcrumbTarget != null) {
+                settingsManager.recordBackendSwitchStep(step, breadcrumbTarget)
+            }
+        }
+        record(BackendSwitchBreadcrumb.STEP_DESTROY_STOP_LOOP)
         isEngineDestroyed = true
+        if (::choreographer.isInitialized) {
+            choreographer.removeFrameCallback(this)
+        }
+
+        // 1. Drain all in-flight GPU work BEFORE detaching or destroying any Filament object.
+        record(BackendSwitchBreadcrumb.STEP_DESTROY_FLUSH)
+        if (::engine.isInitialized) {
+            runCatching { engine.flushAndWait() }
+        }
+
+        // 2. Detach UiHelper and destroy SwapChain exactly once.
+        record(BackendSwitchBreadcrumb.STEP_DESTROY_SWAPCHAIN)
         if (::uiHelper.isInitialized) {
             runCatching { uiHelper.detach() }
         }
-        swapChain?.let {
-            runCatching { engine.destroySwapChain(it) }
+        swapChain?.let { sc ->
+            if (teardownGuard.markSwapChainDestroyedOnce() && ::engine.isInitialized) {
+                runCatching { engine.destroySwapChain(sc) }
+            }
             swapChain = null
         }
         if (::engine.isInitialized) {
             runCatching { engine.flushAndWait() }
         }
-        if (::planarWaterController.isInitialized) runCatching { planarWaterController.destroy() }
+
+        // 3. Detach reflectionView references before destroying scene/materials.
+        if (::planarWaterController.isInitialized) {
+            runCatching { planarWaterController.detachViewAndTargets() }
+        }
+
+        // 4. Destroy lights & ColorGrading (unbinding from filamentView first).
+        record(BackendSwitchBreadcrumb.STEP_DESTROY_LIGHTING)
+        if (::lightingRig.isInitialized) runCatching { lightingRig.destroy() }
+
+        // 5. Destroy train/lining/world entities (WorldChunkManager emits DESTROY_TRAIN/LINING/WORLD).
+        if (::worldChunkManager.isInitialized) {
+            runCatching { worldChunkManager.destroy(onStep = record) }
+        }
+
+        // 6. Destroy character/remote renderables.
+        record(BackendSwitchBreadcrumb.STEP_DESTROY_STALKER)
         if (::stalkerRenderer.isInitialized) runCatching { stalkerRenderer.destroy() }
         if (::remotePlayerRenderer.isInitialized) runCatching { remotePlayerRenderer.destroy() }
-        if (::worldChunkManager.isInitialized) runCatching { worldChunkManager.destroy() }
-        if (::lightingRig.isInitialized) runCatching { lightingRig.destroy() }
-        if (::materialFactory.isInitialized) runCatching { materialFactory.destroy(shutdownMaterialBuilder) }
 
+        // 7. Destroy MaterialInstances & Materials BEFORE destroying reflection Textures.
+        record(BackendSwitchBreadcrumb.STEP_DESTROY_MATERIALS)
+        if (::materialFactory.isInitialized) {
+            runCatching { materialFactory.unbindReflectionTexture() }
+            runCatching { materialFactory.destroy(shutdownMaterialBuilder) }
+        }
+
+        // 8. Destroy planar reflection RenderTarget, Textures, reflectionView, reflectionCamera.
+        record(BackendSwitchBreadcrumb.STEP_DESTROY_PLANAR)
+        if (::planarWaterController.isInitialized) runCatching { planarWaterController.destroy() }
+
+        // 9. Detach & destroy renderer, main view, scene, camera component & entity.
+        record(BackendSwitchBreadcrumb.STEP_DESTROY_VIEW_SCENE)
         if (::engine.isInitialized) {
+            if (::filamentView.isInitialized) {
+                runCatching { filamentView.colorGrading = null }
+                runCatching { filamentView.scene = null }
+                runCatching { filamentView.camera = null }
+            }
             if (::renderer.isInitialized) runCatching { engine.destroyRenderer(renderer) }
             if (::filamentView.isInitialized) runCatching { engine.destroyView(filamentView) }
             if (::scene.isInitialized) runCatching { engine.destroyScene(scene) }
@@ -685,6 +762,9 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                 runCatching { EntityManager.get().destroy(cameraEntity) }
                 cameraEntity = 0
             }
+
+            // 10. Final drain and Engine destruction.
+            record(BackendSwitchBreadcrumb.STEP_DESTROY_ENGINE)
             runCatching { engine.flushAndWait() }
             runCatching { engine.destroy() }
         }
@@ -717,8 +797,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         try {
             settingsManager.recordBackendSwitchStep(BackendSwitchBreadcrumb.STEP_DETACH_OLD, targetPref)
             persistCurrentState()
-            settingsManager.recordBackendSwitchStep(BackendSwitchBreadcrumb.STEP_DESTROY_OLD, targetPref)
-            destroyFilamentStack(shutdownMaterialBuilder = false)
+            destroyFilamentStack(shutdownMaterialBuilder = false, breadcrumbTarget = targetPref)
 
             settingsManager.recordBackendSwitchStep(BackendSwitchBreadcrumb.STEP_WAIT_SURFACE_GONE, targetPref)
             if (::rootContainer.isInitialized && rootContainer.childCount > 0 && rootContainer.getChildAt(0) === surfaceView) {
@@ -767,7 +846,8 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             }
             surfaceView = newSurfaceView
 
-            settingsManager.recordBackendSwitchStep(BackendSwitchBreadcrumb.STEP_CREATE_ENGINE, targetPref)
+            teardownGuard.endTeardownAfterRecreate()
+            settingsManager.recordBackendSwitchStep(BackendSwitchBreadcrumb.STEP_CREATE_NEW_ENGINE, targetPref)
             val actualPref = try {
                 val created = initFilamentEngine(
                     bootSeed = savedSeed,
@@ -782,7 +862,8 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                 switchError = err
                 Log.e(TAG, "Backend switch to $targetPref failed; attempting fallback to $prevPref", err)
                 hudLastError.value = "Switch to ${targetPref.displayName} failed: ${err.message ?: err.javaClass.simpleName}"
-                runCatching { destroyFilamentStack(shutdownMaterialBuilder = false) }
+                runCatching { destroyFilamentStack(shutdownMaterialBuilder = false, breadcrumbTarget = prevPref) }
+                teardownGuard.endTeardownAfterRecreate()
                 val fallbackPref = if (targetPref == RendererBackendPref.OPENGL_ES) {
                     RendererBackendPref.AUTO_VULKAN
                 } else {
@@ -800,7 +881,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             settingsManager.setBackendPref(actualPref)
             isEngineDestroyed = false
             awaitingFirstFrameAfterSwitch = true
-            settingsManager.recordBackendSwitchStep(BackendSwitchBreadcrumb.STEP_ATTACH_SURFACE, actualPref)
+            settingsManager.recordBackendSwitchStep(BackendSwitchBreadcrumb.STEP_CREATE_SWAPCHAIN, actualPref)
             uiHelper.attachTo(surfaceView)
         } catch (err: Throwable) {
             switchError = err
@@ -897,6 +978,9 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             hudStreamerStatus.value = worldChunkManager.streamerTelemetry().toDebugLine()
             hudAssetCacheStatus.value = worldChunkManager.assetCacheSummary()
             hudTrainClearance.value = worldChunkManager.trainClearanceDebugLine()
+            if (::planarWaterController.isInitialized) {
+                hudWaterStatus.value = planarWaterController.statusLine()
+            }
             fpsAccumTime = 0f
             fpsFrameCount = 0
         }
@@ -1099,6 +1183,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             planarWaterController.tickDeferredDestroy()
             if (awaitingFirstFrameAfterSwitch) {
                 awaitingFirstFrameAfterSwitch = false
+                settingsManager.recordBackendSwitchStep(BackendSwitchBreadcrumb.STEP_FIRST_FRAME_OK)
                 settingsManager.clearBackendSwitchBreadcrumb()
                 Log.i(TAG, "Backend switch verified: first frame rendered on $backendLabel")
             }
@@ -1260,6 +1345,7 @@ private fun GameHudOverlay(
     backendPref: RendererBackendPref,
     backendLabel: String,
     ultraWaterMode: UltraWaterMode,
+    waterStatus: String,
     previousAbortBreadcrumb: String?,
     switchingBackend: Boolean,
     lastError: String?,
@@ -1523,6 +1609,16 @@ private fun GameHudOverlay(
                                     color = Color(0xFFFF6B6B)
                                 )
                             }
+                            Text(
+                                text = waterStatus,
+                                fontSize = 9.sp,
+                                color = when {
+                                    waterStatus.contains("FALLBACK") -> Color(0xFFFFB240)
+                                    waterStatus.contains("OFF(n=0)") -> Color(0xFF94A3B8)
+                                    else -> Color(0xFF7BE0AD)
+                                },
+                                modifier = Modifier.testTag("water_debug_status")
+                            )
                             previousAbortBreadcrumb?.let { bc ->
                                 Text(
                                     text = bc,

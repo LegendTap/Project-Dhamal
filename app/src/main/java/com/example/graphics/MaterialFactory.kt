@@ -116,6 +116,7 @@ class MaterialFactory(private val engine: Engine) {
                 uniformParameter(MaterialBuilder.UniformType.FLOAT, "puddleCoverage")
                 uniformParameter(MaterialBuilder.UniformType.FLOAT, "wetBandStrength")
                 uniformParameter(MaterialBuilder.UniformType.FLOAT, "waterLineRelY")
+                uniformParameter(MaterialBuilder.UniformType.FLOAT2, "camWorldXZ")
             },
             fragmentCode = """
                 float hash21(vec2 p) {
@@ -171,13 +172,16 @@ class MaterialFactory(private val engine: Engine) {
                     float roughVal = mix(0.86 - grain * 0.14, 0.14, puddleMask);
                     float reflVal = mix(0.35, 0.62, puddleMask);
                     if (materialParams.wetBandStrength > 0.001) {
-                        float hAbove = getWorldPosition().y - materialParams.waterLineRelY;
-                        float tWet = 1.0 - clamp(hAbove / 0.32, 0.0, 1.0);
-                        float capVar = 0.88 + 0.12 * sin(uv.x * 9.0 + uv.y * 2.5);
-                        float wBand = clamp(tWet * tWet * (3.0 - 2.0 * tWet) * materialParams.wetBandStrength * capVar, 0.0, 1.0);
-                        baseCol *= mix(1.0, 0.48, wBand);
-                        roughVal = mix(roughVal, 0.20, wBand);
-                        reflVal = mix(reflVal, 0.64, wBand);
+                        // Use API-level user world position so camera eyeHeight (1.44m), shake, and reflectionCamera never shift waterline.
+                        vec3 uPos = getUserWorldPosition();
+                        float hAbove = uPos.y - materialParams.waterLineRelY;
+                        vec2 wallXZ = uPos.xz + materialParams.camWorldXZ;
+                        float wickNoise = valueNoise(wallXZ * 0.85 + vec2(2.3, 5.7)) * 0.65 + valueNoise(wallXZ * 2.1 + vec2(9.1, 1.4)) * 0.35;
+                        float bandTop = mix(0.24, 0.36, wickNoise);
+                        float wBand = (1.0 - smoothstep(0.0, bandTop, hAbove)) * clamp(materialParams.wetBandStrength, 0.0, 1.0);
+                        baseCol *= mix(1.0, 0.52, wBand);
+                        roughVal = mix(roughVal, 0.22, wBand);
+                        reflVal = mix(reflVal, 0.62, wBand);
                     }
                     material.baseColor = vec4(clamp(baseCol, 0.02, 0.48), 1.0);
                     material.metallic = 0.0;
@@ -197,6 +201,7 @@ class MaterialFactory(private val engine: Engine) {
                 uniformParameter(MaterialBuilder.UniformType.FLOAT, "grimeAmount")
                 uniformParameter(MaterialBuilder.UniformType.FLOAT, "wetBandStrength")
                 uniformParameter(MaterialBuilder.UniformType.FLOAT, "waterLineRelY")
+                uniformParameter(MaterialBuilder.UniformType.FLOAT2, "camWorldXZ")
             },
             fragmentCode = """
                 float hash21(vec2 p) {
@@ -246,13 +251,16 @@ class MaterialFactory(private val engine: Engine) {
                     float tileRough = mix(0.68, 0.92, max(grout, grimeMask * 0.70));
                     float tileRefl = mix(0.32, 0.22, grout);
                     if (materialParams.wetBandStrength > 0.001) {
-                        float hAbove = getWorldPosition().y - materialParams.waterLineRelY;
-                        float tWet = 1.0 - clamp(hAbove / 0.32, 0.0, 1.0);
-                        float capVar = 0.86 + 0.14 * sin(uv.x * 11.0 + uv.y * 3.1);
-                        float wBand = clamp(tWet * tWet * (3.0 - 2.0 * tWet) * materialParams.wetBandStrength * capVar, 0.0, 1.0);
-                        surface *= mix(1.0, 0.46, wBand);
-                        tileRough = mix(tileRough, 0.20, wBand);
-                        tileRefl = mix(tileRefl, 0.66, wBand);
+                        // Use API-level user world position so camera eyeHeight (1.44m), shake, and reflectionCamera never shift waterline.
+                        vec3 uPos = getUserWorldPosition();
+                        float hAbove = uPos.y - materialParams.waterLineRelY;
+                        vec2 wallXZ = uPos.xz + materialParams.camWorldXZ;
+                        float wickNoise = vNoise(wallXZ * 0.85 + vec2(2.3, 5.7)) * 0.65 + vNoise(wallXZ * 2.1 + vec2(9.1, 1.4)) * 0.35;
+                        float bandTop = mix(0.24, 0.36, wickNoise);
+                        float wBand = (1.0 - smoothstep(0.0, bandTop, hAbove)) * clamp(materialParams.wetBandStrength, 0.0, 1.0);
+                        surface *= mix(1.0, 0.52, wBand);
+                        tileRough = mix(tileRough, 0.22, wBand);
+                        tileRefl = mix(tileRefl, 0.64, wBand);
                     }
 
                     material.baseColor = vec4(clamp(surface, 0.015, 0.52), 1.0);
@@ -360,6 +368,7 @@ class MaterialFactory(private val engine: Engine) {
                 setParameter("tintColor", 0.88f, 0.91f, 0.93f)
                 setParameter("wetBandStrength", 0f)
                 setParameter("waterLineRelY", -100f)
+                setParameter("camWorldXZ", 0f, 0f)
             }
         )
         concreteFloorInstance = registerInstance(
@@ -368,6 +377,7 @@ class MaterialFactory(private val engine: Engine) {
                 setParameter("tintColor", 0.82f, 0.86f, 0.88f)
                 setParameter("wetBandStrength", 0f)
                 setParameter("waterLineRelY", -100f)
+                setParameter("camWorldXZ", 0f, 0f)
             }
         )
         platformCurbInstance = registerInstance(
@@ -376,6 +386,7 @@ class MaterialFactory(private val engine: Engine) {
                 setParameter("tintColor", 1.55f, 1.54f, 1.48f)
                 setParameter("wetBandStrength", 0f)
                 setParameter("waterLineRelY", -100f)
+                setParameter("camWorldXZ", 0f, 0f)
             }
         )
         tileWallInstance = registerInstance(
@@ -384,6 +395,7 @@ class MaterialFactory(private val engine: Engine) {
                 setParameter("grimeAmount", 0.55f)
                 setParameter("wetBandStrength", 0f)
                 setParameter("waterLineRelY", -100f)
+                setParameter("camWorldXZ", 0f, 0f)
             }
         )
         rustedMetalInstance = registerInstance(
@@ -452,6 +464,7 @@ class MaterialFactory(private val engine: Engine) {
                 setParameter("tintColor", 0.64f, 0.74f, 0.78f)
                 setParameter("wetBandStrength", 0f)
                 setParameter("waterLineRelY", -100f)
+                setParameter("camWorldXZ", 0f, 0f)
             }
         ).also { floodedWallInstances.add(it) }
         floodedConcreteFloor = registerInstance(
@@ -460,6 +473,7 @@ class MaterialFactory(private val engine: Engine) {
                 setParameter("tintColor", 0.52f, 0.60f, 0.64f)
                 setParameter("wetBandStrength", 0f)
                 setParameter("waterLineRelY", -100f)
+                setParameter("camWorldXZ", 0f, 0f)
             }
         )
         floodedTileWall = registerInstance(
@@ -468,6 +482,7 @@ class MaterialFactory(private val engine: Engine) {
                 setParameter("grimeAmount", 0.90f)
                 setParameter("wetBandStrength", 0f)
                 setParameter("waterLineRelY", -100f)
+                setParameter("camWorldXZ", 0f, 0f)
             }
         ).also { floodedWallInstances.add(it) }
         floodedRustedMetal = registerInstance(
@@ -530,6 +545,7 @@ class MaterialFactory(private val engine: Engine) {
                 setParameter("tintColor", 0.60f, 0.57f, 0.56f)
                 setParameter("wetBandStrength", 0f)
                 setParameter("waterLineRelY", -100f)
+                setParameter("camWorldXZ", 0f, 0f)
             }
         )
         bunkerConcreteFloor = registerInstance(
@@ -538,6 +554,7 @@ class MaterialFactory(private val engine: Engine) {
                 setParameter("tintColor", 0.56f, 0.54f, 0.52f)
                 setParameter("wetBandStrength", 0f)
                 setParameter("waterLineRelY", -100f)
+                setParameter("camWorldXZ", 0f, 0f)
             }
         )
         bunkerTileWall = registerInstance(
@@ -546,6 +563,7 @@ class MaterialFactory(private val engine: Engine) {
                 setParameter("grimeAmount", 0.72f)
                 setParameter("wetBandStrength", 0f)
                 setParameter("waterLineRelY", -100f)
+                setParameter("camWorldXZ", 0f, 0f)
             }
         )
         bunkerRustedMetal = registerInstance(
@@ -595,6 +613,7 @@ class MaterialFactory(private val engine: Engine) {
                     setParameter("grimeAmount", profile.grimeAmount)
                     setParameter("wetBandStrength", 0f)
                     setParameter("waterLineRelY", -100f)
+                    setParameter("camWorldXZ", 0f, 0f)
                 }
             ).also {
                 if (profile.waterVariant != null || profile.compatibleDistrict == DistrictType.FLOODED_MAINTENANCE) {
@@ -607,6 +626,7 @@ class MaterialFactory(private val engine: Engine) {
                     setParameter("tintColor", 0.62f + profile.wallTintR * 0.65f, 0.62f + profile.wallTintG * 0.65f, 0.62f + profile.wallTintB * 0.65f)
                     setParameter("wetBandStrength", 0f)
                     setParameter("waterLineRelY", -100f)
+                    setParameter("camWorldXZ", 0f, 0f)
                 }
             )
             val rLight = registerInstance(
@@ -706,11 +726,21 @@ class MaterialFactory(private val engine: Engine) {
     ) {
         if (isDestroyed || !ultraPlanarActive) return
         ultraPlanarWaterInstance.setParameter("waterTime", timeSec % 628.3185f)
-        ultraPlanarWaterInstance.setParameter("camWorldXZ", camWorldX.toFloat(), camWorldZ.toFloat())
+        val cx = camWorldX.toFloat()
+        val cz = camWorldZ.toFloat()
+        ultraPlanarWaterInstance.setParameter("camWorldXZ", cx, cz)
+        // API-level user world position is relative to playerController.worldY (independent of eyeHeightOffset & reflection camera).
         val waterLineRelY = (PlanarWaterMath.WATER_PLANE_Y_M - camWorldY).toFloat()
         for (i in floodedWallInstances.indices) {
             floodedWallInstances[i].setParameter("waterLineRelY", waterLineRelY)
+            floodedWallInstances[i].setParameter("camWorldXZ", cx, cz)
         }
+    }
+
+    /** Clears cached reflection texture reference before destroying PlanarWaterReflectionController textures. */
+    fun unbindReflectionTexture() {
+        boundReflectionTex = null
+        ultraPlanarActive = false
     }
 
     fun updateWaterQuality(presetName: String) {
@@ -970,7 +1000,7 @@ class MaterialFactory(private val engine: Engine) {
             }
 
             void material(inout MaterialInputs material) {
-                vec2 worldXZ = getWorldPosition().xz + materialParams.camWorldXZ;
+                vec2 worldXZ = getUserWorldPosition().xz + materialParams.camWorldXZ;
                 float t = materialParams.waterTime;
 
                 // World-space calmness mask so some alcoves read glassy while channels ripple.
@@ -1005,13 +1035,14 @@ class MaterialFactory(private val engine: Engine) {
                 // Schlick Fresnel with physical water F0 = 0.02.
                 float fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
 
-                // Strictly clamped planar reflection UV [0.002..0.998] with vertical mirror flip.
+                // Backend-safe planar reflection UV [0.002..0.998] with vertical mirror flip + uvToRenderTargetUV.
                 vec2 vpUv = getNormalizedViewportCoord().xy;
-                vec2 rawReflUv = vec2(vpUv.x, 1.0 - vpUv.y) + vec2(nx, ny) * 0.12;
-                vec2 reflUv = clamp(rawReflUv, vec2(0.002), vec2(0.998));
+                vec2 rawReflUv = vec2(vpUv.x, 1.0 - vpUv.y) + vec2(nx, ny) * 0.09;
+                vec2 reflUv = uvToRenderTargetUV(clamp(rawReflUv, vec2(0.002), vec2(0.998)));
+                reflUv = clamp(reflUv, vec2(0.002), vec2(0.998));
                 vec3 reflColor = texture(materialParams_reflectionMap, reflUv).rgb;
                 if (materialParams.reflectionReady < 0.5) {
-                    reflColor = vec3(0.05, 0.075, 0.085);
+                    reflColor = vec3(0.09, 0.14, 0.16) * (0.45 + 0.55 * (1.0 - ndv));
                 }
 
                 // Murky Beer-Lambert slate absorption + subtle edge meniscus darkening from UV borders.
@@ -1020,20 +1051,21 @@ class MaterialFactory(private val engine: Engine) {
                 float meniscus = smoothstep(0.0, 0.08, borderDist);
                 float opticalDepth = mix(0.28, 1.35, 1.0 - ndv);
                 vec3 transmittance = exp(-vec3(2.4, 1.35, 1.15) * opticalDepth);
-                vec3 murkySlate = vec3(0.011, 0.024, 0.029) * mix(0.55, 1.0, meniscus);
+                vec3 murkySlate = vec3(0.014, 0.030, 0.036) * mix(0.58, 1.0, meniscus);
 
                 // Restrained thin-film oil-slick iridescence in calm patches.
                 float slickMask = smoothstep(0.68, 0.88, waveNoise(worldXZ * 0.41 + vec2(11.2, 5.8))) * smoothstep(0.8, 0.2, calm - 0.35);
                 vec3 oilIridescence = 0.5 + 0.5 * cos(6.28318 * (vec3(0.0, 0.33, 0.67) + (1.0 - ndv) * 1.6 + nx * 2.5));
-                vec3 waterBody = mix(murkySlate, murkySlate * transmittance + reflColor * 0.88, clamp(fresnel * 1.45 + 0.10, 0.08, 0.94));
-                waterBody += oilIridescence * slickMask * 0.035;
+                float reflMix = clamp(fresnel * 1.35 + 0.16, 0.16, 0.92);
+                vec3 waterBody = mix(murkySlate, murkySlate * transmittance + reflColor * 0.85, reflMix);
+                waterBody += oilIridescence * slickMask * 0.032;
 
                 // Subtle caustic/specular shimmer.
-                float shimmer = pow(max(waveNoise(worldXZ * 4.5 + vec2(t * 0.7, -t * 0.5)), 0.0), 4.0) * 0.025;
+                float shimmer = pow(max(waveNoise(worldXZ * 4.5 + vec2(t * 0.7, -t * 0.5)), 0.0), 4.0) * 0.028;
                 waterBody += vec3(0.32, 0.46, 0.48) * shimmer;
 
-                float alpha = clamp(mix(0.68, 0.96, fresnel * 1.2 + (1.0 - meniscus) * 0.18), 0.58, 0.96);
-                material.baseColor = vec4(clamp(waterBody, 0.005, 0.95) * alpha, alpha);
+                float alpha = clamp(mix(0.72, 0.96, fresnel * 1.15 + (1.0 - meniscus) * 0.18), 0.62, 0.96);
+                material.baseColor = vec4(clamp(waterBody, 0.008, 0.95) * alpha, alpha);
                 material.metallic = 0.0;
                 material.roughness = clamp(mix(0.04, 0.085, calm * 0.5), 0.03, 0.12);
                 material.reflectance = 0.92;

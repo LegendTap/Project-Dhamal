@@ -13,10 +13,10 @@ import java.util.concurrent.atomic.AtomicLong
  * Pure Kotlin (zero android.* / Filament dependencies) so keying, atomic write, corruption
  * recovery, eviction, and hit/miss accounting are JVM-unit-testable.
  *
- * Strictly stores raw ByteArray payloads encoded as "FMTC" v2 — NEVER Engine/Material handles.
+ * Strictly stores raw ByteArray payloads encoded as "FMTC" v3 — NEVER Engine/Material handles.
  *
  * File format (little-endian):
- *   [4B magic "FMTC"] [4B schemaVersion=2] [4B payloadLen] [32B payloadSha256] [payloadLen B bytecode]
+ *   [4B magic "FMTC"] [4B schemaVersion=3] [4B payloadLen] [32B payloadSha256] [payloadLen B bytecode]
  */
 data class MaterialCacheKey(
     val filamentVersion: String,
@@ -42,7 +42,7 @@ data class MaterialCacheKey(
     }
 
     companion object {
-        const val CACHE_SCHEMA_VERSION = 2
+        const val CACHE_SCHEMA_VERSION = 3
         const val DEFAULT_PLATFORM = "MOBILE"
     }
 }
@@ -73,11 +73,49 @@ object BackendSwitchBreadcrumb {
 
     const val STEP_DETACH_OLD = "DETACH_OLD"
     const val STEP_DESTROY_OLD = "DESTROY_OLD"
+    const val STEP_DESTROY_STOP_LOOP = "DESTROY_STOP_LOOP"
+    const val STEP_DESTROY_FLUSH = "DESTROY_FLUSH"
+    const val STEP_DESTROY_PLANAR = "DESTROY_PLANAR"
+    const val STEP_DESTROY_LIGHTING = "DESTROY_LIGHTING"
+    const val STEP_DESTROY_TRAIN = "DESTROY_TRAIN"
+    const val STEP_DESTROY_LINING = "DESTROY_LINING"
+    const val STEP_DESTROY_WORLD = "DESTROY_WORLD"
+    const val STEP_DESTROY_STALKER = "DESTROY_STALKER"
+    const val STEP_DESTROY_MATERIALS = "DESTROY_MATERIALS"
+    const val STEP_DESTROY_SWAPCHAIN = "DESTROY_SWAPCHAIN"
+    const val STEP_DESTROY_VIEW_SCENE = "DESTROY_VIEW_SCENE"
+    const val STEP_DESTROY_ENGINE = "DESTROY_ENGINE"
     const val STEP_WAIT_SURFACE_GONE = "WAIT_SURFACE_GONE"
+    const val STEP_CREATE_NEW_ENGINE = "CREATE_NEW_ENGINE"
     const val STEP_CREATE_ENGINE = "CREATE_ENGINE"
+    const val STEP_CREATE_MATERIALS = "CREATE_MATERIALS"
+    const val STEP_CREATE_SWAPCHAIN = "CREATE_SWAPCHAIN"
     const val STEP_INIT_WORLD = "INIT_WORLD"
     const val STEP_ATTACH_SURFACE = "ATTACH_SURFACE"
     const val STEP_FIRST_FRAME_OK = "FIRST_FRAME_OK"
+
+    /**
+     * Authoritative reverse-order Filament teardown sequence guaranteeing:
+     * - no frames/callbacks run during teardown,
+     * - swapchain is detached & destroyed once after GPU flush,
+     * - Renderables/Materials/MaterialInstances referencing reflection/door textures are
+     *   destroyed strictly BEFORE those textures,
+     * - View/Scene/Camera are detached & destroyed before Engine.destroy().
+     */
+    val SAFE_TEARDOWN_ORDER: List<String> = listOf(
+        STEP_DESTROY_STOP_LOOP,
+        STEP_DESTROY_FLUSH,
+        STEP_DESTROY_SWAPCHAIN,
+        STEP_DESTROY_LIGHTING,
+        STEP_DESTROY_TRAIN,
+        STEP_DESTROY_LINING,
+        STEP_DESTROY_WORLD,
+        STEP_DESTROY_STALKER,
+        STEP_DESTROY_MATERIALS,
+        STEP_DESTROY_PLANAR,
+        STEP_DESTROY_VIEW_SCENE,
+        STEP_DESTROY_ENGINE
+    )
 
     fun evaluateStartupRecovery(
         lastStep: String?,
@@ -98,6 +136,43 @@ object BackendSwitchBreadcrumb {
             forceFallbackToVulkan = forceVulkan,
             diagnosticLabel = "PREV ABORT @ $normalizedStep ($target)"
         )
+    }
+}
+
+/**
+ * Pure-Kotlin teardown guard preventing double-destroy of SwapChain/View/Engine handles
+ * across concurrent `onDetachedFromSurface()`, `switchBackend()`, and `onDestroy()` calls.
+ */
+class EngineTeardownGuard {
+    private var tearingDown: Boolean = false
+    private var swapChainDestroyed: Boolean = false
+    private val completedSteps = mutableListOf<String>()
+
+    val isTearingDown: Boolean get() = synchronized(this) { tearingDown }
+    val steps: List<String> get() = synchronized(this) { completedSteps.toList() }
+
+    fun beginTeardown(): Boolean = synchronized(this) {
+        if (tearingDown) return false
+        tearingDown = true
+        swapChainDestroyed = false
+        completedSteps.clear()
+        true
+    }
+
+    fun markSwapChainDestroyedOnce(): Boolean = synchronized(this) {
+        if (swapChainDestroyed) return false
+        swapChainDestroyed = true
+        true
+    }
+
+    fun recordStep(step: String) = synchronized(this) {
+        completedSteps.add(step)
+    }
+
+    fun endTeardownAfterRecreate() = synchronized(this) {
+        tearingDown = false
+        swapChainDestroyed = false
+        completedSteps.clear()
     }
 }
 
