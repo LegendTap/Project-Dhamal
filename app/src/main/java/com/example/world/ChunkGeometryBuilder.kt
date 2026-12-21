@@ -114,7 +114,12 @@ object ChunkGeometryBuilder {
         }
 
         val spawned = ArrayList<WorldRenderEntity>(8)
-        fun emitBatch(batch: MeshBatchBuilder, mat: MaterialInstance, castShadows: Boolean) {
+        fun emitBatch(
+            batch: MeshBatchBuilder,
+            mat: MaterialInstance,
+            castShadows: Boolean,
+            layerMask: Int = com.example.graphics.PlanarWaterMath.WORLD_LAYER_BIT
+        ) {
             if (batch.isEmpty) return
             val mesh = batch.build(engine)
             val entity = EntityManager.get().create()
@@ -124,6 +129,7 @@ object ChunkGeometryBuilder {
                 .material(0, mat)
                 .castShadows(castShadows)
                 .receiveShadows(true)
+                .layerMask(com.example.graphics.PlanarWaterMath.MAIN_VISIBLE_LAYERS, layerMask)
                 .build(engine, entity)
             if (attachToScene) {
                 scene.addEntity(entity)
@@ -139,7 +145,7 @@ object ChunkGeometryBuilder {
         emitBatch(emergencyBatch, materials.emergencyLightInstance, false)
         emitBatch(greenLedBatch, materials.statusGreenLedInstance, false)
         districtMat.waterFilm?.let { waterMat ->
-            emitBatch(waterBatch, waterMat, false)
+            emitBatch(waterBatch, waterMat, false, com.example.graphics.PlanarWaterMath.WATER_LAYER_BIT)
         }
 
         return ChunkBuildOutput(spawned, colliders, lights)

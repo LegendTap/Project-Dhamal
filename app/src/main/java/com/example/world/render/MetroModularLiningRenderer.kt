@@ -146,7 +146,7 @@ class MetroModularLiningRenderer(
             )
             val accentQuads = MetroModularLiningLayout.buildWallAccentQuads()
 
-            MaterialBuilder.init()
+            com.example.graphics.MaterialFactory.ensureMaterialBuilderInitialized()
             val pbrMat = compileMappedPbrMaterial()
             mappedPbrMaterial = pbrMat
 
@@ -340,7 +340,9 @@ class MetroModularLiningRenderer(
             backend = targetApi.name,
             materialName = "MetroLiningTexturedPbr",
             optionsSignature = "SURFACE|LIT|MOBILE|PERF|flipUV=false|uv=true",
-            fragmentSource = frag
+            fragmentSource = frag,
+            targetApi = targetApi.name,
+            platform = MaterialBuilder.Platform.MOBILE.name
         )
         return com.example.graphics.RuntimeMaterialCache.shared.loadOrCompileWithFallback(
             key = cacheKey,
@@ -606,7 +608,9 @@ class MetroModularLiningRenderer(
                 backend = targetApi.name,
                 materialName = "WallPlainSeamless",
                 optionsSignature = "SURFACE|LIT|MOBILE|PERF|flipUV=false|uv=true|r=${preset.roughness}|rf=${preset.reflectance}",
-                fragmentSource = frag
+                fragmentSource = frag,
+                targetApi = targetApi.name,
+                platform = MaterialBuilder.Platform.MOBILE.name
             )
             compiledMat = com.example.graphics.RuntimeMaterialCache.shared.loadOrCompileWithFallback(
                 key = cacheKey,

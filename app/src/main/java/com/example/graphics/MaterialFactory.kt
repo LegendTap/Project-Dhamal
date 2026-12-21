@@ -5,7 +5,10 @@ import com.example.world.DistrictType
 import com.google.android.filament.Engine
 import com.google.android.filament.Material
 import com.google.android.filament.MaterialInstance
+import com.google.android.filament.Texture
+import com.google.android.filament.TextureSampler
 import com.google.android.filament.filamat.MaterialBuilder
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class DistrictMaterialSet(
     val concreteWalls: MaterialInstance,
@@ -29,6 +32,7 @@ class MaterialFactory(private val engine: Engine) {
     val glassTintMaterial: Material
     val undergroundWaterMaterial: Material
     val undergroundWaterOpaqueMaterial: Material
+    val undergroundWaterUltraMaterial: Material
 
     val concreteInstance: MaterialInstance
     val concreteFloorInstance: MaterialInstance
@@ -49,18 +53,33 @@ class MaterialFactory(private val engine: Engine) {
     val standingWaterInstance: MaterialInstance
     val deepWaterInstance: MaterialInstance
     val lowOpaqueWaterInstance: MaterialInstance
+    val ultraPlanarWaterInstance: MaterialInstance
+
+    private val waterInstanceVariants = java.util.IdentityHashMap<MaterialInstance, WaterSurfaceVariant>()
+    private val floodedWallInstances = ArrayList<MaterialInstance>(4)
+    private val reflectionSampler = TextureSampler(
+        TextureSampler.MinFilter.LINEAR,
+        TextureSampler.MagFilter.LINEAR,
+        TextureSampler.WrapMode.CLAMP_TO_EDGE
+    )
 
     @Volatile
     private var activeWaterPreset: String = "MEDIUM"
 
     @Volatile
+    private var ultraPlanarActive: Boolean = false
+
+    @Volatile
+    private var boundReflectionTex: Texture? = null
+
+    @Volatile
     private var isDestroyed: Boolean = false
 
     val waterFilmInstance: MaterialInstance
-        get() = if (activeWaterPreset.equals("LOW", ignoreCase = true)) {
-            lowOpaqueWaterInstance
-        } else {
-            shallowWaterInstance
+        get() = when {
+            activeWaterPreset.equals("LOW", ignoreCase = true) -> lowOpaqueWaterInstance
+            ultraPlanarActive -> ultraPlanarWaterInstance
+            else -> shallowWaterInstance
         }
 
     private val floodedConcreteWalls: MaterialInstance
@@ -81,7 +100,7 @@ class MaterialFactory(private val engine: Engine) {
     private val regionSets = HashMap<String, DistrictMaterialSet>()
 
     init {
-        MaterialBuilder.init()
+        ensureMaterialBuilderInitialized()
 
         val targetApi = when (engine.backend) {
             Engine.Backend.VULKAN -> MaterialBuilder.TargetApi.VULKAN
@@ -95,6 +114,8 @@ class MaterialFactory(private val engine: Engine) {
             configure = {
                 uniformParameter(MaterialBuilder.UniformType.FLOAT3, "tintColor")
                 uniformParameter(MaterialBuilder.UniformType.FLOAT, "puddleCoverage")
+                uniformParameter(MaterialBuilder.UniformType.FLOAT, "wetBandStrength")
+                uniformParameter(MaterialBuilder.UniformType.FLOAT, "waterLineRelY")
             },
             fragmentCode = """
                 float hash21(vec2 p) {
@@ -146,10 +167,22 @@ class MaterialFactory(private val engine: Engine) {
                     dryBase *= materialParams.tintColor;
 
                     vec3 wetBase = dryBase * 0.48;
-                    material.baseColor = vec4(clamp(mix(dryBase, wetBase, puddleMask), 0.02, 0.48), 1.0);
+                    vec3 baseCol = mix(dryBase, wetBase, puddleMask);
+                    float roughVal = mix(0.86 - grain * 0.14, 0.14, puddleMask);
+                    float reflVal = mix(0.35, 0.62, puddleMask);
+                    if (materialParams.wetBandStrength > 0.001) {
+                        float hAbove = getWorldPosition().y - materialParams.waterLineRelY;
+                        float tWet = 1.0 - clamp(hAbove / 0.32, 0.0, 1.0);
+                        float capVar = 0.88 + 0.12 * sin(uv.x * 9.0 + uv.y * 2.5);
+                        float wBand = clamp(tWet * tWet * (3.0 - 2.0 * tWet) * materialParams.wetBandStrength * capVar, 0.0, 1.0);
+                        baseCol *= mix(1.0, 0.48, wBand);
+                        roughVal = mix(roughVal, 0.20, wBand);
+                        reflVal = mix(reflVal, 0.64, wBand);
+                    }
+                    material.baseColor = vec4(clamp(baseCol, 0.02, 0.48), 1.0);
                     material.metallic = 0.0;
-                    material.roughness = clamp(mix(0.86 - grain * 0.14, 0.14, puddleMask), 0.08, 0.98);
-                    material.reflectance = clamp(mix(0.35, 0.62, puddleMask), 0.05, 0.95);
+                    material.roughness = clamp(roughVal, 0.08, 0.98);
+                    material.reflectance = clamp(reflVal, 0.05, 0.95);
                     material.ambientOcclusion = clamp(mix(0.65, 1.0, seam * stains), 0.1, 1.0);
                 }
             """.trimIndent()
@@ -162,6 +195,8 @@ class MaterialFactory(private val engine: Engine) {
             configure = {
                 uniformParameter(MaterialBuilder.UniformType.FLOAT3, "tileTint")
                 uniformParameter(MaterialBuilder.UniformType.FLOAT, "grimeAmount")
+                uniformParameter(MaterialBuilder.UniformType.FLOAT, "wetBandStrength")
+                uniformParameter(MaterialBuilder.UniformType.FLOAT, "waterLineRelY")
             },
             fragmentCode = """
                 float hash21(vec2 p) {
@@ -208,11 +243,22 @@ class MaterialFactory(private val engine: Engine) {
 
                     vec3 surface = mix(cleanTile, grimeColor, grimeMask * 0.52);
                     surface = mix(surface, groutColor, grout * 0.72);
+                    float tileRough = mix(0.68, 0.92, max(grout, grimeMask * 0.70));
+                    float tileRefl = mix(0.32, 0.22, grout);
+                    if (materialParams.wetBandStrength > 0.001) {
+                        float hAbove = getWorldPosition().y - materialParams.waterLineRelY;
+                        float tWet = 1.0 - clamp(hAbove / 0.32, 0.0, 1.0);
+                        float capVar = 0.86 + 0.14 * sin(uv.x * 11.0 + uv.y * 3.1);
+                        float wBand = clamp(tWet * tWet * (3.0 - 2.0 * tWet) * materialParams.wetBandStrength * capVar, 0.0, 1.0);
+                        surface *= mix(1.0, 0.46, wBand);
+                        tileRough = mix(tileRough, 0.20, wBand);
+                        tileRefl = mix(tileRefl, 0.66, wBand);
+                    }
 
                     material.baseColor = vec4(clamp(surface, 0.015, 0.52), 1.0);
                     material.metallic = 0.0;
-                    material.roughness = clamp(mix(0.68, 0.92, max(grout, grimeMask * 0.70)), 0.08, 0.98);
-                    material.reflectance = clamp(mix(0.32, 0.22, grout), 0.05, 0.95);
+                    material.roughness = clamp(tileRough, 0.08, 0.98);
+                    material.reflectance = clamp(tileRefl, 0.05, 0.95);
                     material.ambientOcclusion = clamp(1.0 - grout * 0.22, 0.15, 1.0);
                 }
             """.trimIndent()
@@ -305,30 +351,39 @@ class MaterialFactory(private val engine: Engine) {
         glassTintMaterial = compileTransparentGlassMaterial(targetApi)
         undergroundWaterMaterial = compileUndergroundWaterMaterial(targetApi, opaqueFallback = false)
         undergroundWaterOpaqueMaterial = compileUndergroundWaterMaterial(targetApi, opaqueFallback = true)
+        undergroundWaterUltraMaterial = compileUltraPlanarWaterMaterial(targetApi)
 
         // Base & ABANDONED_METRO MaterialInstances (muted aged tile tint & damp concrete)
         concreteInstance = registerInstance(
             brutalistConcreteMaterial.createInstance("ConcreteWalls").apply {
                 setParameter("puddleCoverage", 0.22f)
                 setParameter("tintColor", 0.88f, 0.91f, 0.93f)
+                setParameter("wetBandStrength", 0f)
+                setParameter("waterLineRelY", -100f)
             }
         )
         concreteFloorInstance = registerInstance(
             brutalistConcreteMaterial.createInstance("ConcreteFloor").apply {
                 setParameter("puddleCoverage", 0.50f)
                 setParameter("tintColor", 0.82f, 0.86f, 0.88f)
+                setParameter("wetBandStrength", 0f)
+                setParameter("waterLineRelY", -100f)
             }
         )
         platformCurbInstance = registerInstance(
             brutalistConcreteMaterial.createInstance("PlatformCurbNeutral").apply {
                 setParameter("puddleCoverage", 0.0f)
                 setParameter("tintColor", 1.55f, 1.54f, 1.48f)
+                setParameter("wetBandStrength", 0f)
+                setParameter("waterLineRelY", -100f)
             }
         )
         tileWallInstance = registerInstance(
             metroTilesMaterial.createInstance("MetroTiles").apply {
                 setParameter("tileTint", 0.30f, 0.31f, 0.29f)
                 setParameter("grimeAmount", 0.55f)
+                setParameter("wetBandStrength", 0f)
+                setParameter("waterLineRelY", -100f)
             }
         )
         rustedMetalInstance = registerInstance(
@@ -395,20 +450,26 @@ class MaterialFactory(private val engine: Engine) {
             brutalistConcreteMaterial.createInstance("FloodedConcreteWalls").apply {
                 setParameter("puddleCoverage", 0.45f)
                 setParameter("tintColor", 0.64f, 0.74f, 0.78f)
+                setParameter("wetBandStrength", 0f)
+                setParameter("waterLineRelY", -100f)
             }
-        )
+        ).also { floodedWallInstances.add(it) }
         floodedConcreteFloor = registerInstance(
             brutalistConcreteMaterial.createInstance("FloodedConcreteFloor").apply {
                 setParameter("puddleCoverage", 0.90f)
                 setParameter("tintColor", 0.52f, 0.60f, 0.64f)
+                setParameter("wetBandStrength", 0f)
+                setParameter("waterLineRelY", -100f)
             }
         )
         floodedTileWall = registerInstance(
             metroTilesMaterial.createInstance("FloodedTiles").apply {
                 setParameter("tileTint", 0.19f, 0.25f, 0.26f)
                 setParameter("grimeAmount", 0.90f)
+                setParameter("wetBandStrength", 0f)
+                setParameter("waterLineRelY", -100f)
             }
-        )
+        ).also { floodedWallInstances.add(it) }
         floodedRustedMetal = registerInstance(
             rustedMetalMaterial.createInstance("FloodedMetal").apply {
                 setParameter("steelColor", 0.20f, 0.25f, 0.27f)
@@ -449,25 +510,42 @@ class MaterialFactory(private val engine: Engine) {
                     includeOpacity = false
                 )
             }
-        )
+        ).also { waterInstanceVariants[it] = WaterSurfaceVariant.SHALLOW_WATER }
+        ultraPlanarWaterInstance = registerInstance(
+            undergroundWaterUltraMaterial.createInstance("WaterUltraPlanar").apply {
+                setPolygonOffset(
+                    WaterMaterialPolicy.POLYGON_OFFSET_FACTOR,
+                    WaterMaterialPolicy.POLYGON_OFFSET_UNITS
+                )
+                setParameter("waterTime", 0f)
+                setParameter("camWorldXZ", 0f, 0f)
+                setParameter("reflectionReady", 0f)
+            }
+        ).also { waterInstanceVariants[it] = WaterSurfaceVariant.SHALLOW_WATER }
 
         // DEEP_BUNKER MaterialInstance overrides (zero extra shader compilations)
         bunkerConcreteWalls = registerInstance(
             brutalistConcreteMaterial.createInstance("BunkerConcreteWalls").apply {
                 setParameter("puddleCoverage", 0.12f)
                 setParameter("tintColor", 0.60f, 0.57f, 0.56f)
+                setParameter("wetBandStrength", 0f)
+                setParameter("waterLineRelY", -100f)
             }
         )
         bunkerConcreteFloor = registerInstance(
             brutalistConcreteMaterial.createInstance("BunkerConcreteFloor").apply {
                 setParameter("puddleCoverage", 0.18f)
                 setParameter("tintColor", 0.56f, 0.54f, 0.52f)
+                setParameter("wetBandStrength", 0f)
+                setParameter("waterLineRelY", -100f)
             }
         )
         bunkerTileWall = registerInstance(
             metroTilesMaterial.createInstance("BunkerPanels").apply {
                 setParameter("tileTint", 0.18f, 0.17f, 0.17f)
                 setParameter("grimeAmount", 0.72f)
+                setParameter("wetBandStrength", 0f)
+                setParameter("waterLineRelY", -100f)
             }
         )
         bunkerRustedMetal = registerInstance(
@@ -515,12 +593,20 @@ class MaterialFactory(private val engine: Engine) {
                 metroTilesMaterial.createInstance("RegionTiles_${profile.regionId}").apply {
                     setParameter("tileTint", profile.wallTintR, profile.wallTintG, profile.wallTintB)
                     setParameter("grimeAmount", profile.grimeAmount)
+                    setParameter("wetBandStrength", 0f)
+                    setParameter("waterLineRelY", -100f)
                 }
-            )
+            ).also {
+                if (profile.waterVariant != null || profile.compatibleDistrict == DistrictType.FLOODED_MAINTENANCE) {
+                    floodedWallInstances.add(it)
+                }
+            }
             val rFloor = registerInstance(
                 brutalistConcreteMaterial.createInstance("RegionFloor_${profile.regionId}").apply {
                     setParameter("puddleCoverage", profile.floorPuddleCoverage)
                     setParameter("tintColor", 0.62f + profile.wallTintR * 0.65f, 0.62f + profile.wallTintG * 0.65f, 0.62f + profile.wallTintB * 0.65f)
+                    setParameter("wetBandStrength", 0f)
+                    setParameter("waterLineRelY", -100f)
                 }
             )
             val rLight = registerInstance(
@@ -558,15 +644,19 @@ class MaterialFactory(private val engine: Engine) {
 
     fun forRegion(regionId: String): DistrictMaterialSet {
         val set = regionSets[regionId] ?: metroSet
-        return if (set.waterFilm != null && activeWaterPreset.equals("LOW", ignoreCase = true)) {
-            set.copy(waterFilm = lowOpaqueWaterInstance)
-        } else {
-            set
+        if (set.waterFilm == null) return set
+        return when {
+            activeWaterPreset.equals("LOW", ignoreCase = true) -> set.copy(waterFilm = lowOpaqueWaterInstance)
+            ultraPlanarActive -> set.copy(waterFilm = ultraPlanarWaterInstance)
+            else -> set
         }
     }
 
+    fun isWaterMaterialInstance(mi: MaterialInstance): Boolean = waterInstanceVariants.containsKey(mi)
+
     fun waterInstanceForVariant(variant: WaterSurfaceVariant): MaterialInstance {
         if (activeWaterPreset.equals("LOW", ignoreCase = true)) return lowOpaqueWaterInstance
+        if (ultraPlanarActive) return ultraPlanarWaterInstance
         return when (variant) {
             WaterSurfaceVariant.DAMP_FILM -> dampWaterFilmInstance
             WaterSurfaceVariant.SHALLOW_WATER -> shallowWaterInstance
@@ -575,9 +665,63 @@ class MaterialFactory(private val engine: Engine) {
         }
     }
 
+    fun waterInstanceForEffectiveTier(tier: EffectiveWaterTier, variant: WaterSurfaceVariant): MaterialInstance =
+        when (tier) {
+            EffectiveWaterTier.LOW_OPAQUE -> lowOpaqueWaterInstance
+            EffectiveWaterTier.ULTRA_PLANAR -> ultraPlanarWaterInstance
+            EffectiveWaterTier.STANDARD_TRANSPARENT -> when (variant) {
+                WaterSurfaceVariant.DAMP_FILM -> dampWaterFilmInstance
+                WaterSurfaceVariant.SHALLOW_WATER -> shallowWaterInstance
+                WaterSurfaceVariant.STANDING_WATER -> standingWaterInstance
+                WaterSurfaceVariant.FLOODED_DEEP -> deepWaterInstance
+            }
+        }
+
+    fun setUltraPlanarWaterState(
+        presetName: String,
+        userMode: UltraWaterMode,
+        rtAvailable: Boolean,
+        reflectionTex: Texture
+    ) {
+        if (isDestroyed) return
+        activeWaterPreset = presetName
+        val effective = PlanarWaterMath.resolveEffectiveWaterTier(presetName, userMode, rtAvailable)
+        ultraPlanarActive = effective == EffectiveWaterTier.ULTRA_PLANAR
+        if (boundReflectionTex !== reflectionTex) {
+            ultraPlanarWaterInstance.setParameter("reflectionMap", reflectionTex, reflectionSampler)
+            boundReflectionTex = reflectionTex
+        }
+        ultraPlanarWaterInstance.setParameter("reflectionReady", if (ultraPlanarActive) 1.0f else 0.0f)
+        val wetStrength = if (ultraPlanarActive) 1.0f else 0.0f
+        for (i in floodedWallInstances.indices) {
+            floodedWallInstances[i].setParameter("wetBandStrength", wetStrength)
+        }
+    }
+
+    fun updateUltraWaterCameraAndTime(
+        timeSec: Float,
+        camWorldX: Double,
+        camWorldY: Double,
+        camWorldZ: Double
+    ) {
+        if (isDestroyed || !ultraPlanarActive) return
+        ultraPlanarWaterInstance.setParameter("waterTime", timeSec % 628.3185f)
+        ultraPlanarWaterInstance.setParameter("camWorldXZ", camWorldX.toFloat(), camWorldZ.toFloat())
+        val waterLineRelY = (PlanarWaterMath.WATER_PLANE_Y_M - camWorldY).toFloat()
+        for (i in floodedWallInstances.indices) {
+            floodedWallInstances[i].setParameter("waterLineRelY", waterLineRelY)
+        }
+    }
+
     fun updateWaterQuality(presetName: String) {
         if (isDestroyed) return
         activeWaterPreset = presetName
+        if (!presetName.equals("ULTRA", ignoreCase = true)) {
+            ultraPlanarActive = false
+            for (i in floodedWallInstances.indices) {
+                floodedWallInstances[i].setParameter("wetBandStrength", 0.0f)
+            }
+        }
         applyWaterParams(dampWaterFilmInstance, WaterMaterialPolicy.resolveParams(WaterSurfaceVariant.DAMP_FILM, presetName))
         applyWaterParams(shallowWaterInstance, WaterMaterialPolicy.resolveParams(WaterSurfaceVariant.SHALLOW_WATER, presetName))
         applyWaterParams(standingWaterInstance, WaterMaterialPolicy.resolveParams(WaterSurfaceVariant.STANDING_WATER, presetName))
@@ -603,6 +747,7 @@ class MaterialFactory(private val engine: Engine) {
             WaterMaterialPolicy.POLYGON_OFFSET_UNITS
         )
         applyWaterParams(inst, WaterMaterialPolicy.resolveParams(variant, activeWaterPreset))
+        waterInstanceVariants[inst] = variant
         return registerInstance(inst)
     }
 
@@ -639,7 +784,9 @@ class MaterialFactory(private val engine: Engine) {
             backend = targetApi.name,
             materialName = name,
             optionsSignature = "SURFACE|LIT|MOBILE|PERF|uv=$requireUv",
-            fragmentSource = fragmentCode
+            fragmentSource = fragmentCode,
+            targetApi = targetApi.name,
+            platform = MaterialBuilder.Platform.MOBILE.name
         )
         val material = RuntimeMaterialCache.shared.loadOrCompileWithFallback(
             key = cacheKey,
@@ -689,7 +836,9 @@ class MaterialFactory(private val engine: Engine) {
             backend = targetApi.name,
             materialName = "ArchitecturalGlassBlend",
             optionsSignature = "SURFACE|LIT|TRANSPARENT|dw=$BLEND_GLASS_DEPTH_WRITE|ds=true|PERF",
-            fragmentSource = frag
+            fragmentSource = frag,
+            targetApi = targetApi.name,
+            platform = MaterialBuilder.Platform.MOBILE.name
         )
         val material = RuntimeMaterialCache.shared.loadOrCompileWithFallback(
             key = cacheKey,
@@ -757,7 +906,9 @@ class MaterialFactory(private val engine: Engine) {
             backend = targetApi.name,
             materialName = matName,
             optionsSignature = "SURFACE|LIT|opaque=$opaqueFallback|PERF|uv=true",
-            fragmentSource = frag
+            fragmentSource = frag,
+            targetApi = targetApi.name,
+            platform = MaterialBuilder.Platform.MOBILE.name
         )
         val material = RuntimeMaterialCache.shared.loadOrCompileWithFallback(
             key = cacheKey,
@@ -798,6 +949,142 @@ class MaterialFactory(private val engine: Engine) {
         return material
     }
 
+    private fun compileUltraPlanarWaterMaterial(targetApi: MaterialBuilder.TargetApi): Material {
+        val matName = "UndergroundWaterUltraPlanar"
+        val frag = """
+            float waveHash(vec2 p) {
+                vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+                p3 += dot(p3, p3.yzx + 33.33);
+                return fract((p3.x + p3.y) * p3.z);
+            }
+
+            float waveNoise(vec2 p) {
+                vec2 i = mod(floor(p), 64.0);
+                vec2 f = fract(p);
+                vec2 u = f * f * (3.0 - 2.0 * f);
+                return mix(
+                    mix(waveHash(i), waveHash(i + vec2(1.0, 0.0)), u.x),
+                    mix(waveHash(i + vec2(0.0, 1.0)), waveHash(i + vec2(1.0, 1.0)), u.x),
+                    u.y
+                );
+            }
+
+            void material(inout MaterialInputs material) {
+                vec2 worldXZ = getWorldPosition().xz + materialParams.camWorldXZ;
+                float t = materialParams.waterTime;
+
+                // World-space calmness mask so some alcoves read glassy while channels ripple.
+                float calm = mix(0.45, 1.15, waveNoise(worldXZ * 0.18 + vec2(3.7, 7.1)));
+
+                // 4 rotated non-repeating wave octaves.
+                vec2 p1 = vec2(worldXZ.x * 0.866 - worldXZ.y * 0.500, worldXZ.x * 0.500 + worldXZ.y * 0.866) * 2.1 + vec2(t * 0.34, -t * 0.21);
+                vec2 p2 = vec2(worldXZ.x * 0.643 + worldXZ.y * 0.766, -worldXZ.x * 0.766 + worldXZ.y * 0.643) * 3.7 + vec2(-t * 0.27, t * 0.41);
+                vec2 p3 = vec2(worldXZ.x * 0.940 + worldXZ.y * 0.342, -worldXZ.x * 0.342 + worldXZ.y * 0.940) * 6.3 + vec2(t * 0.52, t * 0.33);
+                vec2 p4 = vec2(worldXZ.x * 0.259 - worldXZ.y * 0.966, worldXZ.x * 0.966 + worldXZ.y * 0.259) * 10.9 + vec2(-t * 0.68, -t * 0.47);
+
+                float nx = (sin(p1.x) * 0.028 + cos(p2.x + p2.y * 0.4) * 0.020 + sin(p3.y) * 0.013 + cos(p4.x) * 0.008) * calm;
+                float ny = (cos(p1.y) * 0.028 + sin(p2.y - p2.x * 0.4) * 0.020 + cos(p3.x) * 0.013 + sin(p4.y) * 0.008) * calm;
+
+                // Deterministic expanding ceiling drip rings across 4 m tiles.
+                vec2 dripCell = floor(worldXZ * 0.25);
+                vec2 dripLocal = fract(worldXZ * 0.25) - 0.5;
+                float seed = waveHash(dripCell);
+                float phase = fract(t * 0.36 + seed * 7.3);
+                float ringDist = length(dripLocal - (vec2(waveHash(dripCell + 1.3), waveHash(dripCell + 4.7)) - 0.5) * 0.55);
+                float ringWave = sin((ringDist - phase * 0.42) * 52.0) * exp(-abs(ringDist - phase * 0.42) * 24.0) * (1.0 - phase);
+                vec2 dripDir = normalize(dripLocal + vec2(1e-4, 1e-4));
+                nx += dripDir.x * ringWave * 0.055;
+                ny += dripDir.y * ringWave * 0.055;
+
+                material.normal = normalize(vec3(nx, ny, 1.0));
+                prepareMaterial(material);
+
+                vec3 viewDir = normalize(getWorldViewVector());
+                vec3 surfN = normalize(getWorldNormalVector());
+                float ndv = clamp(dot(surfN, viewDir), 0.0, 1.0);
+                // Schlick Fresnel with physical water F0 = 0.02.
+                float fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+
+                // Strictly clamped planar reflection UV [0.002..0.998] with vertical mirror flip.
+                vec2 vpUv = getNormalizedViewportCoord().xy;
+                vec2 rawReflUv = vec2(vpUv.x, 1.0 - vpUv.y) + vec2(nx, ny) * 0.12;
+                vec2 reflUv = clamp(rawReflUv, vec2(0.002), vec2(0.998));
+                vec3 reflColor = texture(materialParams_reflectionMap, reflUv).rgb;
+                if (materialParams.reflectionReady < 0.5) {
+                    reflColor = vec3(0.05, 0.075, 0.085);
+                }
+
+                // Murky Beer-Lambert slate absorption + subtle edge meniscus darkening from UV borders.
+                vec2 edgeUv = fract(getUV0());
+                float borderDist = min(min(edgeUv.x, 1.0 - edgeUv.x), min(edgeUv.y, 1.0 - edgeUv.y));
+                float meniscus = smoothstep(0.0, 0.08, borderDist);
+                float opticalDepth = mix(0.28, 1.35, 1.0 - ndv);
+                vec3 transmittance = exp(-vec3(2.4, 1.35, 1.15) * opticalDepth);
+                vec3 murkySlate = vec3(0.011, 0.024, 0.029) * mix(0.55, 1.0, meniscus);
+
+                // Restrained thin-film oil-slick iridescence in calm patches.
+                float slickMask = smoothstep(0.68, 0.88, waveNoise(worldXZ * 0.41 + vec2(11.2, 5.8))) * smoothstep(0.8, 0.2, calm - 0.35);
+                vec3 oilIridescence = 0.5 + 0.5 * cos(6.28318 * (vec3(0.0, 0.33, 0.67) + (1.0 - ndv) * 1.6 + nx * 2.5));
+                vec3 waterBody = mix(murkySlate, murkySlate * transmittance + reflColor * 0.88, clamp(fresnel * 1.45 + 0.10, 0.08, 0.94));
+                waterBody += oilIridescence * slickMask * 0.035;
+
+                // Subtle caustic/specular shimmer.
+                float shimmer = pow(max(waveNoise(worldXZ * 4.5 + vec2(t * 0.7, -t * 0.5)), 0.0), 4.0) * 0.025;
+                waterBody += vec3(0.32, 0.46, 0.48) * shimmer;
+
+                float alpha = clamp(mix(0.68, 0.96, fresnel * 1.2 + (1.0 - meniscus) * 0.18), 0.58, 0.96);
+                material.baseColor = vec4(clamp(waterBody, 0.005, 0.95) * alpha, alpha);
+                material.metallic = 0.0;
+                material.roughness = clamp(mix(0.04, 0.085, calm * 0.5), 0.03, 0.12);
+                material.reflectance = 0.92;
+            }
+        """.trimIndent()
+        val cacheKey = RuntimeMaterialCache.keyFor(
+            backend = targetApi.name,
+            materialName = matName,
+            optionsSignature = "SURFACE|LIT|ULTRA_PLANAR|TRANSPARENT|dw=false|PERF|uv=true",
+            fragmentSource = frag,
+            targetApi = targetApi.name,
+            platform = MaterialBuilder.Platform.MOBILE.name
+        )
+        val material = RuntimeMaterialCache.shared.loadOrCompileWithFallback(
+            key = cacheKey,
+            compile = {
+                val pkg = MaterialBuilder()
+                    .name(matName)
+                    .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
+                    .shading(MaterialBuilder.Shading.LIT)
+                    .blending(MaterialBuilder.BlendingMode.TRANSPARENT)
+                    .depthWrite(false)
+                    .platform(MaterialBuilder.Platform.MOBILE)
+                    .targetApi(targetApi)
+                    .optimization(MaterialBuilder.Optimization.PERFORMANCE)
+                    .require(MaterialBuilder.VertexAttribute.UV0)
+                    .samplerParameter(
+                        MaterialBuilder.SamplerType.SAMPLER_2D,
+                        MaterialBuilder.SamplerFormat.FLOAT,
+                        MaterialBuilder.ParameterPrecision.DEFAULT,
+                        "reflectionMap"
+                    )
+                    .uniformParameter(MaterialBuilder.UniformType.FLOAT, "waterTime")
+                    .uniformParameter(MaterialBuilder.UniformType.FLOAT2, "camWorldXZ")
+                    .uniformParameter(MaterialBuilder.UniformType.FLOAT, "reflectionReady")
+                    .material(frag)
+                    .build()
+                check(pkg.isValid) { "Failed to compile $matName" }
+                pkg.buffer
+            },
+            build = { buffer ->
+                Material.Builder()
+                    .payload(buffer, buffer.remaining())
+                    .build(engine)
+            }
+        )
+        Log.i(TAG, "Loaded/compiled ULTRA planar reflection water material: $matName")
+        materials.add(material)
+        return material
+    }
+
     fun updateFluorescentFlicker(mainIntensity: Float, emergencyIntensity: Float) {
         if (isDestroyed) return
         fluorescentInstance.setParameter("flickerIntensity", mainIntensity)
@@ -809,18 +1096,35 @@ class MaterialFactory(private val engine: Engine) {
     fun destroy(shutdownMaterialBuilder: Boolean = true) {
         if (isDestroyed) return
         isDestroyed = true
+        boundReflectionTex = null
+        floodedWallInstances.clear()
+        waterInstanceVariants.clear()
         instances.forEach { engine.destroyMaterialInstance(it) }
         instances.clear()
 
         materials.forEach { engine.destroyMaterial(it) }
         materials.clear()
         if (shutdownMaterialBuilder) {
-            MaterialBuilder.shutdown()
+            shutdownMaterialBuilderIfInitialized()
         }
     }
 
     companion object {
         private const val TAG = "MaterialFactory"
+        private val materialBuilderInitialized = AtomicBoolean(false)
+
+        fun ensureMaterialBuilderInitialized() {
+            if (materialBuilderInitialized.compareAndSet(false, true)) {
+                MaterialBuilder.init()
+            }
+        }
+
+        fun shutdownMaterialBuilderIfInitialized() {
+            if (materialBuilderInitialized.compareAndSet(true, false)) {
+                MaterialBuilder.shutdown()
+            }
+        }
+
         const val BLEND_GLASS_TINT_R = 0.42f
         const val BLEND_GLASS_TINT_G = 0.50f
         const val BLEND_GLASS_TINT_B = 0.48f

@@ -95,14 +95,17 @@ import com.example.game.StalkerRenderer
 import com.example.game.StalkerSoundEvent
 import com.example.game.StalkerState
 import com.example.game.TransitSelectorSheet
+import com.example.graphics.BackendSwitchBreadcrumb
 import com.example.graphics.BackendSwitchState
 import com.example.graphics.GraphicsSettingsManager
 import com.example.graphics.GraphicsSettingsModal
 import com.example.graphics.LightingRig
 import com.example.graphics.MaterialFactory
+import com.example.graphics.PlanarWaterReflectionController
 import com.example.graphics.QualityPreset
 import com.example.graphics.RendererBackendPref
 import com.example.graphics.RuntimeMaterialCache
+import com.example.graphics.UltraWaterMode
 import com.example.world.ChunkLayoutGenerator
 import com.example.world.blueprint.RegionCatalog
 import com.example.world.render.EnvironmentProfileCatalog
@@ -152,6 +155,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private lateinit var materialFactory: MaterialFactory
     private lateinit var worldChunkManager: WorldChunkManager
     private lateinit var lightingRig: LightingRig
+    private lateinit var planarWaterController: PlanarWaterReflectionController
     private lateinit var playerController: FirstPersonController
     private lateinit var audioEngine: AudioEngine
     private lateinit var saveRepo: SaveGameRepository
@@ -171,6 +175,8 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private var hitFlashAlpha: Float = 0f
     private var backendLabel: String = "OPENGL ES 3.2"
     private var isEngineDestroyed: Boolean = false
+    private var awaitingFirstFrameAfterSwitch: Boolean = false
+    private var pendingSwitchRunnable: Runnable? = null
 
     // Reactive Compose HUD state
     private val hudFps = mutableIntStateOf(60)
@@ -210,6 +216,8 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private val hudSwitchingBackend = mutableStateOf(false)
     private val hudLastError = mutableStateOf<String?>(null)
     private val hudBackendLabel = mutableStateOf("OPENGL ES 3.2")
+    private val hudUltraWaterMode = mutableStateOf(UltraWaterMode.PLANAR)
+    private val hudPreviousAbortBreadcrumb = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -219,6 +227,19 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         Filament.init()
         Utils.init()
         settingsManager = GraphicsSettingsManager(this)
+        val (prevStep, prevTarget) = settingsManager.loadBackendSwitchBreadcrumb()
+        val recovery = BackendSwitchBreadcrumb.evaluateStartupRecovery(prevStep, prevTarget)
+        if (recovery.previousLaunchAborted) {
+            hudPreviousAbortBreadcrumb.value = recovery.diagnosticLabel
+            hudLastError.value = if (recovery.forceFallbackToVulkan) {
+                settingsManager.setBackendPref(RendererBackendPref.AUTO_VULKAN)
+                "${recovery.diagnosticLabel} — reverted to VULKAN"
+            } else {
+                recovery.diagnosticLabel
+            }
+            settingsManager.clearBackendSwitchBreadcrumb()
+            Log.w(TAG, "Recovered from previous aborted backend switch: ${recovery.diagnosticLabel}")
+        }
         saveRepo = SaveGameRepository(this)
         val savedState = saveRepo.load()
         val bootSeed = savedState?.worldSeed ?: 0x554E4B4EL
@@ -276,24 +297,32 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         bootSeed: Long,
         bootTransits: Int,
         bootDoorStates: Map<String, Boolean>,
-        bootStationId: String = "CENTRAL_METRO_STATION"
-    ) {
-        val wantVulkan = settingsManager.backendPref.value == RendererBackendPref.AUTO_VULKAN &&
+        bootStationId: String = "CENTRAL_METRO_STATION",
+        requestedPref: RendererBackendPref = settingsManager.backendPref.value
+    ): RendererBackendPref {
+        val wantVulkan = requestedPref == RendererBackendPref.AUTO_VULKAN &&
             isVulkanSupportedDevice()
+        val actualPref: RendererBackendPref
         engine = if (wantVulkan) {
-            runCatching {
-                Engine.create(Engine.Backend.VULKAN).also {
-                    backendLabel = "VULKAN"
-                    Log.i(TAG, "Initialized Filament Engine with VULKAN backend")
-                }
-            }.getOrElse { vulkanErr ->
-                Log.w(TAG, "Vulkan unavailable (${vulkanErr.message}); falling back to OpenGL ES 3.2")
-                hudLastError.value = "Vulkan unavailable: ${vulkanErr.message ?: vulkanErr.javaClass.simpleName}"
+            val createdVk = runCatching {
+                Engine.create(Engine.Backend.VULKAN)
+            }
+            if (createdVk.isSuccess) {
+                backendLabel = "VULKAN"
+                actualPref = RendererBackendPref.AUTO_VULKAN
+                Log.i(TAG, "Initialized Filament Engine with VULKAN backend")
+                createdVk.getOrThrow()
+            } else {
+                val vulkanErr = createdVk.exceptionOrNull()
+                Log.w(TAG, "Vulkan unavailable (${vulkanErr?.message}); falling back to OpenGL ES 3.2")
+                hudLastError.value = "Vulkan unavailable: ${vulkanErr?.message ?: vulkanErr?.javaClass?.simpleName}"
                 backendLabel = "OPENGL ES 3.2"
+                actualPref = RendererBackendPref.OPENGL_ES
                 Engine.create(Engine.Backend.OPENGL)
             }
         } else {
             backendLabel = "OPENGL ES 3.2"
+            actualPref = RendererBackendPref.OPENGL_ES
             Log.i(TAG, "Initialized Filament Engine with OPENGL ES 3.2 backend")
             Engine.create(Engine.Backend.OPENGL)
         }
@@ -332,6 +361,9 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             onTransitCommitted = ::handleTransitCommitted
         )
         lightingRig = LightingRig(engine, scene, filamentView)
+        planarWaterController = PlanarWaterReflectionController(engine, scene).apply {
+            setMode(hudUltraWaterMode.value)
+        }
         stalkerRenderer = StalkerRenderer(engine, scene, materialFactory)
         remotePlayerRenderer = RemotePlayerRenderer(engine, scene, materialFactory)
 
@@ -353,8 +385,8 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK).apply {
             renderCallback = object : UiHelper.RendererCallback {
                 override fun onNativeWindowChanged(surface: Surface) {
-                    if (isEngineDestroyed) return
-                    swapChain?.let { engine.destroySwapChain(it) }
+                    if (isEngineDestroyed || !surface.isValid) return
+                    swapChain?.let { runCatching { engine.destroySwapChain(it) } }
                     swapChain = engine.createSwapChain(surface)
                     if (::surfaceView.isInitialized && ::worldChunkManager.isInitialized) {
                         surfaceView.post {
@@ -368,20 +400,24 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                 override fun onDetachedFromSurface() {
                     if (isEngineDestroyed) return
                     swapChain?.let {
-                        engine.destroySwapChain(it)
+                        runCatching { engine.destroySwapChain(it) }
                         swapChain = null
                     }
-                    engine.flushAndWait()
+                    runCatching { engine.flushAndWait() }
                 }
 
                 override fun onResized(width: Int, height: Int) {
-                    if (isEngineDestroyed) return
+                    if (isEngineDestroyed || width <= 0 || height <= 0) return
                     filamentView.viewport = Viewport(0, 0, width, height)
                     val aspect = width.toDouble() / height.coerceAtLeast(1).toDouble()
                     camera.setProjection(68.0, aspect, 0.08, 200.0, Camera.Fov.VERTICAL)
+                    if (::planarWaterController.isInitialized) {
+                        planarWaterController.ensureSizedForViewport(width, height)
+                    }
                 }
             }
         }
+        return actualPref
     }
 
     private fun setupComposeAndSurfaceHierarchy() {
@@ -449,6 +485,8 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         activePreset = activePreset,
                         backendPref = backendPref,
                         backendLabel = hudBackendLabel.value,
+                        ultraWaterMode = hudUltraWaterMode.value,
+                        previousAbortBreadcrumb = hudPreviousAbortBreadcrumb.value,
                         switchingBackend = hudSwitchingBackend.value,
                         lastError = hudLastError.value,
                         onDismissError = { hudLastError.value = null },
@@ -518,6 +556,11 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         },
                         onCycleTrainGlassMode = {
                             hudTrainGlassMode.value = worldChunkManager.cycleTrainGlassMode()
+                        },
+                        onToggleUltraWater = {
+                            if (::planarWaterController.isInitialized) {
+                                hudUltraWaterMode.value = planarWaterController.toggleMode()
+                            }
                         },
                         onToggleSectorMap = {
                             hudShowSectorMap.value = !hudShowSectorMap.value
@@ -623,6 +666,10 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             runCatching { engine.destroySwapChain(it) }
             swapChain = null
         }
+        if (::engine.isInitialized) {
+            runCatching { engine.flushAndWait() }
+        }
+        if (::planarWaterController.isInitialized) runCatching { planarWaterController.destroy() }
         if (::stalkerRenderer.isInitialized) runCatching { stalkerRenderer.destroy() }
         if (::remotePlayerRenderer.isInitialized) runCatching { remotePlayerRenderer.destroy() }
         if (::worldChunkManager.isInitialized) runCatching { worldChunkManager.destroy() }
@@ -638,22 +685,28 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                 runCatching { EntityManager.get().destroy(cameraEntity) }
                 cameraEntity = 0
             }
+            runCatching { engine.flushAndWait() }
             runCatching { engine.destroy() }
         }
     }
 
     /**
      * Switches VULKAN <-> OPENGL ES 3.2 in-place without Activity.recreate().
-     * Compose HUD stays continuously mounted and transition flags always clear in finally.
+     * Tears down the old SurfaceView and waits one frame window before creating the new
+     * Engine + SurfaceView so WindowManager/BLASTBufferQueue finishes releasing the native
+     * Vulkan surface before OpenGL ES 3.2 initializes.
      */
     private fun switchBackend(targetPref: RendererBackendPref) {
         if (isFinishing || isDestroyed) return
         if (targetPref == settingsManager.backendPref.value) return
+        if (!backendSwitchState.beginDeferredSwitch()) return
+
         if (::choreographer.isInitialized) {
             choreographer.removeFrameCallback(this)
         }
         hudSwitchingBackend.value = true
         hudLastError.value = null
+        awaitingFirstFrameAfterSwitch = false
 
         val savedSeed = if (::worldChunkManager.isInitialized) worldChunkManager.persistentWorldSeed else 0x554E4B4EL
         val savedTransits = if (::worldChunkManager.isInitialized) worldChunkManager.progressionState.completedTransits else 0
@@ -662,50 +715,103 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         val prevPref = settingsManager.backendPref.value
 
         try {
-            val result = backendSwitchState.runSwitch {
-                persistCurrentState()
-                destroyFilamentStack(shutdownMaterialBuilder = false)
+            settingsManager.recordBackendSwitchStep(BackendSwitchBreadcrumb.STEP_DETACH_OLD, targetPref)
+            persistCurrentState()
+            settingsManager.recordBackendSwitchStep(BackendSwitchBreadcrumb.STEP_DESTROY_OLD, targetPref)
+            destroyFilamentStack(shutdownMaterialBuilder = false)
 
-                // Replace SurfaceView so Vulkan <-> GLES never deadlocks on a recycled native surface.
-                val newSurfaceView = SurfaceView(this).apply {
-                    layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                }
-                if (::rootContainer.isInitialized) {
-                    if (rootContainer.childCount > 0 && rootContainer.getChildAt(0) === surfaceView) {
-                        rootContainer.removeViewAt(0)
-                    }
-                    rootContainer.addView(newSurfaceView, 0)
-                }
-                surfaceView = newSurfaceView
-
-                settingsManager.setBackendPref(targetPref)
-                try {
-                    initFilamentEngine(savedSeed, savedTransits, savedDoors, savedStation)
-                } catch (err: Throwable) {
-                    Log.e(TAG, "Backend switch to $targetPref failed; attempting fallback to OPENGL_ES", err)
-                    hudLastError.value = "Switch to ${targetPref.displayName} failed: ${err.message ?: err.javaClass.simpleName}"
-                    runCatching { destroyFilamentStack(shutdownMaterialBuilder = false) }
-                    settingsManager.setBackendPref(
-                        if (targetPref == RendererBackendPref.AUTO_VULKAN) RendererBackendPref.OPENGL_ES else prevPref
-                    )
-                    initFilamentEngine(savedSeed, savedTransits, savedDoors, savedStation)
-                }
-
-                isEngineDestroyed = false
-                uiHelper.attachTo(surfaceView)
-                hudMetroLining.value = worldChunkManager.ensureMetroLiningReadyForResume()
+            settingsManager.recordBackendSwitchStep(BackendSwitchBreadcrumb.STEP_WAIT_SURFACE_GONE, targetPref)
+            if (::rootContainer.isInitialized && rootContainer.childCount > 0 && rootContainer.getChildAt(0) === surfaceView) {
+                rootContainer.removeViewAt(0)
             }
-            result?.onFailure { err ->
-                Log.e(TAG, "Fatal backend switch error", err)
-                hudLastError.value = "Backend switch error: ${err.message ?: err.javaClass.simpleName}"
+
+            pendingSwitchRunnable?.let { rootContainer.removeCallbacks(it) }
+            val resumeSwitch = Runnable {
+                pendingSwitchRunnable = null
+                completeBackendSwitch(targetPref, prevPref, savedSeed, savedTransits, savedDoors, savedStation)
             }
+            pendingSwitchRunnable = resumeSwitch
+            rootContainer.postDelayed(resumeSwitch, BACKEND_SURFACE_RELEASE_DELAY_MS)
+        } catch (err: Throwable) {
+            Log.e(TAG, "Backend switch teardown failed", err)
+            hudLastError.value = "Backend switch teardown error: ${err.message ?: err.javaClass.simpleName}"
+            hudSwitchingBackend.value = false
+            backendSwitchState.finishDeferredSwitch(err)
+            settingsManager.clearBackendSwitchBreadcrumb()
+        }
+    }
+
+    private fun completeBackendSwitch(
+        targetPref: RendererBackendPref,
+        prevPref: RendererBackendPref,
+        savedSeed: Long,
+        savedTransits: Int,
+        savedDoors: Map<String, Boolean>,
+        savedStation: String
+    ) {
+        if (isFinishing || isDestroyed) {
+            hudSwitchingBackend.value = false
+            backendSwitchState.finishDeferredSwitch()
+            return
+        }
+        var switchError: Throwable? = null
+        try {
+            val newSurfaceView = SurfaceView(this).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+            if (::rootContainer.isInitialized) {
+                rootContainer.addView(newSurfaceView, 0)
+            }
+            surfaceView = newSurfaceView
+
+            settingsManager.recordBackendSwitchStep(BackendSwitchBreadcrumb.STEP_CREATE_ENGINE, targetPref)
+            val actualPref = try {
+                val created = initFilamentEngine(
+                    bootSeed = savedSeed,
+                    bootTransits = savedTransits,
+                    bootDoorStates = savedDoors,
+                    bootStationId = savedStation,
+                    requestedPref = targetPref
+                )
+                settingsManager.recordBackendSwitchStep(BackendSwitchBreadcrumb.STEP_INIT_WORLD, targetPref)
+                created
+            } catch (err: Throwable) {
+                switchError = err
+                Log.e(TAG, "Backend switch to $targetPref failed; attempting fallback to $prevPref", err)
+                hudLastError.value = "Switch to ${targetPref.displayName} failed: ${err.message ?: err.javaClass.simpleName}"
+                runCatching { destroyFilamentStack(shutdownMaterialBuilder = false) }
+                val fallbackPref = if (targetPref == RendererBackendPref.OPENGL_ES) {
+                    RendererBackendPref.AUTO_VULKAN
+                } else {
+                    prevPref
+                }
+                initFilamentEngine(
+                    bootSeed = savedSeed,
+                    bootTransits = savedTransits,
+                    bootDoorStates = savedDoors,
+                    bootStationId = savedStation,
+                    requestedPref = fallbackPref
+                )
+            }
+
+            settingsManager.setBackendPref(actualPref)
+            isEngineDestroyed = false
+            awaitingFirstFrameAfterSwitch = true
+            settingsManager.recordBackendSwitchStep(BackendSwitchBreadcrumb.STEP_ATTACH_SURFACE, actualPref)
+            uiHelper.attachTo(surfaceView)
+        } catch (err: Throwable) {
+            switchError = err
+            Log.e(TAG, "Fatal backend switch error", err)
+            hudLastError.value = "Backend switch error: ${err.message ?: err.javaClass.simpleName}"
+            settingsManager.clearBackendSwitchBreadcrumb()
         } finally {
             hudSwitchingBackend.value = false
             hudShowSettings.value = false
             lastFrameNanos = 0L
+            backendSwitchState.finishDeferredSwitch(switchError)
             if (!isEngineDestroyed && ::choreographer.isInitialized && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                 choreographer.postFrameCallback(this)
             }
@@ -748,6 +854,12 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
 
     override fun onDestroy() {
         persistCurrentState()
+        if (::rootContainer.isInitialized) {
+            pendingSwitchRunnable?.let {
+                rootContainer.removeCallbacks(it)
+                pendingSwitchRunnable = null
+            }
+        }
         if (::choreographer.isInitialized) {
             choreographer.removeFrameCallback(this)
         }
@@ -965,12 +1077,31 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             prompt = prompt
         )
 
-        // 5. Render Filament Frame & retire aged ColorGrading handles safely
+        // 5. Render Filament Frame (ULTRA planar reflection pass before main view) & retire aged handles safely
+        if (!::uiHelper.isInitialized || !uiHelper.isReadyToRender) return
         val activeSwapChain = swapChain ?: return
+        val vp = filamentView.viewport
+        if (vp.width <= 0 || vp.height <= 0) return
         if (renderer.beginFrame(activeSwapChain, frameTimeNanos)) {
+            planarWaterController.updateAndRenderIfActive(
+                renderer = renderer,
+                viewportWidth = vp.width,
+                viewportHeight = vp.height,
+                playerController = playerController,
+                worldManager = worldChunkManager,
+                materialFactory = materialFactory,
+                settingsManager = settingsManager,
+                elapsedTimeSec = hudTimeSec.floatValue
+            )
             renderer.render(filamentView)
             renderer.endFrame()
             lightingRig.tickDeferredDestroy()
+            planarWaterController.tickDeferredDestroy()
+            if (awaitingFirstFrameAfterSwitch) {
+                awaitingFirstFrameAfterSwitch = false
+                settingsManager.clearBackendSwitchBreadcrumb()
+                Log.i(TAG, "Backend switch verified: first frame rendered on $backendLabel")
+            }
         }
     }
 
@@ -1084,6 +1215,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
 
     companion object {
         private const val TAG = "ProjectUnknown"
+        private const val BACKEND_SURFACE_RELEASE_DELAY_MS = 64L
         private val nextEngineGeneration = java.util.concurrent.atomic.AtomicLong(1L)
     }
 }
@@ -1127,6 +1259,8 @@ private fun GameHudOverlay(
     activePreset: com.example.graphics.QualityPreset,
     backendPref: RendererBackendPref,
     backendLabel: String,
+    ultraWaterMode: UltraWaterMode,
+    previousAbortBreadcrumb: String?,
     switchingBackend: Boolean,
     lastError: String?,
     onDismissError: () -> Unit,
@@ -1144,6 +1278,7 @@ private fun GameHudOverlay(
     onToggleMetroLining: () -> Unit,
     onToggleTrainFix: () -> Unit,
     onCycleTrainGlassMode: () -> Unit,
+    onToggleUltraWater: () -> Unit,
     onToggleSectorMap: () -> Unit,
     onOpenSettings: () -> Unit,
     onCloseSettings: () -> Unit,
@@ -1388,6 +1523,13 @@ private fun GameHudOverlay(
                                     color = Color(0xFFFF6B6B)
                                 )
                             }
+                            previousAbortBreadcrumb?.let { bc ->
+                                Text(
+                                    text = bc,
+                                    fontSize = 9.sp,
+                                    color = Color(0xFFFFB240)
+                                )
+                            }
                         }
                         val modColor = when (modularPreview.status) {
                             "OK" -> Color(0xFF7BE0AD)
@@ -1508,6 +1650,22 @@ private fun GameHudOverlay(
                                     text = "GLASS: ${trainGlassMode.name}",
                                     fontSize = 9.sp,
                                     color = if (trainGlassMode == com.example.world.render.TrainGlassMode.CLEAR) Color(0xFF7BE0AD) else Color(0xFFD6DEE2)
+                                )
+                            }
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = onToggleUltraWater,
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(48.dp).testTag("ultra_water_mode_button"),
+                                shape = RoundedCornerShape(4.dp),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    if (activePreset == QualityPreset.ULTRA && ultraWaterMode == UltraWaterMode.PLANAR) Color(0xFF7BE0AD) else Color(0xFF475569)
+                                )
+                            ) {
+                                Text(
+                                    text = "WATER: ${ultraWaterMode.label}",
+                                    fontSize = 9.sp,
+                                    color = if (activePreset == QualityPreset.ULTRA && ultraWaterMode == UltraWaterMode.PLANAR) Color(0xFF7BE0AD) else Color(0xFFD6DEE2)
                                 )
                             }
                             if (modularPreview.visible) {

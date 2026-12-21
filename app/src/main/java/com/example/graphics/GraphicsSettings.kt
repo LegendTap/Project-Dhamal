@@ -241,6 +241,27 @@ class GraphicsSettingsManager(context: Context) {
         return false
     }
 
+    fun recordBackendSwitchStep(step: String, targetPref: RendererBackendPref? = null) {
+        val editor = prefs.edit().putString(BackendSwitchBreadcrumb.KEY_LAST_STEP, step)
+        if (targetPref != null) {
+            editor.putString(BackendSwitchBreadcrumb.KEY_PENDING_TARGET, targetPref.name)
+        }
+        editor.commit()
+    }
+
+    fun clearBackendSwitchBreadcrumb() {
+        prefs.edit()
+            .remove(BackendSwitchBreadcrumb.KEY_LAST_STEP)
+            .remove(BackendSwitchBreadcrumb.KEY_PENDING_TARGET)
+            .commit()
+    }
+
+    fun loadBackendSwitchBreadcrumb(): Pair<String?, String?> {
+        val step = prefs.getString(BackendSwitchBreadcrumb.KEY_LAST_STEP, null)
+        val target = prefs.getString(BackendSwitchBreadcrumb.KEY_PENDING_TARGET, null)
+        return step to target
+    }
+
     fun applyToFilamentView(
         view: View,
         engine: Engine,

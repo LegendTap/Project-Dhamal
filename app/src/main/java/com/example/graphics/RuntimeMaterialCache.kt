@@ -13,14 +13,16 @@ import java.util.concurrent.atomic.AtomicLong
  * Pure Kotlin (zero android.* / Filament dependencies) so keying, atomic write, corruption
  * recovery, eviction, and hit/miss accounting are JVM-unit-testable.
  *
- * Strictly stores raw ByteArray payloads encoded as "FMTC" v1 — NEVER Engine/Material handles.
+ * Strictly stores raw ByteArray payloads encoded as "FMTC" v2 — NEVER Engine/Material handles.
  *
  * File format (little-endian):
- *   [4B magic "FMTC"] [4B schemaVersion=1] [4B payloadLen] [32B payloadSha256] [payloadLen B bytecode]
+ *   [4B magic "FMTC"] [4B schemaVersion=2] [4B payloadLen] [32B payloadSha256] [payloadLen B bytecode]
  */
 data class MaterialCacheKey(
     val filamentVersion: String,
     val backend: String,
+    val targetApi: String,
+    val platform: String,
     val materialName: String,
     val optionsSignature: String,
     val sourceHash: String
@@ -30,6 +32,8 @@ data class MaterialCacheKey(
             append("v=").append(CACHE_SCHEMA_VERSION)
             append("|fil=").append(filamentVersion)
             append("|api=").append(backend)
+            append("|tapi=").append(targetApi)
+            append("|plat=").append(platform)
             append("|mat=").append(materialName)
             append("|opt=").append(optionsSignature)
             append("|src=").append(sourceHash)
@@ -38,7 +42,8 @@ data class MaterialCacheKey(
     }
 
     companion object {
-        const val CACHE_SCHEMA_VERSION = 1
+        const val CACHE_SCHEMA_VERSION = 2
+        const val DEFAULT_PLATFORM = "MOBILE"
     }
 }
 
@@ -50,6 +55,51 @@ data class MaterialCacheStats(
     val bytesWritten: Long,
     val evictions: Int
 )
+
+data class BreadcrumbRecoveryDecision(
+    val previousLaunchAborted: Boolean,
+    val forceFallbackToVulkan: Boolean,
+    val diagnosticLabel: String?
+)
+
+/**
+ * Pure-Kotlin constants and startup recovery rules for persistent backend-switch breadcrumbs.
+ * Written synchronously before critical Vulkan <-> OpenGL ES 3.2 transitions and cleared once
+ * the target backend completes its first rendered frame.
+ */
+object BackendSwitchBreadcrumb {
+    const val KEY_LAST_STEP = "last_backend_switch_step"
+    const val KEY_PENDING_TARGET = "pending_backend_target"
+
+    const val STEP_DETACH_OLD = "DETACH_OLD"
+    const val STEP_DESTROY_OLD = "DESTROY_OLD"
+    const val STEP_WAIT_SURFACE_GONE = "WAIT_SURFACE_GONE"
+    const val STEP_CREATE_ENGINE = "CREATE_ENGINE"
+    const val STEP_INIT_WORLD = "INIT_WORLD"
+    const val STEP_ATTACH_SURFACE = "ATTACH_SURFACE"
+    const val STEP_FIRST_FRAME_OK = "FIRST_FRAME_OK"
+
+    fun evaluateStartupRecovery(
+        lastStep: String?,
+        pendingTarget: String?
+    ): BreadcrumbRecoveryDecision {
+        val normalizedStep = lastStep?.trim().orEmpty()
+        if (normalizedStep.isEmpty() || normalizedStep == STEP_FIRST_FRAME_OK) {
+            return BreadcrumbRecoveryDecision(
+                previousLaunchAborted = false,
+                forceFallbackToVulkan = false,
+                diagnosticLabel = null
+            )
+        }
+        val target = pendingTarget?.trim()?.takeIf { it.isNotEmpty() } ?: "UNKNOWN"
+        val forceVulkan = target.contains("OPENGL", ignoreCase = true)
+        return BreadcrumbRecoveryDecision(
+            previousLaunchAborted = true,
+            forceFallbackToVulkan = forceVulkan,
+            diagnosticLabel = "PREV ABORT @ $normalizedStep ($target)"
+        )
+    }
+}
 
 /**
  * Pure-Kotlin state machine guaranteeing backend-switch flags and HUD visibility always recover,
@@ -80,6 +130,19 @@ class BackendSwitchState {
             synchronized(this) {
                 isSwitching = false
             }
+        }
+    }
+
+    fun beginDeferredSwitch(): Boolean = synchronized(this) {
+        if (isSwitching) return false
+        isSwitching = true
+        true
+    }
+
+    fun finishDeferredSwitch(error: Throwable? = null) {
+        lastError = error?.let { it.message ?: it.javaClass.simpleName }
+        synchronized(this) {
+            isSwitching = false
         }
     }
 
@@ -302,14 +365,26 @@ class RuntimeMaterialCache(
             backend: String,
             materialName: String,
             optionsSignature: String,
-            fragmentSource: String
-        ): MaterialCacheKey = MaterialCacheKey(
-            filamentVersion = FILAMENT_VERSION,
-            backend = resolveBackendKey(backend),
-            materialName = materialName,
-            optionsSignature = optionsSignature,
-            sourceHash = sha256Hex(fragmentSource.toByteArray(Charsets.UTF_8))
-        )
+            fragmentSource: String,
+            targetApi: String = backend,
+            platform: String = MaterialCacheKey.DEFAULT_PLATFORM
+        ): MaterialCacheKey {
+            val resolvedBackend = resolveBackendKey(backend)
+            val resolvedTargetApi = resolveBackendKey(targetApi)
+            val resolvedPlatform = platform.trim().uppercase(Locale.ROOT)
+            require(resolvedPlatform.isNotEmpty()) {
+                "Cache key platform must be non-empty, got: '$platform'"
+            }
+            return MaterialCacheKey(
+                filamentVersion = FILAMENT_VERSION,
+                backend = resolvedBackend,
+                targetApi = resolvedTargetApi,
+                platform = resolvedPlatform,
+                materialName = materialName,
+                optionsSignature = optionsSignature,
+                sourceHash = sha256Hex(fragmentSource.toByteArray(Charsets.UTF_8))
+            )
+        }
 
         internal fun encode(payload: ByteArray): ByteArray {
             val digest = sha256Bytes(payload)

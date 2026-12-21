@@ -145,7 +145,16 @@ class Phase5CRenderingCacheTest {
 
     @Test
     fun materialCacheKeyMatchesExactSchemaVersion() {
-        val key = MaterialCacheKey("1.82.0", "VULKAN", "Test", "opt", "hash")
+        val key = MaterialCacheKey(
+            filamentVersion = "1.82.0",
+            backend = "VULKAN",
+            targetApi = "VULKAN",
+            platform = MaterialCacheKey.DEFAULT_PLATFORM,
+            materialName = "Test",
+            optionsSignature = "opt",
+            sourceHash = "hash"
+        )
+        assertEquals(2, MaterialCacheKey.CACHE_SCHEMA_VERSION)
         assertEquals(64, key.toDigest().length)
     }
 }

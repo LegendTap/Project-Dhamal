@@ -110,7 +110,7 @@ class MetroTrainDoorController(
         clearBindings()
         applyShadowSplit(asset)
         attachEmissiveClamps(asset)
-        MaterialBuilder.init()
+        com.example.graphics.MaterialFactory.ensureMaterialBuilderInitialized()
 
         val doorMat = compileDoorMaskedPbrMaterial()
         val glassMat = compileDoorGlassMaterial()
@@ -270,7 +270,9 @@ class MetroTrainDoorController(
             backend = targetApi.name,
             materialName = "MetroTrainDoorPbr",
             optionsSignature = "SURFACE|LIT|MASKED=${MetroTrainGeometrySpec.DOOR_MASK_CUTOFF}|ds=true|PERF|flipUV=false",
-            fragmentSource = frag
+            fragmentSource = frag,
+            targetApi = targetApi.name,
+            platform = MaterialBuilder.Platform.MOBILE.name
         )
         return com.example.graphics.RuntimeMaterialCache.shared.loadOrCompileWithFallback(
             key = cacheKey,
@@ -334,7 +336,9 @@ class MetroTrainDoorController(
             backend = targetApi.name,
             materialName = "MetroTrainDoorGlass",
             optionsSignature = "SURFACE|LIT|FADE|dw=false|ds=false|PERF|flipUV=false",
-            fragmentSource = frag
+            fragmentSource = frag,
+            targetApi = targetApi.name,
+            platform = MaterialBuilder.Platform.MOBILE.name
         )
         return com.example.graphics.RuntimeMaterialCache.shared.loadOrCompileWithFallback(
             key = cacheKey,
