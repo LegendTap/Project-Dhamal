@@ -744,7 +744,7 @@ class TransitController(
 
     companion object {
         const val DEFAULT_TRANSIT_DURATION_SEC = 5.6f
-        const val DOOR_ANIM_SEC = 0.65f
+        const val DOOR_ANIM_SEC = 0.90f
         const val DEPART_END_PROGRESS = 0.14f
         const val CRUISE_END_PROGRESS = 0.45f
         const val ARRIVE_REVEAL_PROGRESS = 0.86f

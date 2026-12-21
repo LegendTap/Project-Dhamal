@@ -1,5 +1,7 @@
 package com.example.world.render
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Log
 import com.example.graphics.MaterialFactory
 import com.example.world.EmissiveClampSpec
@@ -9,9 +11,14 @@ import com.example.world.TrainAttachedEntity
 import com.google.android.filament.Box
 import com.google.android.filament.Engine
 import com.google.android.filament.IndexBuffer
+import com.google.android.filament.Material
 import com.google.android.filament.MaterialInstance
 import com.google.android.filament.Scene
+import com.google.android.filament.Texture
+import com.google.android.filament.TextureSampler
 import com.google.android.filament.VertexBuffer
+import com.google.android.filament.android.TextureHelper
+import com.google.android.filament.filamat.MaterialBuilder
 import com.google.android.filament.gltfio.FilamentAsset
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -19,12 +26,12 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Runtime controller for `metro_train.glb` doors, inter-car gangway bridge, shadow-casting split,
+ * Runtime controller for `metro_train.glb` doors, paired doorway glass, shadow-casting split,
  * and non-blooming emissiveFactor clamps (`DriverCabin`, `CabezaTren`).
  *
- * Keeps `LightingRig.kt` untouched and preserves original gltfio MaterialInstances for clean
- * toggling via `TRAIN FIX ON/OFF`. If GLB door parsing ever fails, leaves the original merged
- * Filament entity visible rather than crashing or creating invisible gaps.
+ * Uses dedicated `MaterialBuilder` shaders (`MetroTrainDoorPbr` MASKED + `MetroTrainDoorGlass`
+ * TRANSPARENT) instead of reusing `gltfio` `UbershaderProvider` `MaterialInstance`s on custom
+ * 3-stream meshes, eliminating the invisible-door attribute-binding bug seen on Vulkan hardware.
  */
 class MetroTrainDoorController(
     private val engine: Engine,
@@ -44,8 +51,16 @@ class MetroTrainDoorController(
         val slideDeltaZ: Double
     )
 
+    private data class UploadedTexture(
+        val texture: Texture,
+        val hasMipmaps: Boolean
+    )
+
     private val boundEmissives = ArrayList<BoundEmissive>()
     private val createdEmissiveInstances = HashMap<String, MaterialInstance>()
+    private val createdMaterials = ArrayList<Material>()
+    private val createdInstances = ArrayList<MaterialInstance>()
+    private val createdTextures = ArrayList<Texture>()
     private val animatedEastLeaves = ArrayList<AnimatedLeaf>()
 
     var enabled: Boolean = true
@@ -66,6 +81,12 @@ class MetroTrainDoorController(
     var splitDoorLeafCount: Int = 0
         private set
 
+    var splitDoorGlassCount: Int = 0
+        private set
+
+    var fixedGlassTriangles: Int = 0
+        private set
+
     fun snapshot(): TrainExteriorFixSnapshot = TrainExteriorFixSnapshot(
         enabled = enabled,
         tunedMaterialCount = boundEmissives.map { it.spec.materialName }.toSet().size,
@@ -73,7 +94,7 @@ class MetroTrainDoorController(
         doorVisualMode = doorVisualMode
     )
 
-    /** Configures shadows, clamps over-bright emissives, splits doors, and builds gangway bridge. */
+    /** Configures shadows, clamps emissives, splits doors + paired glass, and attaches end storm doors. */
     fun attachAndBuild(
         asset: FilamentAsset,
         glbBytes: ByteArray,
@@ -84,10 +105,19 @@ class MetroTrainDoorController(
         clearBindings()
         applyShadowSplit(asset)
         attachEmissiveClamps(asset)
-        val sideOk = buildSplitSideDoors(asset, glbBytes, renderAssembler, outAttachedStatics)
-        val endOk = buildFilteredEndDoors(asset, glbBytes, renderAssembler, outAttachedStatics)
+        MaterialBuilder.init()
+
+        val doorMat = compileDoorMaskedPbrMaterial()
+        val glassMat = compileDoorGlassMaterial()
+        createdMaterials.add(doorMat)
+        createdMaterials.add(glassMat)
+
+        val sideOk = buildSplitSideDoors(asset, glbBytes, doorMat, renderAssembler, outAttachedStatics)
+        val glassOk = buildSplitGlass(asset, glbBytes, glassMat, renderAssembler, outAttachedStatics)
+        val endOk = buildFilteredEndDoors(asset, glbBytes, doorMat, renderAssembler, outAttachedStatics)
         doorVisualMode = when {
-            sideOk && endOk -> "R46_SPLIT"
+            sideOk && endOk && glassOk -> "R46_SPLIT"
+            sideOk && endOk -> "R46_SPLIT_NOGLASS"
             sideOk -> "R46_SIDE"
             else -> "GLB_MERGED"
         }
@@ -97,16 +127,18 @@ class MetroTrainDoorController(
         Log.i(
             TAG,
             "Configured metro_train.glb: mode=$doorVisualMode leaves=$splitDoorLeafCount " +
+                "doorGlass=$splitDoorGlassCount fixedGlassTris=$fixedGlassTriangles " +
                 "shadowOff=$shadowDisabledMeshes shadowOn=$shadowEnabledMeshes " +
                 "emissiveClamped=${boundEmissives.size} gangwayTris=$gangwayTriangles"
         )
     }
 
-    /** Updates East (+X) sliding door leaves symmetrically into adjacent wall pockets. */
+    /** Updates East (+X) steel leaves and their paired doorway glass panes in lockstep with smooth ease. */
     fun updateDoors(doorClosedFraction: Float) {
-        val openFrac = (1.0f - doorClosedFraction).coerceIn(0f, 1f).toDouble()
+        val rawOpen = (1.0f - doorClosedFraction).coerceIn(0f, 1f)
+        val easedOpen = (rawOpen * rawOpen * (3f - 2f * rawOpen)).toDouble()
         for (leaf in animatedEastLeaves) {
-            leaf.item.localZ = leaf.closedCenterZ + leaf.slideDeltaZ * openFrac
+            leaf.item.localZ = leaf.closedCenterZ + leaf.slideDeltaZ * easedOpen
         }
     }
 
@@ -184,45 +216,228 @@ class MetroTrainDoorController(
         }
     }
 
+    private fun compileDoorMaskedPbrMaterial(): Material {
+        val targetApi = when (engine.backend) {
+            Engine.Backend.VULKAN -> MaterialBuilder.TargetApi.VULKAN
+            else -> MaterialBuilder.TargetApi.OPENGL
+        }
+        val pkg = MaterialBuilder()
+            .name("MetroTrainDoorPbr")
+            .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
+            .shading(MaterialBuilder.Shading.LIT)
+            .blending(MaterialBuilder.BlendingMode.MASKED)
+            .maskThreshold(MetroTrainGeometrySpec.DOOR_MASK_CUTOFF)
+            .doubleSided(true)
+            .platform(MaterialBuilder.Platform.MOBILE)
+            .targetApi(targetApi)
+            .optimization(MaterialBuilder.Optimization.NONE)
+            .flipUV(false)
+            .require(MaterialBuilder.VertexAttribute.UV0)
+            .samplerParameter(
+                MaterialBuilder.SamplerType.SAMPLER_2D,
+                MaterialBuilder.SamplerFormat.FLOAT,
+                MaterialBuilder.ParameterPrecision.DEFAULT,
+                "albedoMap"
+            )
+            .samplerParameter(
+                MaterialBuilder.SamplerType.SAMPLER_2D,
+                MaterialBuilder.SamplerFormat.FLOAT,
+                MaterialBuilder.ParameterPrecision.DEFAULT,
+                "normalMap"
+            )
+            .samplerParameter(
+                MaterialBuilder.SamplerType.SAMPLER_2D,
+                MaterialBuilder.SamplerFormat.FLOAT,
+                MaterialBuilder.ParameterPrecision.DEFAULT,
+                "mrMap"
+            )
+            .material(
+                """
+                void material(inout MaterialInputs material) {
+                    vec2 uv = getUV0();
+                    vec3 n = texture(materialParams_normalMap, uv).xyz * 2.0 - 1.0;
+                    material.normal = normalize(n);
+                    prepareMaterial(material);
+                    vec4 base = texture(materialParams_albedoMap, uv);
+                    material.baseColor = base;
+                    vec3 mr = texture(materialParams_mrMap, uv).rgb;
+                    material.metallic = clamp(mr.b, 0.0, 0.85);
+                    material.roughness = clamp(mr.g, 0.18, 0.95);
+                    material.ambientOcclusion = clamp(mr.r, 0.25, 1.0);
+                    material.reflectance = 0.55;
+                }
+                """.trimIndent()
+            )
+            .build()
+        check(pkg.isValid) { "Failed compiling MetroTrainDoorPbr material" }
+        return Material.Builder().payload(pkg.buffer, pkg.buffer.remaining()).build(engine)
+    }
+
+    private fun compileDoorGlassMaterial(): Material {
+        val targetApi = when (engine.backend) {
+            Engine.Backend.VULKAN -> MaterialBuilder.TargetApi.VULKAN
+            else -> MaterialBuilder.TargetApi.OPENGL
+        }
+        val pkg = MaterialBuilder()
+            .name("MetroTrainDoorGlass")
+            .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
+            .shading(MaterialBuilder.Shading.LIT)
+            .blending(MaterialBuilder.BlendingMode.TRANSPARENT)
+            .depthWrite(false)
+            .doubleSided(true)
+            .platform(MaterialBuilder.Platform.MOBILE)
+            .targetApi(targetApi)
+            .optimization(MaterialBuilder.Optimization.NONE)
+            .flipUV(false)
+            .require(MaterialBuilder.VertexAttribute.UV0)
+            .material(
+                """
+                void material(inout MaterialInputs material) {
+                    prepareMaterial(material);
+                    material.baseColor = vec4(0.04, 0.06, 0.07, 0.28);
+                    material.metallic = 0.0;
+                    material.roughness = 0.08;
+                    material.reflectance = 0.5;
+                }
+                """.trimIndent()
+            )
+            .build()
+        check(pkg.isValid) { "Failed compiling MetroTrainDoorGlass material" }
+        return Material.Builder().payload(pkg.buffer, pkg.buffer.remaining()).build(engine)
+    }
+
+    private fun createDoorMaterialInstance(
+        material: Material,
+        tex: GlbMaterialTextures
+    ): MaterialInstance {
+        val albedo = uploadImageTexture("${tex.materialName}_base", tex.baseColorBytes, srgb = true)
+        val normal = tex.normalBytes?.let { uploadImageTexture("${tex.materialName}_normal", it, srgb = false) }
+            ?: uploadSolidColorTexture("${tex.materialName}_flat_nrm", 128, 128, 255, 255)
+        val mr = tex.metallicRoughnessBytes?.let { uploadImageTexture("${tex.materialName}_mr", it, srgb = false) }
+            ?: uploadSolidColorTexture("${tex.materialName}_default_mr", 255, 115, 190, 255)
+
+        fun samplerFor(uploaded: UploadedTexture): TextureSampler = TextureSampler(
+            if (uploaded.hasMipmaps) TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR else TextureSampler.MinFilter.LINEAR,
+            TextureSampler.MagFilter.LINEAR,
+            TextureSampler.WrapMode.CLAMP_TO_EDGE
+        )
+
+        val inst = material.createInstance("${tex.materialName}_CustomPbr")
+        inst.setMaskThreshold(tex.alphaCutoff)
+        inst.setParameter("albedoMap", albedo.texture, samplerFor(albedo))
+        inst.setParameter("normalMap", normal.texture, samplerFor(normal))
+        inst.setParameter("mrMap", mr.texture, samplerFor(mr))
+        createdInstances.add(inst)
+        return inst
+    }
+
+    private fun uploadImageTexture(texId: String, bytes: ByteArray, srgb: Boolean): UploadedTexture {
+        val opts = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inScaled = false
+            inPremultiplied = false
+        }
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            ?: error("BitmapFactory failed decoding $texId (${bytes.size} B)")
+        try {
+            val mipSpec = MetroLiningTextureSpecs.forUploadedTexture(
+                id = texId,
+                width = bitmap.width,
+                height = bitmap.height,
+                srgb = srgb,
+                wrapRepeat = false,
+                generateMipmaps = true
+            )
+            val format = if (srgb) Texture.InternalFormat.SRGB8_A8 else Texture.InternalFormat.RGBA8
+            if (Texture.isTextureFormatMipmappable(engine, format)) {
+                var tex: Texture? = null
+                try {
+                    tex = Texture.Builder()
+                        .name(mipSpec.id)
+                        .width(mipSpec.width)
+                        .height(mipSpec.height)
+                        .levels(mipSpec.levels)
+                        .sampler(Texture.Sampler.SAMPLER_2D)
+                        .format(format)
+                        .usage(mipSpec.usageFlags)
+                        .build(engine)
+                    TextureHelper.setBitmap(engine, tex, 0, bitmap)
+                    tex.generateMipmaps(engine)
+                    createdTextures.add(tex)
+                    return UploadedTexture(tex, hasMipmaps = true)
+                } catch (err: Throwable) {
+                    tex?.let { engine.destroyTexture(it) }
+                    Log.w(TAG, "Mipmap upload failed for $texId; falling back to levels(1): ${err.message}")
+                }
+            }
+            val fallback = Texture.Builder()
+                .name("${texId}_nomip")
+                .width(bitmap.width)
+                .height(bitmap.height)
+                .levels(1)
+                .sampler(Texture.Sampler.SAMPLER_2D)
+                .format(format)
+                .usage(FilamentTextureUsageFlags.DEFAULT)
+                .build(engine)
+            createdTextures.add(fallback)
+            TextureHelper.setBitmap(engine, fallback, 0, bitmap)
+            return UploadedTexture(fallback, hasMipmaps = false)
+        } finally {
+            if (!bitmap.isRecycled) bitmap.recycle()
+        }
+    }
+
+    private fun uploadSolidColorTexture(name: String, r: Int, g: Int, b: Int, a: Int): UploadedTexture {
+        val buf = ByteBuffer.allocateDirect(4).apply {
+            put(r.toByte()).put(g.toByte()).put(b.toByte()).put(a.toByte())
+            flip()
+        }
+        val tex = Texture.Builder()
+            .name(name)
+            .width(1).height(1).levels(1)
+            .sampler(Texture.Sampler.SAMPLER_2D)
+            .format(Texture.InternalFormat.RGBA8)
+            .usage(FilamentTextureUsageFlags.DEFAULT)
+            .build(engine)
+        createdTextures.add(tex)
+        tex.setImage(engine, 0, Texture.PixelBufferDescriptor(buf, Texture.Format.RGBA, Texture.Type.UBYTE, 1, null, null))
+        return UploadedTexture(tex, hasMipmaps = false)
+    }
+
     private fun buildSplitSideDoors(
         asset: FilamentAsset,
         glbBytes: ByteArray,
+        doorMat: Material,
         renderAssembler: WorldRenderAssembler,
         outAttachedStatics: MutableList<TrainAttachedEntity>
-    ): Boolean {
-        val sideDoorMat = findMaterialInstance(asset, MetroTrainDoorLayout.SIDE_DOORS_MATERIAL_NAME)
-        if (sideDoorMat == null) {
-            Log.w(TAG, "Missing ${MetroTrainDoorLayout.SIDE_DOORS_MATERIAL_NAME} material; keeping merged side doors")
-            return false
+    ): Boolean = runCatching {
+        val tex = MetroTrainDoorLayout.extractMaterialTextures(
+            glbBytes, MetroTrainDoorLayout.SIDE_DOORS_MATERIAL_NAME
+        ) ?: error("Missing ${MetroTrainDoorLayout.SIDE_DOORS_MATERIAL_NAME} textures in GLB")
+        val leaves = MetroTrainDoorLayout.extractSlidingDoorLeaves(glbBytes)
+        check(leaves.size == MetroTrainDoorLayout.EXPECTED_TOTAL_LEAVES) {
+            "Unexpected leaf count=${leaves.size} (expected 32)"
         }
-        val leaves = runCatching {
-            MetroTrainDoorLayout.extractSlidingDoorLeaves(glbBytes)
-        }.getOrElse { err ->
-            Log.w(TAG, "Side door split failed; keeping merged train_PuertasLaterales", err)
-            return false
-        }
-        if (leaves.size != MetroTrainDoorLayout.EXPECTED_TOTAL_LEAVES) {
-            Log.w(TAG, "Unexpected leaf count=${leaves.size} (expected 32); keeping merged train_PuertasLaterales")
-            return false
-        }
-
-        // Preserve MASK 0.82f cutoff on door leaves and hide original merged closed-door entity
-        sideDoorMat.setMaskThreshold(MetroTrainGeometrySpec.DOOR_MASK_CUTOFF)
-        val merged = asset.getEntitiesByName(MetroTrainDoorLayout.SIDE_DOORS_NODE_NAME)
-        if (merged.isNotEmpty()) {
-            scene.removeEntities(merged)
-        }
-
+        val sideDoorInst = createDoorMaterialInstance(doorMat, tex)
+        val builtEntities = ArrayList<Pair<MetroDoorLeafMesh, TrainAttachedEntity>>(leaves.size)
         for (leaf in leaves) {
             val gpu = uploadSubmesh(leaf.positions, leaf.tangents, leaf.uvs, leaf.indices)
-            val entity = renderAssembler.createRenderable(gpu, sideDoorMat, castShadows = true, receiveShadows = true)
-            val attached = TrainAttachedEntity(
-                entity = entity,
-                mesh = gpu,
-                localX = leaf.centerLocalX.toDouble(),
-                localY = leaf.centerLocalY.toDouble(),
-                localZ = leaf.centerLocalZ.toDouble()
+            val entity = renderAssembler.createRenderable(gpu, sideDoorInst, castShadows = true, receiveShadows = true)
+            builtEntities.add(
+                leaf to TrainAttachedEntity(
+                    entity = entity,
+                    mesh = gpu,
+                    localX = leaf.centerLocalX.toDouble(),
+                    localY = leaf.centerLocalY.toDouble(),
+                    localZ = leaf.centerLocalZ.toDouble()
+                )
             )
+        }
+        // Only remove original merged entity after ALL 32 replacement leaves built successfully.
+        val merged = asset.getEntitiesByName(MetroTrainDoorLayout.SIDE_DOORS_NODE_NAME)
+        if (merged.isNotEmpty()) scene.removeEntities(merged)
+
+        for ((leaf, attached) in builtEntities) {
             outAttachedStatics.add(attached)
             if (leaf.slidesWhenDocked) {
                 animatedEastLeaves.add(
@@ -231,54 +446,104 @@ class MetroTrainDoorController(
             }
         }
         splitDoorLeafCount = leaves.size
-        return true
+        true
+    }.getOrElse { err ->
+        Log.w(TAG, "Side door split failed; keeping merged train_PuertasLaterales", err)
+        false
+    }
+
+    private fun buildSplitGlass(
+        asset: FilamentAsset,
+        glbBytes: ByteArray,
+        glassMat: Material,
+        renderAssembler: WorldRenderAssembler,
+        outAttachedStatics: MutableList<TrainAttachedEntity>
+    ): Boolean = runCatching {
+        val split = MetroTrainDoorLayout.extractSplitTrainGlass(glbBytes)
+            ?: error("Failed splitting ${MetroTrainDoorLayout.GLASS_NODE_NAME}")
+        check(split.doorGlassLeaves.size == MetroTrainDoorLayout.EXPECTED_TOTAL_LEAVES) {
+            "Unexpected door glass leaf count=${split.doorGlassLeaves.size}"
+        }
+        val glassInst = glassMat.createInstance("MetroTrainDoorGlassInst")
+        createdInstances.add(glassInst)
+
+        val fixedGpu = uploadSubmesh(
+            split.fixedGlassPositions, split.fixedGlassTangents, split.fixedGlassUvs, split.fixedGlassIndices
+        )
+        val fixedEntity = renderAssembler.createRenderable(fixedGpu, glassInst, castShadows = false, receiveShadows = true)
+        val builtDoorGlass = ArrayList<Pair<MetroDoorLeafMesh, TrainAttachedEntity>>(split.doorGlassLeaves.size)
+        for (leaf in split.doorGlassLeaves) {
+            val gpu = uploadSubmesh(leaf.positions, leaf.tangents, leaf.uvs, leaf.indices)
+            val entity = renderAssembler.createRenderable(gpu, glassInst, castShadows = false, receiveShadows = true)
+            builtDoorGlass.add(
+                leaf to TrainAttachedEntity(
+                    entity = entity,
+                    mesh = gpu,
+                    localX = leaf.centerLocalX.toDouble(),
+                    localY = leaf.centerLocalY.toDouble(),
+                    localZ = leaf.centerLocalZ.toDouble()
+                )
+            )
+        }
+        // Only remove original train_glass after fixed glass + all 32 doorway panes built cleanly.
+        val merged = asset.getEntitiesByName(MetroTrainDoorLayout.GLASS_NODE_NAME)
+        if (merged.isNotEmpty()) scene.removeEntities(merged)
+
+        outAttachedStatics.add(TrainAttachedEntity(fixedEntity, fixedGpu, 0.0, 0.0, 0.0))
+        for ((leaf, attached) in builtDoorGlass) {
+            outAttachedStatics.add(attached)
+            if (leaf.slidesWhenDocked) {
+                animatedEastLeaves.add(
+                    AnimatedLeaf(attached, leaf.centerLocalZ.toDouble(), leaf.maxOpenDeltaZ.toDouble())
+                )
+            }
+        }
+        splitDoorGlassCount = split.doorGlassLeaves.size
+        fixedGlassTriangles = split.fixedGlassTriangleCount
+        Log.i(
+            TAG,
+            "Split train_glass: fixed=${split.fixedGlassTriangleCount} tris, " +
+                "doorGlass=${split.doorGlassTotalTris} tris (${split.doorGlassLeaves.size} panes), " +
+                "strippedCabNeg=${split.strippedCabNegGlassTris}, strippedCabPos=${split.strippedCabPosGlassTris}"
+        )
+        true
+    }.getOrElse { err ->
+        Log.w(TAG, "Glass split failed; keeping merged train_glass", err)
+        false
     }
 
     private fun buildFilteredEndDoors(
         asset: FilamentAsset,
         glbBytes: ByteArray,
+        doorMat: Material,
         renderAssembler: WorldRenderAssembler,
         outAttachedStatics: MutableList<TrainAttachedEntity>
-    ): Boolean {
-        val endDoorMat = findMaterialInstance(asset, MetroTrainDoorLayout.END_DOORS_MATERIAL_NAME)
-        if (endDoorMat == null) {
-            Log.w(TAG, "Missing ${MetroTrainDoorLayout.END_DOORS_MATERIAL_NAME} material; keeping merged end doors")
-            return false
-        }
-        val filtered = runCatching {
-            MetroTrainDoorLayout.extractFilteredEndDoors(glbBytes)
-        }.getOrElse { err ->
-            Log.w(TAG, "End/gangway door filter failed; keeping merged train_PuertaDelantera", err)
-            return false
-        } ?: return false
+    ): Boolean = runCatching {
+        val tex = MetroTrainDoorLayout.extractMaterialTextures(
+            glbBytes, MetroTrainDoorLayout.END_DOORS_MATERIAL_NAME
+        ) ?: error("Missing ${MetroTrainDoorLayout.END_DOORS_MATERIAL_NAME} textures in GLB")
+        val filtered = MetroTrainDoorLayout.extractFilteredEndDoors(glbBytes)
+            ?: error("Failed filtering ${MetroTrainDoorLayout.END_DOORS_NODE_NAME}")
 
-        endDoorMat.setMaskThreshold(MetroTrainGeometrySpec.DOOR_MASK_CUTOFF)
-        val merged = asset.getEntitiesByName(MetroTrainDoorLayout.END_DOORS_NODE_NAME)
-        if (merged.isNotEmpty()) {
-            scene.removeEntities(merged)
-        }
+        val endDoorInst = createDoorMaterialInstance(doorMat, tex)
         val gpu = uploadSubmesh(filtered.positions, filtered.tangents, filtered.uvs, filtered.indices)
-        val entity = renderAssembler.createRenderable(gpu, endDoorMat, castShadows = true, receiveShadows = true)
+        val entity = renderAssembler.createRenderable(gpu, endDoorInst, castShadows = true, receiveShadows = true)
+
+        // Only remove original entity after replacement built cleanly.
+        val merged = asset.getEntitiesByName(MetroTrainDoorLayout.END_DOORS_NODE_NAME)
+        if (merged.isNotEmpty()) scene.removeEntities(merged)
+
         outAttachedStatics.add(TrainAttachedEntity(entity, gpu, 0.0, 0.0, 0.0))
         Log.i(
             TAG,
             "Filtered train_PuertaDelantera: kept=${filtered.triangleCount} tris " +
-                "(strippedGangway=${filtered.strippedGangwayTris}, strippedCabNeg=${filtered.strippedCabNegTris})"
+                "(strippedGangway=${filtered.strippedGangwayTris}, strippedCabNeg=${filtered.strippedCabNegTris}, " +
+                "strippedCabPos=${filtered.strippedCabPosTris})"
         )
-        return true
-    }
-
-    private fun findMaterialInstance(asset: FilamentAsset, materialName: String): MaterialInstance? {
-        val rm = engine.renderableManager
-        for (entity in asset.entities) {
-            val rInst = rm.getInstance(entity)
-            if (rInst == 0) continue
-            for (p in 0 until rm.getPrimitiveCount(rInst)) {
-                val mi = rm.getMaterialInstanceAt(rInst, p)
-                if (mi.name == materialName) return mi
-            }
-        }
-        return null
+        true
+    }.getOrElse { err ->
+        Log.w(TAG, "End/gangway door filter failed; keeping merged train_PuertaDelantera", err)
+        false
     }
 
     private fun uploadSubmesh(
@@ -345,7 +610,15 @@ class MetroTrainDoorController(
         boundEmissives.clear()
         for (mi in createdEmissiveInstances.values) engine.destroyMaterialInstance(mi)
         createdEmissiveInstances.clear()
+        for (mi in createdInstances) engine.destroyMaterialInstance(mi)
+        createdInstances.clear()
+        for (m in createdMaterials) engine.destroyMaterial(m)
+        createdMaterials.clear()
+        for (t in createdTextures) engine.destroyTexture(t)
+        createdTextures.clear()
         splitDoorLeafCount = 0
+        splitDoorGlassCount = 0
+        fixedGlassTriangles = 0
         shadowDisabledMeshes = 0
         shadowEnabledMeshes = 0
         gangwayTriangles = 0

@@ -109,13 +109,15 @@ object MetroTrainGeometrySpec {
     const val GANGWAY_GAP_WIDTH_M = GANGWAY_GAP_MAX_Z - GANGWAY_GAP_MIN_Z // 1.7238 m
     const val GANGWAY_BELLOWS_HALF_WIDTH_X = 1.18
 
-    // PuertaDelantera Z-clusters removed so player can walk Car 1 <-> Car 2 and reach -Z [CMD] cab
+    // PuertaDelantera Z-clusters removed so player can walk Car 1 <-> Car 2 and enter BOTH -Z and +Z cabs
     val GANGWAY_DOOR_STRIP_Z_RANGES: List<ClosedFloatingPointRange<Double>> = listOf(
         -0.971..-0.520,
         0.520..0.971
     )
     val CAB_NEG_PARTITION_STRIP_Z_RANGE: ClosedFloatingPointRange<Double> = -22.352..-22.135
+    val CAB_POS_PARTITION_STRIP_Z_RANGE: ClosedFloatingPointRange<Double> = 22.135..22.352
     const val OPEN_CAB_NEG_PARTITION_DOOR = true
+    const val OPEN_CAB_POS_PARTITION_DOOR = true
 
     // Lead [CMD] driver console (inside -Z cab; actual DriverCabin console band Z in [-24.393..-22.628])
     const val CMD_CONSOLE_POS_X = 0.0
@@ -153,9 +155,9 @@ object MetroTrainGeometrySpec {
         EmissiveClampSpec("CabezaTren", originalStrength = 1.6367f, clampedFactor = 0.65f)
     )
 
-    // Walkable interior Z envelope inside train-local coordinates (Car 1 cab -> Car 2 rear bulkhead)
-    const val TRAIN_WALK_MIN_Z = -22.60
-    const val TRAIN_WALK_MAX_Z = 22.05
+    // Walkable interior Z envelope inside train-local coordinates (both -Z and +Z cabs up to closed outer storm doors)
+    const val TRAIN_WALK_MIN_Z = -24.05
+    const val TRAIN_WALK_MAX_Z = 24.05
     const val TRAIN_SAFE_MAX_X = 1.40
     const val TRAIN_SAFE_MIN_X = -1.55
 
@@ -177,7 +179,7 @@ object MetroTrainGeometrySpec {
 
     /** Builds static interior colliders in train-local space matching metro_train.glb geometry. */
     fun buildTrainLocalStaticColliders(): List<AabbCollider> {
-        val out = ArrayList<AabbCollider>(28)
+        val out = ArrayList<AabbCollider>(56)
         // Continuous west cave-side wall
         out.add(AabbCollider(-2.10, -1.78, -24.50, 24.50, "train_west_wall"))
         // 9 east wall piers matching the 8 doorway bays
@@ -195,35 +197,73 @@ object MetroTrainGeometrySpec {
         eastSegments.forEachIndexed { idx, (z0, z1) ->
             out.add(AabbCollider(1.78, 2.10, z0, z1, "train_east_seg${idx + 1}"))
         }
-        // Lead (-Z) cab bulkhead open in center (|X| < 0.55) so player walks up to driver console
+        // Lead (-Z) cab bulkhead open in center (|X| < 0.55) so player walks inside cab up to outer storm door
         if (OPEN_CAB_NEG_PARTITION_DOOR) {
             out.add(AabbCollider(-1.85, -0.55, -22.40, -22.10, "train_cab_neg_w"))
             out.add(AabbCollider(0.55, 1.85, -22.40, -22.10, "train_cab_neg_e"))
         } else {
             out.add(AabbCollider(-1.85, 1.85, -22.40, -22.10, "train_cab_neg_closed"))
         }
-        // Driver console / windshield front stop
-        out.add(AabbCollider(-1.85, 1.85, -24.50, -22.65, "train_car1_console"))
-        // Rear (+Z) cab bulkhead stays closed
-        out.add(AabbCollider(-1.85, 1.85, 22.05, 22.40, "train_car2_bulkhead"))
+        // Lead (-Z) driver console (actual geometry sits on +X side: X=[0.552..1.915], Z=[-24.393..-22.144])
+        out.add(AabbCollider(0.55, 1.85, -24.08, -22.40, "train_cab_neg_console"))
+        // Opposite (-X) low cab lip (Z=[-22.88..-22.62])
+        out.add(AabbCollider(-1.85, -0.55, -22.88, -22.62, "train_cab_neg_lip"))
+        // Closed outer nose (-Z) storm door
+        out.add(AabbCollider(-1.85, 1.85, -24.45, -24.08, "train_outer_storm_door_neg"))
 
-        // Side seat banks leaving 1.0748 m center aisle and wide doorway vestibules
-        val seatRunsZ = listOf(
-            -19.65 to -16.30,
-            -14.15 to -10.80,
-            -8.65 to -5.30,
-            5.30 to 8.65,
-            10.80 to 14.15,
-            16.30 to 19.65
+        // Rear (+Z) cab bulkhead open in center (|X| < 0.55) so player walks inside rear cab too
+        if (OPEN_CAB_POS_PARTITION_DOOR) {
+            out.add(AabbCollider(-1.85, -0.55, 22.10, 22.40, "train_cab_pos_w"))
+            out.add(AabbCollider(0.55, 1.85, 22.10, 22.40, "train_cab_pos_e"))
+        } else {
+            out.add(AabbCollider(-1.85, 1.85, 22.10, 22.40, "train_cab_pos_closed"))
+        }
+        // Rear (+Z) driver console (180-deg rotated -> sits on -X side: X=[-1.915..-0.552], Z=[22.144..24.393])
+        out.add(AabbCollider(-1.85, -0.55, 22.40, 24.08, "train_cab_pos_console"))
+        // Opposite (+X) low cab lip (Z=[22.62..22.88])
+        out.add(AabbCollider(0.55, 1.85, 22.62, 22.88, "train_cab_pos_lip"))
+        // Closed outer tail (+Z) storm door
+        out.add(AabbCollider(-1.85, 1.85, 24.08, 24.45, "train_outer_storm_door_pos"))
+
+        // Piecewise transverse seat benches leaving 0.605-0.609 m walkable leg-room pockets between facing seats
+        val transverseBenchesAbsZ = listOf(
+            // Inner bay (5.058..8.872) -> pockets: 5.740..6.345 (0.605 m), 7.582..8.190 (0.608 m)
+            5.058 to 5.740,
+            6.345 to 7.582,
+            8.190 to 8.872,
+            // Outer bay (16.072..19.886) -> pockets: 16.753..17.362 (0.609 m), 18.599..19.204 (0.605 m)
+            16.072 to 16.753,
+            17.362 to 18.599,
+            19.204 to 19.886
         )
-        seatRunsZ.forEachIndexed { idx, (z0, z1) ->
-            out.add(AabbCollider(-1.78, -AISLE_HALF_WIDTH_X, z0, z1, "train_seat_w_$idx"))
-            out.add(AabbCollider(AISLE_HALF_WIDTH_X, 1.78, z0, z1, "train_seat_e_$idx"))
+        transverseBenchesAbsZ.forEachIndexed { idx, (az0, az1) ->
+            // Car 1 (-Z)
+            out.add(AabbCollider(-1.834, -AISLE_HALF_WIDTH_X, -az1, -az0, "train_tbench_w_n_$idx"))
+            out.add(AabbCollider(AISLE_HALF_WIDTH_X, 1.834, -az1, -az0, "train_tbench_e_n_$idx"))
+            // Car 2 (+Z)
+            out.add(AabbCollider(-1.834, -AISLE_HALF_WIDTH_X, az0, az1, "train_tbench_w_p_$idx"))
+            out.add(AabbCollider(AISLE_HALF_WIDTH_X, 1.834, az0, az1, "train_tbench_e_p_$idx"))
         }
 
-        // Inter-car gangway bellows walls (leaves 2.10 m clear walk-through width across gap)
-        out.add(AabbCollider(-1.85, -1.05, -1.05, 1.05, "train_gangway_w"))
-        out.add(AabbCollider(1.05, 1.85, -1.05, 1.05, "train_gangway_e"))
+        // Longitudinal benches inset to actual cushion depth (|X| in [1.132..1.838], leaving 2.26 m standing width)
+        val longitudinalBenchesAbsZ = listOf(
+            1.274 to 3.201,
+            10.843 to 14.369
+        )
+        longitudinalBenchesAbsZ.forEachIndexed { idx, (az0, az1) ->
+            out.add(AabbCollider(-1.838, -1.132, -az1, -az0, "train_lbench_w_n_$idx"))
+            out.add(AabbCollider(1.132, 1.838, -az1, -az0, "train_lbench_e_n_$idx"))
+            out.add(AabbCollider(-1.838, -1.132, az0, az1, "train_lbench_w_p_$idx"))
+            out.add(AabbCollider(1.132, 1.838, az0, az1, "train_lbench_e_p_$idx"))
+        }
+
+        // Two small train_Maleta luggage props tucked flush at longitudinal bench ends
+        out.add(AabbCollider(1.240, 1.640, -10.824, -10.733, "train_maleta_e_neg"))
+        out.add(AabbCollider(-1.640, -1.240, 10.733, 10.824, "train_maleta_w_pos"))
+
+        // Inter-car gangway side guardrails (keeps |X| <= 0.45 m walkable across Z in [-0.862..+0.862])
+        out.add(AabbCollider(-1.85, -0.45, GANGWAY_GAP_MIN_Z, GANGWAY_GAP_MAX_Z, "train_gangway_w"))
+        out.add(AabbCollider(0.45, 1.85, GANGWAY_GAP_MIN_Z, GANGWAY_GAP_MAX_Z, "train_gangway_e"))
         return out
     }
 
