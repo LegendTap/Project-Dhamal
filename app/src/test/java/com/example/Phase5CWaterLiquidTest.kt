@@ -18,14 +18,14 @@ import kotlin.math.abs
 class Phase5CWaterLiquidTest {
 
     @Test
-    fun cacheSchemaV4_rejectsAndPurgesV3Blob() {
-        assertEquals(4, MaterialCacheKey.CACHE_SCHEMA_VERSION)
-        val validV4 = RuntimeMaterialCache.encode(byteArrayOf(11, 22, 33, 44, 55))
-        val forgedV3 = validV4.copyOf()
-        ByteBuffer.wrap(forgedV3).order(ByteOrder.LITTLE_ENDIAN).putInt(4, 3)
-        assertNull("v3 payload must be rejected under v4", RuntimeMaterialCache.decodeAndValidate(forgedV3))
+    fun cacheSchemaV5_rejectsAndPurgesV4Blob() {
+        assertEquals(5, MaterialCacheKey.CACHE_SCHEMA_VERSION)
+        val validV5 = RuntimeMaterialCache.encode(byteArrayOf(11, 22, 33, 44, 55))
+        val forgedV4 = validV5.copyOf()
+        ByteBuffer.wrap(forgedV4).order(ByteOrder.LITTLE_ENDIAN).putInt(4, 4)
+        assertNull("v4 payload must be rejected under v5", RuntimeMaterialCache.decodeAndValidate(forgedV4))
 
-        val tmp = Files.createTempDirectory("liquid_cache_v4").toFile()
+        val tmp = Files.createTempDirectory("liquid_cache_v5").toFile()
         try {
             val cache = RuntimeMaterialCache(tmp)
             val key = RuntimeMaterialCache.keyFor(
@@ -37,9 +37,9 @@ class Phase5CWaterLiquidTest {
                 platform = "MOBILE"
             )
             val f = File(tmp, "${key.toDigest()}.fmat")
-            f.writeBytes(forgedV3)
+            f.writeBytes(forgedV4)
             assertNull(cache.load(key))
-            assertFalse("Stale v3 file must be purged", f.exists())
+            assertFalse("Stale v4 file must be purged", f.exists())
             assertEquals(1, cache.getStats().corruptRecoveries)
         } finally {
             tmp.deleteRecursively()

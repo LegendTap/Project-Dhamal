@@ -23,21 +23,21 @@ import kotlin.math.sqrt
 class Phase5CHotfix2Test {
 
     @Test
-    fun runtimeMaterialCache_usesSchemaV4AndRejectsOldPayload() {
-        assertEquals(4, MaterialCacheKey.CACHE_SCHEMA_VERSION)
+    fun runtimeMaterialCache_usesSchemaV5AndRejectsOldPayload() {
+        assertEquals(5, MaterialCacheKey.CACHE_SCHEMA_VERSION)
 
         val payload = byteArrayOf(10, 20, 30, 40, 50)
-        val encodedV4 = RuntimeMaterialCache.encode(payload)
-        val decodedV4 = RuntimeMaterialCache.decodeAndValidate(encodedV4)
-        assertNotNull(decodedV4)
-        assertTrue(payload.contentEquals(decodedV4!!))
+        val encodedV5 = RuntimeMaterialCache.encode(payload)
+        val decodedV5 = RuntimeMaterialCache.decodeAndValidate(encodedV5)
+        assertNotNull(decodedV5)
+        assertTrue(payload.contentEquals(decodedV5!!))
 
-        // Corrupt the schemaVersion field from 4 to 3 and confirm rejection.
-        val forgedV3 = encodedV4.copyOf()
-        ByteBuffer.wrap(forgedV3).order(ByteOrder.LITTLE_ENDIAN).putInt(4, 3)
-        assertNull("v3 cache payload must be rejected under schema v4", RuntimeMaterialCache.decodeAndValidate(forgedV3))
+        // Corrupt the schemaVersion field from 5 to 4 and confirm rejection.
+        val forgedV4 = encodedV5.copyOf()
+        ByteBuffer.wrap(forgedV4).order(ByteOrder.LITTLE_ENDIAN).putInt(4, 4)
+        assertNull("v4 cache payload must be rejected under schema v5", RuntimeMaterialCache.decodeAndValidate(forgedV4))
 
-        val tmpDir = Files.createTempDirectory("fmat_v3_test").toFile()
+        val tmpDir = Files.createTempDirectory("fmat_v4_test").toFile()
         try {
             val cache = RuntimeMaterialCache(tmpDir)
             val key = RuntimeMaterialCache.keyFor(
@@ -49,10 +49,10 @@ class Phase5CHotfix2Test {
                 platform = "MOBILE"
             )
             val file = java.io.File(tmpDir, "${key.toDigest()}.fmat")
-            file.writeBytes(forgedV3)
+            file.writeBytes(forgedV4)
 
-            assertNull("v3 file on disk must miss and be deleted", cache.load(key))
-            assertFalse("Stale v3 file should have been purged", file.exists())
+            assertNull("v4 file on disk must miss and be deleted", cache.load(key))
+            assertFalse("Stale v4 file should have been purged", file.exists())
             assertEquals(1, cache.getStats().corruptRecoveries)
             assertEquals(1, cache.getStats().misses)
         } finally {

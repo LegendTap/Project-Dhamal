@@ -67,6 +67,106 @@ data class BeerLambertTransmittance(
     val b: Float
 )
 
+enum class HdrTargetFormat(val shortLabel: String) {
+    R11F_G11F_B10F("R11F"),
+    RGBA16F("RGBA16F"),
+    RGBA8("RGBA8")
+}
+
+data class FootstepRipple(
+    val worldX: Double,
+    val worldZ: Double,
+    val ageSec: Float,
+    val strength: Float
+)
+
+data class Shoreline3Zone(
+    val dampRim: Float,
+    val meniscus: Float,
+    val puddle: Float
+)
+
+/**
+ * Bounded pure-Kotlin ring buffer tracking up to [MAX_SLOTS] active footstep water ripples.
+ * Zero ripples spawn outside flooded zones; expired impacts (> [LIFETIME_SEC]) are culled cleanly.
+ */
+class FootstepRippleRingBuffer(
+    private val maxSlots: Int = MAX_SLOTS,
+    private val lifetimeSec: Float = LIFETIME_SEC
+) {
+    private val slots = ArrayDeque<FootstepRipple>(maxSlots)
+    private var stepAccumDistM = 0.0
+    private var lastX = Double.NaN
+    private var lastZ = Double.NaN
+
+    fun tickAndMaybeSpawn(
+        dt: Float,
+        playerWorldX: Double,
+        playerWorldZ: Double,
+        inFloodedZone: Boolean,
+        strideDistM: Double = DEFAULT_STRIDE_M
+    ) {
+        val safeDt = dt.coerceIn(0f, 0.25f)
+        if (slots.isNotEmpty()) {
+            val aged = ArrayList<FootstepRipple>(slots.size)
+            for (r in slots) {
+                val nextAge = r.ageSec + safeDt
+                if (nextAge < lifetimeSec) {
+                    aged.add(r.copy(ageSec = nextAge))
+                }
+            }
+            slots.clear()
+            slots.addAll(aged)
+        }
+
+        if (lastX.isNaN() || lastZ.isNaN()) {
+            lastX = playerWorldX
+            lastZ = playerWorldZ
+            return
+        }
+        val moveDist = hypot(playerWorldX - lastX, playerWorldZ - lastZ)
+        lastX = playerWorldX
+        lastZ = playerWorldZ
+        if (!inFloodedZone || moveDist > MAX_TELEPORT_STEP_M) {
+            stepAccumDistM = 0.0
+            return
+        }
+        stepAccumDistM += moveDist
+        if (stepAccumDistM >= strideDistM) {
+            stepAccumDistM %= strideDistM
+            val strength = (0.65f + (moveDist / safeDt.coerceAtLeast(1e-3f)).toFloat() * 0.10f).coerceIn(0.65f, 1.15f)
+            spawn(playerWorldX, playerWorldZ, strength, inFloodedZone = true)
+        }
+    }
+
+    fun spawn(worldX: Double, worldZ: Double, strength: Float = 1.0f, inFloodedZone: Boolean = true): Boolean {
+        if (!inFloodedZone) return false
+        while (slots.size >= maxSlots) {
+            slots.removeFirst()
+        }
+        slots.addLast(FootstepRipple(worldX, worldZ, 0f, strength.coerceIn(0.1f, 1.5f)))
+        return true
+    }
+
+    fun activeCount(): Int = slots.size
+
+    fun snapshot(): List<FootstepRipple> = slots.toList()
+
+    fun clear() {
+        slots.clear()
+        stepAccumDistM = 0.0
+        lastX = Double.NaN
+        lastZ = Double.NaN
+    }
+
+    companion object {
+        const val MAX_SLOTS = 6
+        const val LIFETIME_SEC = 2.4f
+        const val DEFAULT_STRIDE_M = 0.92
+        const val MAX_TELEPORT_STEP_M = 6.0
+    }
+}
+
 object PlanarWaterMath {
     /** Exact top Y of flooded corridor water slabs in ChunkGeometryBuilder (centerY 0.019 + halfH 0.007). */
     const val WATER_PLANE_Y_M = 0.026
@@ -77,6 +177,19 @@ object PlanarWaterMath {
     const val SUB_WATER_FLOOR_LAYER_BIT = 0x04
     const val MAIN_VISIBLE_LAYERS = WORLD_LAYER_BIT or WATER_LAYER_BIT or SUB_WATER_FLOOR_LAYER_BIT
     const val REFLECTION_VISIBLE_LAYERS = WORLD_LAYER_BIT
+    /** Refraction RT captures world + flooded floor slab, strictly excluding the water surface itself. */
+    const val REFRACTION_VISIBLE_LAYERS = WORLD_LAYER_BIT or SUB_WATER_FLOOR_LAYER_BIT
+
+    /** Linear HDR format fallback order (preferring compact 32-bit R11F_G11F_B10F). */
+    val HDR_FORMAT_PRIORITY: List<HdrTargetFormat> = listOf(
+        HdrTargetFormat.R11F_G11F_B10F,
+        HdrTargetFormat.RGBA16F,
+        HdrTargetFormat.RGBA8
+    )
+
+    const val MAX_WAKE_SPEED_MPS = 8.0f
+    const val CHROMA_OFFSET_BASE = 0.0008f
+    const val CHROMA_OFFSET_RIPPLE = 0.0009f
 
     /** Strictly clamped screen-space UV bounds to avoid border bleeding on wave distortion. */
     const val REFLECTION_UV_MIN = 0.002f
@@ -409,19 +522,83 @@ object PlanarWaterMath {
         return 1f - f * (1f - WET_WALL_ALBEDO_FACTOR)
     }
 
+    /** C2-continuous quintic value noise matching GLSL `uNoiseC2(vec2)`. */
+    fun evaluateQuinticNoise(px: Float, pz: Float): Float {
+        val ix = floor(px)
+        val iz = floor(pz)
+        val fx = px - ix
+        val fz = pz - iz
+        val ux = fx * fx * fx * (fx * (fx * 6f - 15f) + 10f)
+        val uz = fz * fz * fz * (fz * (fz * 6f - 15f) + 10f)
+        val a = waveHash(ix, iz)
+        val b = waveHash(ix + 1f, iz)
+        val c = waveHash(ix, iz + 1f)
+        val d = waveHash(ix + 1f, iz + 1f)
+        val ab = a + (b - a) * ux
+        val cd = c + (d - c) * ux
+        return ab + (cd - ab) * uz
+    }
+
+    /** 3-zone flooded-to-dry transition: damp concrete rim -> thin meniscus -> liquid puddle. */
+    fun evaluateShoreline3Zone(minDryEdgeDistM: Float, shoreNoise01: Float): Shoreline3Zone {
+        val shoreDist = minDryEdgeDistM + (shoreNoise01.coerceIn(0f, 1f) - 0.5f) * (WATER_SHORE_NOISE_AMP_M * 2f)
+        val dampRim = smoothstep(-1.65f, 0.35f, shoreDist)
+        val meniscus = smoothstep(-0.25f, 0.85f, shoreDist) * (1f - smoothstep(0.85f, 2.35f, shoreDist))
+        val puddle = smoothstep(-0.20f, 2.75f, shoreDist)
+        return Shoreline3Zone(dampRim = dampRim, meniscus = meniscus, puddle = puddle)
+    }
+
+    /** Computes RGB chromatic refraction sample UVs clamped strictly to `[0.002..0.998]`. */
+    fun computeChromaticRefractionUvs(
+        vpU: Float,
+        vpV: Float,
+        slopeX: Float,
+        slopeY: Float,
+        puddleFactor: Float,
+        rippleEnergy: Float
+    ): Triple<Pair<Float, Float>, Pair<Float, Float>, Pair<Float, Float>> {
+        val len = hypot(slopeX, slopeY).coerceAtLeast(1e-4f)
+        val amt = (CHROMA_OFFSET_BASE + CHROMA_OFFSET_RIPPLE * rippleEnergy.coerceIn(0f, 1f)) * puddleFactor.coerceIn(0f, 1f)
+        val dx = (slopeX / len) * amt
+        val dy = (slopeY / len) * amt
+        val rUv = clampReflectionUv(vpU + dx, vpV + dy)
+        val gUv = clampReflectionUv(vpU, vpV)
+        val bUv = clampReflectionUv(vpU - dx, vpV - dy)
+        return Triple(rUv, gUv, bUv)
+    }
+
+    /** Clamps player wake velocity vector to prevent runaway wake streaks during teleports/spikes. */
+    fun clampWakeVelocity(vx: Float, vz: Float): Pair<Float, Float> {
+        val spd = hypot(vx, vz)
+        if (!spd.isFinite() || spd <= 0f) return 0f to 0f
+        return if (spd > MAX_WAKE_SPEED_MPS) {
+            val scale = MAX_WAKE_SPEED_MPS / spd
+            vx * scale to vz * scale
+        } else {
+            vx to vz
+        }
+    }
+
     /** Live diagnostic status string for `POS DBG`. */
     fun formatWaterStatusLine(
         visibleWaterEntities: Int,
         effectiveTier: EffectiveWaterTier,
         passActive: Boolean,
         rtLabel: String,
-        fallbackReason: String?
+        fallbackReason: String?,
+        refractionRtLabel: String? = null,
+        hdrFormatLabel: String = HdrTargetFormat.R11F_G11F_B10F.shortLabel,
+        activeStepRipples: Int = 0
     ): String {
         val state = if (visibleWaterEntities > 0) "ON(n=$visibleWaterEntities)" else "OFF(n=0)"
         return when {
             fallbackReason != null -> "WTR: $state FALLBACK: $fallbackReason"
-            effectiveTier == EffectiveWaterTier.ULTRA_PLANAR ->
-                "WTR: $state PLANAR ${REFLECTION_TAP_COUNT}-TAP d=$REFLECTION_DISTORTION_NEAR RT=$rtLabel ${if (passActive) "OK" else "IDLE"}"
+            effectiveTier == EffectiveWaterTier.ULTRA_PLANAR -> {
+                val refPart = if (refractionRtLabel != null) " REF=$refractionRtLabel" else ""
+                val modePart = if (refractionRtLabel != null) "PLANAR+REFR $hdrFormatLabel" else "PLANAR"
+                val stepsPart = if (refractionRtLabel != null) " STEPS=$activeStepRipples" else ""
+                "WTR: $state $modePart ${REFLECTION_TAP_COUNT}-TAP RT=$rtLabel$refPart$stepsPart ${if (passActive) "OK" else "IDLE"}"
+            }
             effectiveTier == EffectiveWaterTier.LOW_OPAQUE -> "WTR: $state LOW_OPAQUE"
             else -> "WTR: $state STD"
         }

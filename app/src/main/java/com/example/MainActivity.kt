@@ -739,6 +739,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         record(BackendSwitchBreadcrumb.STEP_DESTROY_MATERIALS)
         if (::materialFactory.isInitialized) {
             runCatching { materialFactory.unbindReflectionTexture() }
+            runCatching { materialFactory.unbindRefractionTexture() }
             runCatching { materialFactory.destroy(shutdownMaterialBuilder) }
         }
 
@@ -1175,7 +1176,8 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                 worldManager = worldChunkManager,
                 materialFactory = materialFactory,
                 settingsManager = settingsManager,
-                elapsedTimeSec = hudTimeSec.floatValue
+                elapsedTimeSec = hudTimeSec.floatValue,
+                flashlightOn = hudFlashlightOn.value
             )
             renderer.render(filamentView)
             renderer.endFrame()

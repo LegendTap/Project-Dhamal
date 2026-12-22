@@ -19,9 +19,12 @@ import java.nio.ByteBuffer
 import kotlin.math.hypot
 
 /**
- * Manages the ULTRA-only half-resolution planar reflection render pass for flooded corridors.
- * Keeps WorldChunkManager untouched, hides water meshes via layer mask bit 0x02 (zero scene
- * add/remove churn), and falls back cleanly to standard HIGH water if RenderTarget creation fails.
+ * Manages the ULTRA-only dual half-resolution linear HDR water render passes:
+ *  - Pass A (`reflectionView`): mirrored eye-height planar reflection (layer 0x01 only).
+ *  - Pass B (`refractionView`): underwater refraction (layers 0x01 | 0x04, excludes water 0x02).
+ * Both render un-tonemapped linear HDR (`postProcessingEnabled=false`) into `R11F_G11F_B10F`
+ * (falling back to `RGBA16F`, then `RGBA8`) so the main View tonemaps exactly ONCE.
+ * Also tracks player world XZ velocity & footstep impacts into a bounded 6-slot ring buffer.
  */
 class PlanarWaterReflectionController(
     private val engine: Engine,
@@ -32,18 +35,31 @@ class PlanarWaterReflectionController(
         val colorTexture: Texture,
         val depthTexture: Texture,
         val width: Int,
-        val height: Int
+        val height: Int,
+        val hdrFormat: HdrTargetFormat
     )
 
     private val reflectionView: View = engine.createView()
     private val reflectionCameraEntity: Int = EntityManager.get().create()
     private val reflectionCamera: Camera = engine.createCamera(reflectionCameraEntity)
+
+    private val refractionView: View = engine.createView()
+    private val refractionCameraEntity: Int = EntityManager.get().create()
+    private val refractionCamera: Camera = engine.createCamera(refractionCameraEntity)
+
     private val fallbackTexture: Texture
     private val retiredTargets = DeferredHandleRetirer<OwnedTargetBundle>(
         retireAfterFrames = DeferredHandleRetirer.DEFAULT_RETIRE_AFTER_FRAMES
     )
+    private val footstepRipples = FootstepRippleRingBuffer()
 
     private var activeBundle: OwnedTargetBundle? = null
+    private var activeRefractionBundle: OwnedTargetBundle? = null
+    private var selectedHdrFormat: HdrTargetFormat = HdrTargetFormat.RGBA8
+    private var lastElapsedTimeSec: Float = Float.NaN
+    private var lastPlayerX: Double = Double.NaN
+    private var lastPlayerZ: Double = Double.NaN
+
     private val fwdScratch = FloatArray(3)
     private val upScratch = FloatArray(3)
     private var isDestroyed: Boolean = false
@@ -72,32 +88,52 @@ class PlanarWaterReflectionController(
     val activeColorTexture: Texture
         get() = activeBundle?.colorTexture ?: fallbackTexture
 
+    val activeRefractionTexture: Texture
+        get() = activeRefractionBundle?.colorTexture ?: fallbackTexture
+
     val targetSizeLabel: String
         get() = activeBundle?.let { "${it.width}x${it.height}" } ?: "FALLBACK"
+
+    val refractionSizeLabel: String
+        get() = activeRefractionBundle?.let { "${it.width}x${it.height}" } ?: "OFF"
 
     fun statusLine(): String = PlanarWaterMath.formatWaterStatusLine(
         visibleWaterEntities = visibleWaterEntityCount,
         effectiveTier = lastEffectiveTier,
         passActive = isPassActiveThisFrame,
         rtLabel = targetSizeLabel,
-        fallbackReason = fallbackReason
+        fallbackReason = fallbackReason,
+        refractionRtLabel = refractionSizeLabel,
+        hdrFormatLabel = selectedHdrFormat.shortLabel,
+        activeStepRipples = footstepRipples.activeCount()
     )
 
     init {
         fallbackTexture = createFallbackSlateTexture()
-        reflectionView.scene = scene
-        reflectionView.camera = reflectionCamera
-        reflectionView.setVisibleLayers(
-            PlanarWaterMath.MAIN_VISIBLE_LAYERS,
-            PlanarWaterMath.REFLECTION_VISIBLE_LAYERS
+        configureOffscreenView(
+            view = reflectionView,
+            camera = reflectionCamera,
+            visibleLayers = PlanarWaterMath.REFLECTION_VISIBLE_LAYERS
         )
-        reflectionView.isPostProcessingEnabled = false
-        reflectionView.isShadowingEnabled = false
-        reflectionView.antiAliasing = View.AntiAliasing.NONE
-        reflectionView.dithering = View.Dithering.NONE
-        reflectionView.ambientOcclusionOptions = View.AmbientOcclusionOptions().apply { enabled = false }
-        reflectionView.bloomOptions = View.BloomOptions().apply { enabled = false }
-        reflectionView.fogOptions = View.FogOptions().apply {
+        configureOffscreenView(
+            view = refractionView,
+            camera = refractionCamera,
+            visibleLayers = PlanarWaterMath.REFRACTION_VISIBLE_LAYERS
+        )
+    }
+
+    private fun configureOffscreenView(view: View, camera: Camera, visibleLayers: Int) {
+        view.scene = scene
+        view.camera = camera
+        view.setVisibleLayers(PlanarWaterMath.MAIN_VISIBLE_LAYERS, visibleLayers)
+        // Outputs un-tonemapped exposed linear HDR into R11F/RGBA16F -> zero double-tonemapping.
+        view.isPostProcessingEnabled = false
+        view.isShadowingEnabled = false
+        view.antiAliasing = View.AntiAliasing.NONE
+        view.dithering = View.Dithering.NONE
+        view.ambientOcclusionOptions = View.AmbientOcclusionOptions().apply { enabled = false }
+        view.bloomOptions = View.BloomOptions().apply { enabled = false }
+        view.fogOptions = View.FogOptions().apply {
             enabled = true
             distance = 7.5f
             density = 0.032f
@@ -105,7 +141,7 @@ class PlanarWaterReflectionController(
             fogColorFromIbl = false
             color = floatArrayOf(0.011f, 0.015f, 0.018f)
         }
-        reflectionCamera.setExposure(16.0f, 1.0f / 125.0f, 100.0f)
+        camera.setExposure(16.0f, 1.0f / 125.0f, 100.0f)
     }
 
     fun toggleMode(): UltraWaterMode {
@@ -121,33 +157,54 @@ class PlanarWaterReflectionController(
         if (isDestroyed) return false
         val desired = PlanarWaterMath.computeHalfResSize(mainWidth, mainHeight)
         if (!desired.isValid) return false
-        val existing = activeBundle
-        if (existing != null && existing.width == desired.width && existing.height == desired.height) {
-            return true
+        val reflOk = activeBundle?.let { it.width == desired.width && it.height == desired.height } == true
+        val refrOk = activeRefractionBundle?.let { it.width == desired.width && it.height == desired.height } == true
+        if (reflOk && refrOk) return true
+
+        val hdrFormat = resolveSupportedHdrFormat()
+        selectedHdrFormat = hdrFormat
+        val aspect = desired.width.toDouble() / desired.height.coerceAtLeast(1).toDouble()
+
+        if (!reflOk) {
+            val created = runCatching {
+                buildTargetBundle(desired.width, desired.height, hdrFormat, "planar_water_refl")
+            }.getOrElse { err ->
+                Log.w(TAG, "Planar reflection RT unavailable (${err.message}); falling back to STD water")
+                isRenderTargetAvailable = false
+                fallbackReason = err.message ?: "REFL_RT_FAILED"
+                return false
+            }
+            reflectionView.renderTarget = created.renderTarget
+            reflectionView.viewport = Viewport(0, 0, created.width, created.height)
+            reflectionCamera.setProjection(68.0, aspect, 0.08, 200.0, Camera.Fov.VERTICAL)
+            activeBundle?.let { retiredTargets.enqueue(it) }
+            activeBundle = created
         }
-        val created = runCatching {
-            buildTargetBundle(desired.width, desired.height)
-        }.getOrElse { err ->
-            Log.w(TAG, "Planar reflection RenderTarget unavailable (${err.message}); falling back to STD water")
-            isRenderTargetAvailable = false
-            fallbackReason = err.message ?: "RT_INIT_FAILED"
-            return false
+
+        if (!refrOk) {
+            val createdRefr = runCatching {
+                buildTargetBundle(desired.width, desired.height, hdrFormat, "planar_water_refr")
+            }.getOrElse { err ->
+                Log.w(TAG, "Underwater refraction RT unavailable (${err.message}); falling back to STD water")
+                isRenderTargetAvailable = false
+                fallbackReason = err.message ?: "REFR_RT_FAILED"
+                return false
+            }
+            refractionView.renderTarget = createdRefr.renderTarget
+            refractionView.viewport = Viewport(0, 0, createdRefr.width, createdRefr.height)
+            refractionCamera.setProjection(68.0, aspect, 0.08, 200.0, Camera.Fov.VERTICAL)
+            activeRefractionBundle?.let { retiredTargets.enqueue(it) }
+            activeRefractionBundle = createdRefr
         }
-        reflectionView.renderTarget = created.renderTarget
-        reflectionView.viewport = Viewport(0, 0, created.width, created.height)
-        val aspect = created.width.toDouble() / created.height.coerceAtLeast(1).toDouble()
-        reflectionCamera.setProjection(68.0, aspect, 0.08, 200.0, Camera.Fov.VERTICAL)
-        existing?.let { retiredTargets.enqueue(it) }
-        activeBundle = created
+
         isRenderTargetAvailable = true
         fallbackReason = null
         return true
     }
 
     /**
-     * Updates live flooded water MaterialInstances on preset/mode change and renders the mirrored
-     * reflection pass into the half-res RenderTarget when active. Must be invoked inside an active
-     * `renderer.beginFrame()` ... `renderer.endFrame()` block strictly BEFORE `renderer.render(mainView)`.
+     * Updates live flooded water MaterialInstances, tracks interactive footstep/wake ripples,
+     * and renders both linear HDR offscreen passes strictly BEFORE `renderer.render(mainView)`.
      */
     fun updateAndRenderIfActive(
         renderer: Renderer,
@@ -157,7 +214,8 @@ class PlanarWaterReflectionController(
         worldManager: WorldChunkManager,
         materialFactory: MaterialFactory,
         settingsManager: GraphicsSettingsManager,
-        elapsedTimeSec: Float
+        elapsedTimeSec: Float,
+        flashlightOn: Boolean = true
     ) {
         if (isDestroyed) {
             isPassActiveThisFrame = false
@@ -175,23 +233,45 @@ class PlanarWaterReflectionController(
                 presetName = presetName,
                 userMode = userMode,
                 rtAvailable = isRenderTargetAvailable,
-                reflectionTex = fallbackTexture
+                reflectionTex = fallbackTexture,
+                refractionTex = fallbackTexture,
+                refractionReady = false
             )
             syncLiveWaterMaterials(worldManager, materialFactory, tier)
             return
         }
 
         val rtReady = ensureSizedForViewport(viewportWidth, viewportHeight)
+        val hasDualTargets = rtReady && activeBundle != null && activeRefractionBundle != null
         val (hasFlooded, nearestDist) = findNearestFloodedChunkDistance(
             worldManager = worldManager,
             playerWorldX = playerController.worldX,
             playerWorldZ = playerController.worldZ
         )
+        val inFloodedZone = hasFlooded && nearestDist <= 0.1 && !worldManager.isTransitMode
+
+        val dt = if (lastElapsedTimeSec.isNaN()) {
+            0.016f
+        } else {
+            (elapsedTimeSec - lastElapsedTimeSec).coerceIn(0f, 0.25f)
+        }
+        lastElapsedTimeSec = elapsedTimeSec
+        val rawVx = if (lastPlayerX.isNaN() || dt <= 1e-4f) 0f else ((playerController.worldX - lastPlayerX) / dt).toFloat()
+        val rawVz = if (lastPlayerZ.isNaN() || dt <= 1e-4f) 0f else ((playerController.worldZ - lastPlayerZ) / dt).toFloat()
+        lastPlayerX = playerController.worldX
+        lastPlayerZ = playerController.worldZ
+        val (wakeVx, wakeVz) = PlanarWaterMath.clampWakeVelocity(rawVx, rawVz)
+        footstepRipples.tickAndMaybeSpawn(
+            dt = dt,
+            playerWorldX = playerController.worldX,
+            playerWorldZ = playerController.worldZ,
+            inFloodedZone = inFloodedZone
+        )
 
         val effectiveTier = PlanarWaterMath.resolveEffectiveWaterTier(
             presetName = presetName,
             userMode = userMode,
-            renderTargetAvailable = rtReady && activeBundle != null
+            renderTargetAvailable = hasDualTargets
         )
         lastEffectiveTier = effectiveTier
         val eyeOffsetY = (playerController.eyeHeightOffset + playerController.cameraShakeY).toDouble()
@@ -199,7 +279,7 @@ class PlanarWaterReflectionController(
         val shouldRun = PlanarWaterMath.shouldRenderPlanarPass(
             presetName = presetName,
             userMode = userMode,
-            renderTargetAvailable = rtReady && activeBundle != null,
+            renderTargetAvailable = hasDualTargets,
             isTransitMode = worldManager.isTransitMode,
             hasLoadedFloodedChunk = hasFlooded,
             nearestFloodedDistM = nearestDist,
@@ -209,21 +289,40 @@ class PlanarWaterReflectionController(
         materialFactory.setUltraPlanarWaterState(
             presetName = presetName,
             userMode = userMode,
-            rtAvailable = rtReady && activeBundle != null,
-            reflectionTex = activeColorTexture
+            rtAvailable = hasDualTargets,
+            reflectionTex = activeColorTexture,
+            refractionTex = activeRefractionTexture,
+            refractionReady = activeRefractionBundle != null && shouldRun
         )
         syncLiveWaterMaterials(worldManager, materialFactory, effectiveTier)
+
+        playerController.getForwardDirection(fwdScratch)
+        val fx = fwdScratch[0].toDouble()
+        val fy = fwdScratch[1].toDouble()
+        val fz = fwdScratch[2].toDouble()
+
         val dryNeighborBoxes = findNearestDryBorderBoxes(
             worldManager = worldManager,
             playerWorldX = playerController.worldX,
             playerWorldZ = playerController.worldZ
         )
+        val aspect = viewportWidth.toFloat() / viewportHeight.coerceAtLeast(1).toFloat()
         materialFactory.updateUltraWaterCameraAndTime(
             timeSec = elapsedTimeSec,
             camWorldX = playerController.worldX,
             camWorldY = playerController.worldY,
             camWorldZ = playerController.worldZ,
-            dryNeighborBoxes = dryNeighborBoxes
+            dryNeighborBoxes = dryNeighborBoxes,
+            refractionReady = activeRefractionBundle != null && shouldRun,
+            flashlightOn = flashlightOn,
+            inFloodedZone = inFloodedZone,
+            playerVelX = wakeVx,
+            playerVelZ = wakeVz,
+            flashDirX = fwdScratch[0],
+            flashDirY = fwdScratch[1],
+            flashDirZ = fwdScratch[2],
+            viewportAspect = aspect,
+            stepRipples = footstepRipples.snapshot()
         )
 
         if (!shouldRun) {
@@ -231,11 +330,6 @@ class PlanarWaterReflectionController(
             return
         }
 
-        // Compute mirrored camera pose from the ACTUAL rendered eye (including eyeHeightOffset + shake).
-        playerController.getForwardDirection(fwdScratch)
-        val fx = fwdScratch[0].toDouble()
-        val fy = fwdScratch[1].toDouble()
-        val fz = fwdScratch[2].toDouble()
         // right = normalize(fwd x (0, 1, 0)) = normalize(-fz, 0, fx)
         val rLen = hypot(-fz, fx).coerceAtLeast(1e-6)
         val rx = -fz / rLen
@@ -245,6 +339,7 @@ class PlanarWaterReflectionController(
         upScratch[1] = (rz * fx - rx * fz).toFloat()
         upScratch[2] = (rx * fy - 0.0 * fx).toFloat()
 
+        // Pass A: Mirrored eye-height planar reflection pass (layer 0x01 only).
         val relPlaneY = PlanarWaterMath.WATER_PLANE_Y_M - playerController.worldY
         val mirrored = PlanarWaterMath.computeMirroredCamera(
             eyeX = playerController.cameraShakeX.toDouble(),
@@ -264,6 +359,15 @@ class PlanarWaterReflectionController(
             mirrored.upX, mirrored.upY, mirrored.upZ
         )
         renderer.render(reflectionView)
+
+        // Pass B: Normal-eye underwater refraction pass (layers 0x01 | 0x04, excludes water 0x02).
+        val eyeX = playerController.cameraShakeX.toDouble()
+        refractionCamera.lookAt(
+            eyeX, eyeOffsetY, 0.0,
+            eyeX + fx, eyeOffsetY + fy, fz,
+            upScratch[0].toDouble(), upScratch[1].toDouble(), upScratch[2].toDouble()
+        )
+        renderer.render(refractionView)
         isPassActiveThisFrame = true
     }
 
@@ -371,21 +475,37 @@ class PlanarWaterReflectionController(
         return candidates.take(PlanarWaterMath.MAX_DRY_BORDER_BOXES).map { it.second }
     }
 
-    private fun buildTargetBundle(width: Int, height: Int): OwnedTargetBundle {
-        val colorFormat = if (Texture.isTextureFormatSupported(engine, Texture.InternalFormat.RGBA8)) {
-            Texture.InternalFormat.RGBA8
-        } else {
-            error("RGBA8 not supported for planar reflection color attachment")
+    private fun resolveSupportedHdrFormat(): HdrTargetFormat {
+        for (candidate in PlanarWaterMath.HDR_FORMAT_PRIORITY) {
+            if (Texture.isTextureFormatSupported(engine, toFilamentFormat(candidate))) {
+                return candidate
+            }
         }
+        return HdrTargetFormat.RGBA8
+    }
+
+    private fun toFilamentFormat(fmt: HdrTargetFormat): Texture.InternalFormat = when (fmt) {
+        HdrTargetFormat.R11F_G11F_B10F -> Texture.InternalFormat.R11F_G11F_B10F
+        HdrTargetFormat.RGBA16F -> Texture.InternalFormat.RGBA16F
+        HdrTargetFormat.RGBA8 -> Texture.InternalFormat.RGBA8
+    }
+
+    private fun buildTargetBundle(
+        width: Int,
+        height: Int,
+        hdrFormat: HdrTargetFormat,
+        namePrefix: String
+    ): OwnedTargetBundle {
+        val colorFormat = toFilamentFormat(hdrFormat)
         val depthFormat = when {
             Texture.isTextureFormatSupported(engine, Texture.InternalFormat.DEPTH24) ->
                 Texture.InternalFormat.DEPTH24
             Texture.isTextureFormatSupported(engine, Texture.InternalFormat.DEPTH16) ->
                 Texture.InternalFormat.DEPTH16
-            else -> error("No supported depth format for planar reflection target")
+            else -> error("No supported depth format for $namePrefix target")
         }
         val colorTex = Texture.Builder()
-            .name("planar_water_refl_color")
+            .name("${namePrefix}_color")
             .width(width)
             .height(height)
             .levels(1)
@@ -395,7 +515,7 @@ class PlanarWaterReflectionController(
             .build(engine)
         val depthTex = try {
             Texture.Builder()
-                .name("planar_water_refl_depth")
+                .name("${namePrefix}_depth")
                 .width(width)
                 .height(height)
                 .levels(1)
@@ -417,8 +537,8 @@ class PlanarWaterReflectionController(
             engine.destroyTexture(colorTex)
             throw err
         }
-        Log.i(TAG, "Created planar reflection RenderTarget ${width}x${height} color=$colorFormat depth=$depthFormat")
-        return OwnedTargetBundle(rt, colorTex, depthTex, width, height)
+        Log.i(TAG, "Created $namePrefix RT ${width}x${height} color=$colorFormat depth=$depthFormat")
+        return OwnedTargetBundle(rt, colorTex, depthTex, width, height, hdrFormat)
     }
 
     private fun createFallbackSlateTexture(): Texture {
@@ -448,18 +568,24 @@ class PlanarWaterReflectionController(
         if (reflectionView.renderTarget === bundle.renderTarget) {
             reflectionView.renderTarget = null
         }
+        if (refractionView.renderTarget === bundle.renderTarget) {
+            refractionView.renderTarget = null
+        }
         runCatching { engine.destroyRenderTarget(bundle.renderTarget) }
         runCatching { engine.destroyTexture(bundle.depthTexture) }
         runCatching { engine.destroyTexture(bundle.colorTexture) }
     }
 
-    /** Detaches Scene/Camera/RenderTarget from reflectionView before Material/Scene teardown. */
+    /** Detaches Scene/Camera/RenderTarget from both offscreen views before Material/Scene teardown. */
     fun detachViewAndTargets() {
         if (isDestroyed) return
         isPassActiveThisFrame = false
         runCatching { reflectionView.renderTarget = null }
         runCatching { reflectionView.scene = null }
         runCatching { reflectionView.camera = null }
+        runCatching { refractionView.renderTarget = null }
+        runCatching { refractionView.scene = null }
+        runCatching { refractionView.camera = null }
     }
 
     fun destroy() {
@@ -467,19 +593,30 @@ class PlanarWaterReflectionController(
         isDestroyed = true
         isPassActiveThisFrame = false
         visibleWaterEntityCount = 0
+        footstepRipples.clear()
         runCatching { reflectionView.renderTarget = null }
         runCatching { reflectionView.scene = null }
         runCatching { reflectionView.camera = null }
+        runCatching { refractionView.renderTarget = null }
+        runCatching { refractionView.scene = null }
+        runCatching { refractionView.camera = null }
         retiredTargets.drainAll { bundle -> destroyBundle(bundle) }
         activeBundle?.let {
             destroyBundle(it)
             activeBundle = null
+        }
+        activeRefractionBundle?.let {
+            destroyBundle(it)
+            activeRefractionBundle = null
         }
         retiredTargets.reset()
         runCatching { engine.destroyTexture(fallbackTexture) }
         runCatching { engine.destroyView(reflectionView) }
         runCatching { engine.destroyCameraComponent(reflectionCameraEntity) }
         runCatching { EntityManager.get().destroy(reflectionCameraEntity) }
+        runCatching { engine.destroyView(refractionView) }
+        runCatching { engine.destroyCameraComponent(refractionCameraEntity) }
+        runCatching { EntityManager.get().destroy(refractionCameraEntity) }
     }
 
     companion object {
