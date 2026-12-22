@@ -1,16 +1,17 @@
 package com.example.graphics
 
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.sin
-import kotlin.math.cos
 import kotlin.math.sqrt
 
 /**
- * Pure-Kotlin math, sizing, culling, preset-isolation, liquid optics, and capillary wetness policy
+ * Pure-Kotlin math, sizing, culling, preset-isolation, UE2 analytical basin depth,
+ * dispersive wave-packet ripples, liquid optics, and capillary wetness policy
  * for ULTRA-tier planar reflection water (zero android.* / Filament imports).
  */
 enum class UltraWaterMode(val label: String) {
@@ -55,6 +56,22 @@ data class RelativeBox2D(
     }
 }
 
+/**
+ * Camera-relative stair portal anchor passed to `UltraWaterShader` (`portal0..3`)
+ * so analytical basin depth tracks exact `-0.60 m` / `-0.80 m` / `-1.00 m` steps.
+ */
+data class PortalUniformData(
+    val relX: Float,
+    val relZ: Float,
+    val dirX: Float,
+    val dirZ: Float
+) {
+    companion object {
+        /** Sentinel placed 10 km away so unused portal slots always report deep basin floor. */
+        val INACTIVE = PortalUniformData(10_000f, 10_000f, 0f, 1f)
+    }
+}
+
 data class DripRingSample(
     val slopeX: Float,
     val slopeY: Float,
@@ -77,7 +94,8 @@ data class FootstepRipple(
     val worldX: Double,
     val worldZ: Double,
     val ageSec: Float,
-    val strength: Float
+    val strength: Float,
+    val depthM: Float = PlanarWaterMath.BASIN_MAX_DEPTH_M
 )
 
 data class Shoreline3Zone(
@@ -89,6 +107,7 @@ data class Shoreline3Zone(
 /**
  * Bounded pure-Kotlin ring buffer tracking up to [MAX_SLOTS] active footstep water ripples.
  * Zero ripples spawn outside flooded zones; expired impacts (> [LIFETIME_SEC]) are culled cleanly.
+ * Amplitude scales with physical [depthM] (`0.42 m` deep wade > `0.22 m` step > `0.02 m` lip).
  */
 class FootstepRippleRingBuffer(
     private val maxSlots: Int = MAX_SLOTS,
@@ -104,7 +123,8 @@ class FootstepRippleRingBuffer(
         playerWorldX: Double,
         playerWorldZ: Double,
         inFloodedZone: Boolean,
-        strideDistM: Double = DEFAULT_STRIDE_M
+        strideDistM: Double = DEFAULT_STRIDE_M,
+        waterDepthM: Float = PlanarWaterMath.BASIN_MAX_DEPTH_M
     ) {
         val safeDt = dt.coerceIn(0f, 0.25f)
         if (slots.isNotEmpty()) {
@@ -134,17 +154,39 @@ class FootstepRippleRingBuffer(
         stepAccumDistM += moveDist
         if (stepAccumDistM >= strideDistM) {
             stepAccumDistM %= strideDistM
-            val strength = (0.65f + (moveDist / safeDt.coerceAtLeast(1e-3f)).toFloat() * 0.10f).coerceIn(0.65f, 1.15f)
-            spawn(playerWorldX, playerWorldZ, strength, inFloodedZone = true)
+            val speedBonus = (moveDist / safeDt.coerceAtLeast(1e-3f)).toFloat() * 0.10f
+            val baseStrength = (0.65f + speedBonus).coerceIn(0.65f, 1.15f)
+            val depthScale = PlanarWaterMath.depthSplashMultiplier(waterDepthM)
+            spawn(
+                worldX = playerWorldX,
+                worldZ = playerWorldZ,
+                strength = baseStrength * depthScale,
+                inFloodedZone = true,
+                depthM = waterDepthM
+            )
         }
     }
 
-    fun spawn(worldX: Double, worldZ: Double, strength: Float = 1.0f, inFloodedZone: Boolean = true): Boolean {
+    fun spawn(
+        worldX: Double,
+        worldZ: Double,
+        strength: Float = 1.0f,
+        inFloodedZone: Boolean = true,
+        depthM: Float = PlanarWaterMath.BASIN_MAX_DEPTH_M
+    ): Boolean {
         if (!inFloodedZone) return false
         while (slots.size >= maxSlots) {
             slots.removeFirst()
         }
-        slots.addLast(FootstepRipple(worldX, worldZ, 0f, strength.coerceIn(0.1f, 1.5f)))
+        slots.addLast(
+            FootstepRipple(
+                worldX = worldX,
+                worldZ = worldZ,
+                ageSec = 0f,
+                strength = strength.coerceIn(0.08f, 1.5f),
+                depthM = depthM.coerceIn(0f, 1.5f)
+            )
+        )
         return true
     }
 
@@ -171,6 +213,13 @@ object PlanarWaterMath {
     /** Exact top Y of recessed flooded basin water slabs (-0.58 m over -1.00 m floor => 0.42 m depth). */
     const val WATER_PLANE_Y_M = com.example.world.FloodedBasinLayout.WATER_SURFACE_Y.toDouble()
 
+    /** Physical basin column depths matching FloodedBasinLayout 5-step stairs. */
+    const val SUBMERGED_STEP_2_DEPTH_M = 0.02f // -0.60 m tread beneath -0.58 m waterline
+    const val SUBMERGED_STEP_3_DEPTH_M = 0.22f // -0.80 m tread beneath -0.58 m waterline
+    const val BASIN_MAX_DEPTH_M = 0.42f        // -1.00 m basin floor beneath -0.58 m waterline
+    const val MAX_PORTAL_UNIFORMS = 4
+    const val DEPTH_MODE_ANALYTICAL = "ANA"
+
     /** Filament RenderableManager layer bits: bit 0 = world/characters, bit 1 = water, bit 2 = flooded floor slab. */
     const val WORLD_LAYER_BIT = 0x01
     const val WATER_LAYER_BIT = 0x02
@@ -195,7 +244,8 @@ object PlanarWaterMath {
     const val REFLECTION_UV_MIN = 0.002f
     const val REFLECTION_UV_MAX = 0.998f
 
-    /** Half-resolution safety caps so tablet/high-DPI screens never blow VRAM budgets. */
+    /** Reflection RT scale (0.58x for crisp mirrored stairs/walls/tubes) & safety caps. */
+    const val REFLECTION_RT_SCALE = 0.58f
     const val MAX_REFLECTION_WIDTH = 1280
     const val MAX_REFLECTION_HEIGHT = 720
     const val MIN_REFLECTION_DIM = 16
@@ -211,12 +261,16 @@ object PlanarWaterMath {
     const val WET_WALL_BAND_HEIGHT_M = 0.30f
     const val WET_WALL_BAND_MAX_HEIGHT_M = 0.36f
     const val WET_WALL_ALBEDO_FACTOR = 0.52f
-    const val WET_WALL_ROUGHNESS = 0.22f
+    const val WET_WALL_ROUGHNESS = 0.18f
 
     /** Schlick Fresnel dielectric base reflectance for water (IOR ~ 1.333 => F0 ~ 0.02). */
     const val WATER_FRESNEL_F0 = 0.02f
 
-    /** UNI 5C-WATER-LIQUID tuning constants shared between GLSL shader & JVM tests. */
+    /** UE2 restrained thin-film petrol sheen max gain (~46% lower than 0.024 in 96458.jpg). */
+    const val OIL_SHEEN_MAX_GAIN = 0.013f
+    const val PRIOR_OIL_SHEEN_GAIN = 0.024f
+
+    /** UNI 5C-WATER-LIQUID / UE2 tuning constants shared between GLSL shader & JVM tests. */
     const val REFLECTION_TAP_COUNT = 5
     const val REFLECTION_DISTORTION_NEAR = 0.28f
     const val REFLECTION_DISTORTION_FAR = 0.14f
@@ -249,11 +303,108 @@ object PlanarWaterMath {
         else -> EffectiveWaterTier.STANDARD_TRANSPARENT
     }
 
+    /** Computes half-res RT dimensions (used by refraction RT & legacy callers). */
     fun computeHalfResSize(viewWidth: Int, viewHeight: Int): ReflectionTargetSize {
         if (viewWidth <= 0 || viewHeight <= 0) return ReflectionTargetSize(0, 0)
         val w = (viewWidth / 2).coerceIn(MIN_REFLECTION_DIM, MAX_REFLECTION_WIDTH)
         val h = (viewHeight / 2).coerceIn(MIN_REFLECTION_DIM, MAX_REFLECTION_HEIGHT)
         return ReflectionTargetSize(w, h)
+    }
+
+    /** Computes 0.58x reflection RT dimensions for sharper mirrored stairs/walls/tubes, clamped safely. */
+    fun computeReflectionSize(
+        viewWidth: Int,
+        viewHeight: Int,
+        scale: Float = REFLECTION_RT_SCALE
+    ): ReflectionTargetSize {
+        if (viewWidth <= 0 || viewHeight <= 0) return ReflectionTargetSize(0, 0)
+        val s = scale.coerceIn(0.50f, 0.65f)
+        val w = (viewWidth * s).toInt().coerceIn(MIN_REFLECTION_DIM, MAX_REFLECTION_WIDTH)
+        val h = (viewHeight * s).toInt().coerceIn(MIN_REFLECTION_DIM, MAX_REFLECTION_HEIGHT)
+        return ReflectionTargetSize(w, h)
+    }
+
+    /**
+     * Exact stair-aware analytical basin column depth matching `FloodedBasinLayout`:
+     * - `0.60..0.90 m` into portal: step 2 lip (`0.02 m` beneath `-0.58 m`)
+     * - `0.90..1.20 m` into portal: step 3 tread (`0.22 m` beneath `-0.58 m`)
+     * - `>= 1.20 m` or far from portals: basin floor (`0.42 m` beneath `-0.58 m`)
+     */
+    fun evaluateAnalyticalBasinDepthM(
+        relX: Float,
+        relZ: Float,
+        portals: List<PortalUniformData>,
+        halfWidthM: Float = 2.55f
+    ): Float {
+        var bestDepth = BASIN_MAX_DEPTH_M
+        for (p in portals) {
+            val dx = relX - p.relX
+            val dz = relZ - p.relZ
+            val along = dx * p.dirX + dz * p.dirZ
+            val across = abs(dx * (-p.dirZ) + dz * p.dirX)
+            if (across > halfWidthM || along < -0.25f || along > 1.35f) continue
+            val stepBlend1 = smoothstep(0.87f, 0.93f, along)
+            val stepBlend2 = smoothstep(1.17f, 1.23f, along)
+            var d = SUBMERGED_STEP_2_DEPTH_M + (SUBMERGED_STEP_3_DEPTH_M - SUBMERGED_STEP_2_DEPTH_M) * stepBlend1
+            d += (BASIN_MAX_DEPTH_M - SUBMERGED_STEP_3_DEPTH_M) * stepBlend2
+            if (along < 0.60f) {
+                d = 0.01f
+            }
+            if (d < bestDepth) bestDepth = d
+        }
+        return bestDepth.coerceIn(0.01f, BASIN_MAX_DEPTH_M)
+    }
+
+    /** View-angle Snell optical path length through the water column, safely clamped. */
+    fun computeSnellOpticalPathLength(verticalDepthM: Float, absViewDirY: Float): Float {
+        val safeDepth = verticalDepthM.coerceAtLeast(0f)
+        val safeCos = absViewDirY.coerceIn(0.18f, 1.0f)
+        return (safeDepth / safeCos).coerceIn(0f, 2.5f)
+    }
+
+    /**
+     * UE5-style above-water refraction mask weight `[0..1]`: drops to `0` near dry upper
+     * steps, screen edges, or sharp silhouette luminance jumps so walls never smear underwater.
+     */
+    fun computeAboveWaterRefractionBlend(
+        refrLuma: Float,
+        dryLuma: Float,
+        depthM: Float,
+        edgeSafe01: Float
+    ): Float {
+        val lumaJump = abs(refrLuma - dryLuma)
+        val jumpMask = 1f - smoothstep(0.06f, 0.22f, lumaJump)
+        val lipMask = smoothstep(0.015f, 0.075f, depthM)
+        return (jumpMask * lipMask * edgeSafe01.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+    }
+
+    /** Scales footstep splash amplitude by physical water depth (`0.42 m` wade > `0.22 m` > `0.02 m`). */
+    fun depthSplashMultiplier(waterDepthM: Float): Float {
+        val d = waterDepthM.coerceAtLeast(0f)
+        if (d <= 0.005f) return 0f
+        return (0.28f + 0.72f * (d / BASIN_MAX_DEPTH_M).coerceIn(0f, 1f)).coerceIn(0.28f, 1.0f)
+    }
+
+    /**
+     * Evaluates a dispersive footstep wave packet (longer faster leading crest + tighter trailing ripples).
+     */
+    fun evaluateDispersiveStepPacket(
+        distM: Float,
+        ageSec: Float,
+        strength: Float,
+        depthM: Float = BASIN_MAX_DEPTH_M
+    ): Float {
+        if (strength <= 0.001f || ageSec < 0f || ageSec > FootstepRippleRingBuffer.LIFETIME_SEC) return 0f
+        val r = distM.coerceAtLeast(0f)
+        val front = 0.14f + ageSec * 1.02f
+        val behind = front - r // > 0 inside trailing packet behind wave front
+        if (behind < -0.25f || behind > 1.35f) return 0f
+        val life = smoothstep(0f, 0.05f, ageSec) * smoothstep(FootstepRippleRingBuffer.LIFETIME_SEC, 0.28f, ageSec)
+        val env = exp(-behind * behind * 4.8f - max(behind, 0f) * 1.8f) * life / (1f + r * 0.55f)
+        val leadWeight = smoothstep(-0.22f, 0.08f, behind)
+        val phase = behind * (18f + 14f * max(behind, 0f))
+        val depthGain = depthSplashMultiplier(depthM)
+        return sin(phase) * env * leadWeight * strength * depthGain * 0.19f
     }
 
     fun clampReflectionUvComponent(v: Float): Float =
@@ -503,9 +654,7 @@ object PlanarWaterMath {
         WET_WALL_BAND_MIN_HEIGHT_M +
             (WET_WALL_BAND_MAX_HEIGHT_M - WET_WALL_BAND_MIN_HEIGHT_M) * noise01.coerceIn(0f, 1f)
 
-    /**
-     * Smooth capillary darkening factor (`1.0` at waterline, fading smoothly to `0.0` at [bandHeightM]).
-     */
+    /** Smooth capillary darkening factor (`1.0` at waterline, fading smoothly to `0.0` at [bandHeightM]). */
     fun wetWallFactor(
         heightAboveWaterM: Float,
         bandHeightM: Float = WET_WALL_BAND_HEIGHT_M
@@ -604,7 +753,8 @@ object PlanarWaterMath {
         fallbackReason: String?,
         refractionRtLabel: String? = null,
         hdrFormatLabel: String = HdrTargetFormat.R11F_G11F_B10F.shortLabel,
-        activeStepRipples: Int = 0
+        activeStepRipples: Int = 0,
+        depthModeLabel: String? = null
     ): String {
         val state = if (visibleWaterEntities > 0) "ON(n=$visibleWaterEntities)" else "OFF(n=0)"
         return when {
@@ -613,9 +763,15 @@ object PlanarWaterMath {
             fallbackReason != null -> "WTR: $state FALLBACK: $fallbackReason"
             effectiveTier == EffectiveWaterTier.ULTRA_PLANAR -> {
                 val refPart = if (refractionRtLabel != null) " REF=$refractionRtLabel" else ""
-                val modePart = if (refractionRtLabel != null) "PLANAR+REFR $hdrFormatLabel" else "PLANAR"
+                val modePart = when {
+                    depthModeLabel != null && refractionRtLabel != null ->
+                        "UE2 PLANAR+REFR DEPTH=$depthModeLabel $hdrFormatLabel"
+                    refractionRtLabel != null -> "PLANAR+REFR $hdrFormatLabel"
+                    else -> "PLANAR"
+                }
                 val stepsPart = if (refractionRtLabel != null) " STEPS=$activeStepRipples" else ""
-                "WTR: $state $modePart ${REFLECTION_TAP_COUNT}-TAP RT=$rtLabel$refPart$stepsPart ${if (passActive) "OK" else "IDLE"}"
+                val tapPart = if (depthModeLabel != null) "" else " ${REFLECTION_TAP_COUNT}-TAP"
+                "WTR: $state $modePart$tapPart RT=$rtLabel$refPart$stepsPart ${if (passActive) "OK" else "IDLE"}"
             }
             effectiveTier == EffectiveWaterTier.LOW_OPAQUE -> "WTR: $state LOW_OPAQUE"
             else -> "WTR: $state STD"

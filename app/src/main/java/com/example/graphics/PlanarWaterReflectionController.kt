@@ -19,12 +19,13 @@ import java.nio.ByteBuffer
 import kotlin.math.hypot
 
 /**
- * Manages the ULTRA-only dual half-resolution linear HDR water render passes:
- *  - Pass A (`reflectionView`): mirrored eye-height planar reflection (layer 0x01 only).
- *  - Pass B (`refractionView`): underwater refraction (layers 0x01 | 0x04, excludes water 0x02).
- * Both render un-tonemapped linear HDR (`postProcessingEnabled=false`) into `R11F_G11F_B10F`
- * (falling back to `RGBA16F`, then `RGBA8`) so the main View tonemaps exactly ONCE.
- * Also tracks player world XZ velocity & footstep impacts into a bounded 6-slot ring buffer.
+ * Manages the ULTRA-only dual linear HDR water render passes:
+ *  - Pass A (`reflectionView`): 0.58x mirrored eye-height planar reflection (layer 0x01 only).
+ *  - Pass B (`refractionView`): 0.50x underwater refraction (layers 0x01 | 0x04, excludes water 0x02).
+ * Both render un-tonemapped linear HDR (`postProcessingEnabled=false`, fog disabled to avoid
+ * double-fogging against mainView) into `R11F_G11F_B10F` (falling back to `RGBA16F`, then `RGBA8`)
+ * so the main View fogs and tonemaps exactly ONCE.
+ * Also tracks player world XZ velocity, depth-scaled footstep impacts, and nearest stair portals.
  */
 class PlanarWaterReflectionController(
     private val engine: Engine,
@@ -62,6 +63,13 @@ class PlanarWaterReflectionController(
 
     private val fwdScratch = FloatArray(3)
     private val upScratch = FloatArray(3)
+    private val cachedPortalAnchors = HashMap<
+        com.example.world.ChunkCoord,
+        Pair<com.example.world.ChunkLayout, List<com.example.world.FloodedBasinLayout.StairPortalAnchor>>
+    >()
+    private val portalUniformScratch = ArrayList<PortalUniformData>(PlanarWaterMath.MAX_PORTAL_UNIFORMS)
+    private val portalDistScratch = ArrayList<Pair<Float, com.example.world.FloodedBasinLayout.StairPortalAnchor>>(16)
+    private var passRetryCooldownFrames: Int = 0
     private var isDestroyed: Boolean = false
     private var lastEffectiveTier: EffectiveWaterTier = EffectiveWaterTier.STANDARD_TRANSPARENT
 
@@ -105,7 +113,8 @@ class PlanarWaterReflectionController(
         fallbackReason = fallbackReason,
         refractionRtLabel = refractionSizeLabel,
         hdrFormatLabel = selectedHdrFormat.shortLabel,
-        activeStepRipples = footstepRipples.activeCount()
+        activeStepRipples = footstepRipples.activeCount(),
+        depthModeLabel = PlanarWaterMath.DEPTH_MODE_ANALYTICAL
     )
 
     init {
@@ -139,70 +148,88 @@ class PlanarWaterReflectionController(
         view.dithering = View.Dithering.NONE
         view.ambientOcclusionOptions = View.AmbientOcclusionOptions().apply { enabled = false }
         view.bloomOptions = View.BloomOptions().apply { enabled = false }
-        view.fogOptions = View.FogOptions().apply {
-            enabled = true
-            distance = 7.5f
-            density = 0.032f
-            cutOffDistance = 90.0f
-            fogColorFromIbl = false
-            color = floatArrayOf(0.011f, 0.015f, 0.018f)
-        }
+        // Disable fog on offscreen passes: mainView applies FogOptions once over opaque water output.
+        view.fogOptions = View.FogOptions().apply { enabled = false }
         camera.setExposure(16.0f, 1.0f / 125.0f, 100.0f)
     }
 
     fun toggleMode(): UltraWaterMode {
         userMode = if (userMode == UltraWaterMode.PLANAR) UltraWaterMode.STD else UltraWaterMode.PLANAR
+        if (userMode == UltraWaterMode.PLANAR) {
+            passRetryCooldownFrames = 0
+            isRenderTargetAvailable = true
+            fallbackReason = null
+        }
         return userMode
     }
 
     fun setMode(mode: UltraWaterMode) {
         userMode = mode
+        if (mode == UltraWaterMode.PLANAR) {
+            passRetryCooldownFrames = 0
+            isRenderTargetAvailable = true
+            fallbackReason = null
+        }
     }
 
     fun ensureSizedForViewport(mainWidth: Int, mainHeight: Int): Boolean {
         if (isDestroyed) return false
-        val desired = PlanarWaterMath.computeHalfResSize(mainWidth, mainHeight)
-        if (!desired.isValid) return false
-        val reflOk = activeBundle?.let { it.width == desired.width && it.height == desired.height } == true
-        val refrOk = activeRefractionBundle?.let { it.width == desired.width && it.height == desired.height } == true
-        if (reflOk && refrOk) return true
+        val desiredRefl = PlanarWaterMath.computeReflectionSize(mainWidth, mainHeight)
+        val desiredRefr = PlanarWaterMath.computeHalfResSize(mainWidth, mainHeight)
+        if (!desiredRefl.isValid || !desiredRefr.isValid) return false
+        val reflOk = activeBundle?.let { it.width == desiredRefl.width && it.height == desiredRefl.height } == true
+        val refrOk = activeRefractionBundle?.let { it.width == desiredRefr.width && it.height == desiredRefr.height } == true
+        if (reflOk && refrOk) {
+            if (!isRenderTargetAvailable && passRetryCooldownFrames > 0) {
+                passRetryCooldownFrames--
+                return false
+            }
+            if (!isRenderTargetAvailable) {
+                isRenderTargetAvailable = true
+            }
+            return true
+        }
 
         val hdrFormat = resolveSupportedHdrFormat()
         selectedHdrFormat = hdrFormat
-        val aspect = desired.width.toDouble() / desired.height.coerceAtLeast(1).toDouble()
 
         if (!reflOk) {
+            val reflAspect = desiredRefl.width.toDouble() / desiredRefl.height.coerceAtLeast(1).toDouble()
             val created = runCatching {
-                buildTargetBundle(desired.width, desired.height, hdrFormat, "planar_water_refl")
+                buildTargetBundle(desiredRefl.width, desiredRefl.height, hdrFormat, "planar_water_refl")
             }.getOrElse { err ->
                 Log.w(TAG, "Planar reflection RT unavailable (${err.message}); falling back to STD water")
                 isRenderTargetAvailable = false
-                fallbackReason = err.message ?: "REFL_RT_FAILED"
+                passRetryCooldownFrames = PASS_RETRY_COOLDOWN_FRAMES
+                fallbackReason = "REFL_RT_FAILED: ${PlanarWaterMath.sanitizeFallbackReason(err.message ?: err.javaClass.simpleName)}"
                 return false
             }
             reflectionView.renderTarget = created.renderTarget
             reflectionView.viewport = Viewport(0, 0, created.width, created.height)
-            reflectionCamera.setProjection(68.0, aspect, 0.08, 200.0, Camera.Fov.VERTICAL)
+            reflectionCamera.setProjection(68.0, reflAspect, 0.08, 200.0, Camera.Fov.VERTICAL)
             activeBundle?.let { retiredTargets.enqueue(it) }
             activeBundle = created
         }
 
         if (!refrOk) {
+            val refrAspect = desiredRefr.width.toDouble() / desiredRefr.height.coerceAtLeast(1).toDouble()
             val createdRefr = runCatching {
-                buildTargetBundle(desired.width, desired.height, hdrFormat, "planar_water_refr")
+                buildTargetBundle(desiredRefr.width, desiredRefr.height, hdrFormat, "planar_water_refr")
             }.getOrElse { err ->
                 Log.w(TAG, "Underwater refraction RT unavailable (${err.message}); falling back to STD water")
                 isRenderTargetAvailable = false
-                fallbackReason = err.message ?: "REFR_RT_FAILED"
+                passRetryCooldownFrames = PASS_RETRY_COOLDOWN_FRAMES
+                fallbackReason = "REFR_RT_FAILED: ${PlanarWaterMath.sanitizeFallbackReason(err.message ?: err.javaClass.simpleName)}"
                 return false
             }
             refractionView.renderTarget = createdRefr.renderTarget
             refractionView.viewport = Viewport(0, 0, createdRefr.width, createdRefr.height)
-            refractionCamera.setProjection(68.0, aspect, 0.08, 200.0, Camera.Fov.VERTICAL)
+            refractionCamera.setProjection(68.0, refrAspect, 0.08, 200.0, Camera.Fov.VERTICAL)
             activeRefractionBundle?.let { retiredTargets.enqueue(it) }
             activeRefractionBundle = createdRefr
         }
 
+        passRetryCooldownFrames = 0
         isRenderTargetAvailable = true
         fallbackReason = null
         return true
@@ -292,11 +319,13 @@ class PlanarWaterReflectionController(
         lastPlayerX = playerController.worldX
         lastPlayerZ = playerController.worldZ
         val (wakeVx, wakeVz) = PlanarWaterMath.clampWakeVelocity(rawVx, rawVz)
+        val waterDepthM = com.example.world.FloodedBasinLayout.waterDepthAt(playerController.worldY.toFloat())
         footstepRipples.tickAndMaybeSpawn(
             dt = dt,
             playerWorldX = playerController.worldX,
             playerWorldZ = playerController.worldZ,
-            inFloodedZone = inFloodedZone
+            inFloodedZone = inFloodedZone,
+            waterDepthM = waterDepthM
         )
 
         val effectiveTier = PlanarWaterMath.resolveEffectiveWaterTier(
@@ -337,6 +366,11 @@ class PlanarWaterReflectionController(
         // Physical basin walls and recessed stair risers now contain water at y = -0.58 m;
         // disable dry-chunk receding fade boxes so water meets submerged steps cleanly.
         val dryNeighborBoxes: List<RelativeBox2D> = emptyList()
+        val nearestPortals = collectNearestPortalUniforms(
+            worldManager = worldManager,
+            playerWorldX = playerController.worldX,
+            playerWorldZ = playerController.worldZ
+        )
         val aspect = viewportWidth.toFloat() / viewportHeight.coerceAtLeast(1).toFloat()
         materialFactory.updateUltraWaterCameraAndTime(
             timeSec = elapsedTimeSec,
@@ -353,7 +387,8 @@ class PlanarWaterReflectionController(
             flashDirY = fwdScratch[1],
             flashDirZ = fwdScratch[2],
             viewportAspect = aspect,
-            stepRipples = footstepRipples.snapshot()
+            stepRipples = footstepRipples.snapshot(),
+            portals = nearestPortals
         )
 
         if (!shouldRun) {
@@ -400,8 +435,13 @@ class PlanarWaterReflectionController(
                 upScratch[0].toDouble(), upScratch[1].toDouble(), upScratch[2].toDouble()
             )
             renderer.render(refractionView)
+        }.onSuccess {
+            passRetryCooldownFrames = 0
+            isRenderTargetAvailable = true
+            fallbackReason = null
         }.onFailure { err ->
             isRenderTargetAvailable = false
+            passRetryCooldownFrames = PASS_RETRY_COOLDOWN_FRAMES
             fallbackReason = "RT_PASS_FAILED: ${PlanarWaterMath.sanitizeFallbackReason(err.message ?: err.javaClass.simpleName)}"
             Log.e(TAG, "Non-fatal fallback: offscreen water render pass failed", err)
         }.isSuccess
@@ -481,35 +521,64 @@ class PlanarWaterReflectionController(
     }
 
     /**
-     * Collects up to [PlanarWaterMath.MAX_DRY_BORDER_BOXES] nearest dry chunk AABBs relative to
-     * player world XZ so flooded-to-dry chunk borders feather organically in world space.
+     * Collects up to [PlanarWaterMath.MAX_PORTAL_UNIFORMS] nearest dry-to-flooded stair portal
+     * anchors (cached per ChunkLayout) for exact analytical step-depth water optics (`DEPTH=ANA`).
      */
-    private fun findNearestDryBorderBoxes(
+    private fun collectNearestPortalUniforms(
         worldManager: WorldChunkManager,
         playerWorldX: Double,
         playerWorldZ: Double
-    ): List<RelativeBox2D> {
-        val chunkSize = ChunkLayoutGenerator.CHUNK_SIZE
-        val candidates = ArrayList<Pair<Float, RelativeBox2D>>(8)
-        for ((coord, layout) in worldManager.streamer.chunkLayouts) {
-            val regionId = RegionCatalog.regionForChunk(coord.cx, coord.cz).id
-            val isFlooded = regionId == "FLOODED_INFRASTRUCTURE" ||
-                layout.district == DistrictType.FLOODED_MAINTENANCE
-            if (isFlooded) continue
-            val box = RelativeBox2D(
-                minX = (layout.chunkOriginX - playerWorldX).toFloat(),
-                minZ = (layout.chunkOriginZ - playerWorldZ).toFloat(),
-                maxX = (layout.chunkOriginX + chunkSize - playerWorldX).toFloat(),
-                maxZ = (layout.chunkOriginZ + chunkSize - playerWorldZ).toFloat()
+    ): List<PortalUniformData> {
+        val loadedLayouts = worldManager.streamer.chunkLayouts
+        if (cachedPortalAnchors.size > loadedLayouts.size + 4) {
+            cachedPortalAnchors.keys.retainAll(loadedLayouts.keys)
+        }
+        portalDistScratch.clear()
+        for ((coord, layout) in loadedLayouts) {
+            val isFlooded = com.example.world.FloodedBasinLayout.isChunkFlooded(
+                coord.cx, coord.cz, layout.district
             )
-            val dist = PlanarWaterMath.computeDryBorderBoxDist(0f, 0f, box)
-            if (dist <= PlanarWaterMath.MAX_REFLECTION_ACTIVE_DIST_M.toFloat()) {
-                candidates.add(dist to box)
+            if (!isFlooded) continue
+            val cached = cachedPortalAnchors[coord]
+            val anchors = if (cached != null && cached.first === layout) {
+                cached.second
+            } else {
+                com.example.world.FloodedBasinLayout.collectBoundaryStairAnchors(layout).also {
+                    cachedPortalAnchors[coord] = layout to it
+                }
+            }
+            for (i in anchors.indices) {
+                val a = anchors[i]
+                val dist = hypot(a.worldX - playerWorldX, a.worldZ - playerWorldZ).toFloat()
+                if (dist <= PlanarWaterMath.MAX_REFLECTION_ACTIVE_DIST_M.toFloat()) {
+                    portalDistScratch.add(dist to a)
+                }
             }
         }
-        if (candidates.isEmpty()) return emptyList()
-        candidates.sortBy { it.first }
-        return candidates.take(PlanarWaterMath.MAX_DRY_BORDER_BOXES).map { it.second }
+        portalUniformScratch.clear()
+        if (portalDistScratch.isEmpty()) return portalUniformScratch
+        portalDistScratch.sortBy { it.first }
+        val limit = minOf(PlanarWaterMath.MAX_PORTAL_UNIFORMS, portalDistScratch.size)
+        for (i in 0 until limit) {
+            val a = portalDistScratch[i].second
+            val dirX: Float
+            val dirZ: Float
+            when (a.side) {
+                com.example.world.CardinalSide.NORTH -> { dirX = 0f; dirZ = 1f }
+                com.example.world.CardinalSide.SOUTH -> { dirX = 0f; dirZ = -1f }
+                com.example.world.CardinalSide.WEST -> { dirX = 1f; dirZ = 0f }
+                com.example.world.CardinalSide.EAST -> { dirX = -1f; dirZ = 0f }
+            }
+            portalUniformScratch.add(
+                PortalUniformData(
+                    relX = (a.worldX - playerWorldX).toFloat(),
+                    relZ = (a.worldZ - playerWorldZ).toFloat(),
+                    dirX = dirX,
+                    dirZ = dirZ
+                )
+            )
+        }
+        return portalUniformScratch
     }
 
     private fun resolveSupportedHdrFormat(): HdrTargetFormat {
@@ -630,6 +699,9 @@ class PlanarWaterReflectionController(
         isDestroyed = true
         isPassActiveThisFrame = false
         visibleWaterEntityCount = 0
+        cachedPortalAnchors.clear()
+        portalUniformScratch.clear()
+        portalDistScratch.clear()
         footstepRipples.clear()
         runCatching { reflectionView.renderTarget = null }
         runCatching { reflectionView.scene = null }
@@ -658,5 +730,6 @@ class PlanarWaterReflectionController(
 
     companion object {
         private const val TAG = "PlanarWaterRefl"
+        private const val PASS_RETRY_COOLDOWN_FRAMES = 60
     }
 }

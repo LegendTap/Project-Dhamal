@@ -185,7 +185,7 @@ class MaterialFactory(private val engine: Engine) {
                         float bandTop = mix(0.24, 0.36, wickNoise);
                         float wBand = (1.0 - smoothstep(0.0, bandTop, hAbove)) * clamp(materialParams.wetBandStrength, 0.0, 1.0);
                         baseCol *= mix(1.0, 0.52, wBand);
-                        roughVal = mix(roughVal, 0.22, wBand);
+                        roughVal = mix(roughVal, 0.18, wBand);
                         reflVal = mix(reflVal, 0.62, wBand);
                     }
                     material.baseColor = vec4(clamp(baseCol, 0.02, 0.48), 1.0);
@@ -264,7 +264,7 @@ class MaterialFactory(private val engine: Engine) {
                         float bandTop = mix(0.24, 0.36, wickNoise);
                         float wBand = (1.0 - smoothstep(0.0, bandTop, hAbove)) * clamp(materialParams.wetBandStrength, 0.0, 1.0);
                         surface *= mix(1.0, 0.52, wBand);
-                        tileRough = mix(tileRough, 0.22, wBand);
+                        tileRough = mix(tileRough, 0.18, wBand);
                         tileRefl = mix(tileRefl, 0.64, wBand);
                     }
 
@@ -480,7 +480,7 @@ class MaterialFactory(private val engine: Engine) {
                 setParameter("waterLineRelY", -100f)
                 setParameter("camWorldXZ", 0f, 0f)
             }
-        )
+        ).also { floodedWallInstances.add(it) }
         floodedTileWall = registerInstance(
             metroTilesMaterial.createInstance("FloodedTiles").apply {
                 setParameter("tileTint", 0.19f, 0.25f, 0.26f)
@@ -550,6 +550,10 @@ class MaterialFactory(private val engine: Engine) {
                         setParameter(UltraWaterShader.UNIFORM_STEP_RIPPLE_3, 0f, 0f, -1f, 0f)
                         setParameter(UltraWaterShader.UNIFORM_STEP_RIPPLE_4, 0f, 0f, -1f, 0f)
                         setParameter(UltraWaterShader.UNIFORM_STEP_RIPPLE_5, 0f, 0f, -1f, 0f)
+                        setParameter(UltraWaterShader.UNIFORM_PORTAL_0, 10_000f, 10_000f, 0f, 1f)
+                        setParameter(UltraWaterShader.UNIFORM_PORTAL_1, 10_000f, 10_000f, 0f, 1f)
+                        setParameter(UltraWaterShader.UNIFORM_PORTAL_2, 10_000f, 10_000f, 0f, 1f)
+                        setParameter(UltraWaterShader.UNIFORM_PORTAL_3, 10_000f, 10_000f, 0f, 1f)
                     }
                 ).also { waterInstanceVariants[it] = WaterSurfaceVariant.SHALLOW_WATER }
             } catch (t: Throwable) {
@@ -649,7 +653,11 @@ class MaterialFactory(private val engine: Engine) {
                     setParameter("waterLineRelY", -100f)
                     setParameter("camWorldXZ", 0f, 0f)
                 }
-            )
+            ).also {
+                if (profile.waterVariant != null || profile.compatibleDistrict == DistrictType.FLOODED_MAINTENANCE) {
+                    floodedWallInstances.add(it)
+                }
+            }
             val rLight = registerInstance(
                 fluorescentTubeMaterial.createInstance("RegionTube_${profile.regionId}").apply {
                     setParameter("emissiveColor", profile.fixtureR, profile.fixtureG, profile.fixtureB)
@@ -772,7 +780,8 @@ class MaterialFactory(private val engine: Engine) {
         flashDirY: Float = -0.2f,
         flashDirZ: Float = -0.98f,
         viewportAspect: Float = 1.777f,
-        stepRipples: List<FootstepRipple> = emptyList()
+        stepRipples: List<FootstepRipple> = emptyList(),
+        portals: List<PortalUniformData> = emptyList()
     ) {
         val ultraInst = ultraPlanarWaterInstance ?: return
         if (isDestroyed || !ultraPlanarActive) return
@@ -812,6 +821,10 @@ class MaterialFactory(private val engine: Engine) {
             } else {
                 ultraInst.setParameter("stepRipple$slot", 0f, 0f, -1f, 0f)
             }
+        }
+        for (slot in 0 until PlanarWaterMath.MAX_PORTAL_UNIFORMS) {
+            val p = portals.getOrNull(slot) ?: PortalUniformData.INACTIVE
+            ultraInst.setParameter("portal$slot", p.relX, p.relZ, p.dirX, p.dirZ)
         }
         // API-level user world position is relative to playerController.worldY (independent of eyeHeightOffset & reflection camera).
         val waterLineRelY = (PlanarWaterMath.WATER_PLANE_Y_M - camWorldY).toFloat()
@@ -1122,6 +1135,10 @@ class MaterialFactory(private val engine: Engine) {
                         .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_STEP_RIPPLE_3)
                         .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_STEP_RIPPLE_4)
                         .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_STEP_RIPPLE_5)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_PORTAL_0)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_PORTAL_1)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_PORTAL_2)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_PORTAL_3)
                         .material(frag)
                     val pkg = builder.build()
                     check(pkg.isValid) { "Failed to compile $matName" }

@@ -205,7 +205,7 @@ object ChunkGeometryBuilder {
         concreteBatch.addBox(cx, ch + 0.15f, cz, halfSpan * 2f + 0.70f, 0.30f, halfSpan * 2f + 0.70f, 0.28f)
         waterBatch?.addBox(
             cx, FloodedBasinLayout.WATER_SLAB_CENTER_Y, cz,
-            halfSpan * 2f - 0.10f, FloodedBasinLayout.WATER_SLAB_THICKNESS_M, halfSpan * 2f - 0.10f, 0.25f
+            halfSpan * 2f + 0.04f, FloodedBasinLayout.WATER_SLAB_THICKNESS_M, halfSpan * 2f + 0.04f, 0.25f
         )
 
         // Transverse ceiling structural girders + industrial conduits
@@ -412,7 +412,7 @@ object ChunkGeometryBuilder {
         concreteBatch.addBox(localX, h + 0.15f, localZ, halfW * 2f + 0.7f, 0.30f, halfW * 2f + 0.7f, 0.4f)
         waterBatch?.addBox(
             localX, FloodedBasinLayout.WATER_SLAB_CENTER_Y, localZ,
-            halfW * 2f - 0.06f, FloodedBasinLayout.WATER_SLAB_THICKNESS_M, halfW * 2f - 0.06f, 0.35f
+            halfW * 2f + 0.04f, FloodedBasinLayout.WATER_SLAB_THICKNESS_M, halfW * 2f + 0.04f, 0.35f
         )
         lightBatch.addBox(localX, h - 0.05f, localZ, 0.8f, 0.06f, 0.8f, 1.0f)
         lights.add(Triple(chunkOriginX + localX, h - 0.45, chunkOriginZ + localZ))
@@ -521,7 +521,7 @@ object ChunkGeometryBuilder {
             floorBatch.addBox(cx, floorY - 0.15f, cz, bayHalfW * 2f + 0.7f, 0.30f, depth, 0.4f)
             waterBatch?.addBox(
                 cx, FloodedBasinLayout.WATER_SLAB_CENTER_Y, cz,
-                bayHalfW * 2f - 0.1f, FloodedBasinLayout.WATER_SLAB_THICKNESS_M, depth - 0.08f, 0.35f
+                bayHalfW * 2f + 0.04f, FloodedBasinLayout.WATER_SLAB_THICKNESS_M, depth + 0.04f, 0.35f
             )
             concreteBatch.addBox(cx, h - 0.15f, cz, bayHalfW * 2f + 0.7f, 0.30f, depth, 0.4f)
             tileBatch.addBox(cx - bayHalfW - wt * 0.5f, wallMidY, cz, wt, wallH, depth, 0.4f)
@@ -542,7 +542,7 @@ object ChunkGeometryBuilder {
             floorBatch.addBox(cx, floorY - 0.15f, cz, depth, 0.30f, bayHalfW * 2f + 0.7f, 0.4f)
             waterBatch?.addBox(
                 cx, FloodedBasinLayout.WATER_SLAB_CENTER_Y, cz,
-                depth - 0.08f, FloodedBasinLayout.WATER_SLAB_THICKNESS_M, bayHalfW * 2f - 0.1f, 0.35f
+                depth + 0.04f, FloodedBasinLayout.WATER_SLAB_THICKNESS_M, bayHalfW * 2f + 0.04f, 0.35f
             )
             concreteBatch.addBox(cx, h - 0.15f, cz, depth, 0.30f, bayHalfW * 2f + 0.7f, 0.4f)
             tileBatch.addBox(cx, wallMidY, cz - bayHalfW - wt * 0.5f, depth, wallH, wt, 0.4f)
@@ -931,7 +931,7 @@ object ChunkGeometryBuilder {
             concreteBatch.addBox(cx, h + 0.15f, cz, width + wallThick * 2f, 0.30f, length, 0.4f)
             waterBatch?.addBox(
                 cx, FloodedBasinLayout.WATER_SLAB_CENTER_Y, cz,
-                width - 0.06f, FloodedBasinLayout.WATER_SLAB_THICKNESS_M, length, 0.35f
+                width + 0.04f, FloodedBasinLayout.WATER_SLAB_THICKNESS_M, length + 0.02f, 0.35f
             )
             if (!openWest) {
                 tileBatch.addBox(cx - halfW - wallThick * 0.5f, wallMidY, cz, wallThick, wallH, length, 0.4f)
@@ -965,7 +965,7 @@ object ChunkGeometryBuilder {
             concreteBatch.addBox(cx, h + 0.15f, cz, length, 0.30f, width + wallThick * 2f, 0.4f)
             waterBatch?.addBox(
                 cx, FloodedBasinLayout.WATER_SLAB_CENTER_Y, cz,
-                length, FloodedBasinLayout.WATER_SLAB_THICKNESS_M, width - 0.06f, 0.35f
+                length + 0.02f, FloodedBasinLayout.WATER_SLAB_THICKNESS_M, width + 0.04f, 0.35f
             )
             if (!openNorth) {
                 tileBatch.addBox(cx, wallMidY, cz - halfW - wallThick * 0.5f, length, wallH, wallThick, 0.4f)
