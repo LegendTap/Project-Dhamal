@@ -219,10 +219,11 @@ class LightingRig(
             lm.setDirection(flashInst, dx, dy, dz)
 
             var beamIntensity = if (isFlashlightOn) 1_650_000.0f else 0f
-            if (isFlashlightOn && controller.anomalyProximity > 0.25f) {
+            val anomaly = com.example.game.EntityFeatureConfig.effectiveAnomalyProximity(controller.anomalyProximity)
+            if (isFlashlightOn && anomaly > 0.25f) {
                 val glitch = sin(elapsedTime * 47.0f) * sin(elapsedTime * 19.3f)
                 if (glitch > 0.45f) {
-                    beamIntensity *= (1f - controller.anomalyProximity * 0.85f)
+                    beamIntensity *= (1f - anomaly * 0.85f)
                 }
             }
             lm.setIntensity(flashInst, beamIntensity)
@@ -291,7 +292,7 @@ class LightingRig(
 
                 val seed = lightFlickerSeeds[i]
                 val buzz = sin(elapsedTime * 11.0f + seed * 4.0f) * sin(elapsedTime * 37.0f + seed)
-                val anomalyDip = controller.anomalyProximity * 0.65f
+                val anomalyDip = com.example.game.EntityFeatureConfig.effectiveAnomalyProximity(controller.anomalyProximity) * 0.65f
                 val flickerFactor = when {
                     buzz > 0.72f -> 0.25f
                     buzz > 0.52f -> 0.62f
@@ -353,7 +354,7 @@ class LightingRig(
         materialFactory.updateWaterTime(elapsedTime)
 
         // 3. Steady normal FPP exposure with dirty-checked regional + preset ColorGrading
-        val anomaly = controller.anomalyProximity
+        val anomaly = com.example.game.EntityFeatureConfig.effectiveAnomalyProximity(controller.anomalyProximity)
         val desiredGrading = ColorGradingKey(
             exposure = targetExp.coerceIn(-0.08f, 0.08f),
             contrast = targetContrast.coerceIn(1.00f, 1.16f),

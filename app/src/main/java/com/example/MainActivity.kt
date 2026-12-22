@@ -83,6 +83,7 @@ import com.example.audio.AudioEngine
 import com.example.audio.EnvironmentAudioController
 import com.example.game.ActiveInteractionPrompt
 import com.example.game.DualScaleSectorMapOverlay
+import com.example.game.EntityFeatureConfig
 import com.example.game.GameSessionManager
 import com.example.game.InteractionType
 import com.example.game.OutcomeOverlay
@@ -163,8 +164,8 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private lateinit var audioEngine: AudioEngine
     private lateinit var saveRepo: SaveGameRepository
     private lateinit var sessionManager: GameSessionManager
-    private lateinit var stalker: StalkerEntity
-    private lateinit var stalkerRenderer: StalkerRenderer
+    private var stalker: StalkerEntity? = null
+    private var stalkerRenderer: StalkerRenderer? = null
     private lateinit var remotePlayerRenderer: RemotePlayerRenderer
     private val multiplayerHook = OfflineMultiplayerHook()
     private var latestRemotePackets: List<PlayerTransformPacket> = emptyList()
@@ -266,8 +267,10 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                 startNewSector(bootSeed, 0, 1)
             }
         }
-        stalker = StalkerEntity(bootSeed).apply {
-            resetForSeed(bootSeed, difficulty = bootTransits)
+        if (EntityFeatureConfig.HOSTILE_ENTITIES_ENABLED) {
+            stalker = StalkerEntity(bootSeed).apply {
+                resetForSeed(bootSeed, difficulty = bootTransits)
+            }
         }
 
         initFilamentEngine(bootSeed, bootTransits, savedState?.lockedDoorStates ?: emptyMap())
@@ -373,7 +376,9 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         planarWaterController = PlanarWaterReflectionController(engine, scene).apply {
             setMode(hudUltraWaterMode.value)
         }
-        stalkerRenderer = StalkerRenderer(engine, scene, materialFactory)
+        if (EntityFeatureConfig.HOSTILE_ENTITIES_ENABLED) {
+            stalkerRenderer = StalkerRenderer(engine, scene, materialFactory)
+        }
         remotePlayerRenderer = RemotePlayerRenderer(engine, scene, materialFactory)
 
         hudSeed.longValue = worldChunkManager.worldSeed
@@ -537,7 +542,9 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                             performContextInteraction()
                         },
                         onTriggerAnomaly = {
-                            playerController.triggerAnomalyPulse()
+                            if (EntityFeatureConfig.HOSTILE_ENTITIES_ENABLED) {
+                                playerController.triggerAnomalyPulse()
+                            }
                         },
                         onToggleDebugCoords = {
                             val next = !hudShowDebugCoords.value
@@ -599,8 +606,8 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                                 view = filamentView,
                                 engine = engine,
                                 flashlightEntity = lightingRig.flashlightEntity,
-                                anomalyBloomBoost = playerController.anomalyProximity * 0.22f,
-                                anomalyFogBoost = playerController.anomalyProximity * 0.04f
+                                anomalyBloomBoost = EntityFeatureConfig.effectiveAnomalyProximity(playerController.anomalyProximity) * 0.22f,
+                                anomalyFogBoost = EntityFeatureConfig.effectiveAnomalyProximity(playerController.anomalyProximity) * 0.04f
                             )
                         },
                         onSelectBackend = { pref ->
@@ -619,10 +626,12 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                                 // Redeploy back to Central Metro Train HQ sanctuary
                                 playerController.respawnAtStation()
                                 sessionManager.onRedeployAfterDeath(worldChunkManager.worldSeed)
-                                stalker.resetForSeed(
-                                    worldChunkManager.worldSeed,
-                                    worldChunkManager.progressionState.completedTransits
-                                )
+                                if (EntityFeatureConfig.HOSTILE_ENTITIES_ENABLED) {
+                                    stalker?.resetForSeed(
+                                        worldChunkManager.worldSeed,
+                                        worldChunkManager.progressionState.completedTransits
+                                    )
+                                }
                                 persistCurrentState()
                             }
                         }
@@ -642,7 +651,9 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                                 playerController.respawnAtStation()
                                 worldChunkManager.resetExpedition(freshSeed)
                                 sessionManager.startNewSector(freshSeed, completedTransits = 0, preservedBestSector = 1)
-                                stalker.resetForSeed(freshSeed, difficulty = 0)
+                                if (EntityFeatureConfig.HOSTILE_ENTITIES_ENABLED) {
+                                    stalker?.resetForSeed(freshSeed, difficulty = 0)
+                                }
                                 hudSeed.longValue = freshSeed
                                 hudTopologyStatus.value = worldChunkManager.topologyAuditReport.toHudLine()
                                 hudShowSectorMap.value = false
@@ -732,7 +743,11 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
 
         // 6. Destroy character/remote renderables.
         record(BackendSwitchBreadcrumb.STEP_DESTROY_STALKER)
-        if (::stalkerRenderer.isInitialized) runCatching { stalkerRenderer.destroy() }
+        val rendererToDestroy = stalkerRenderer
+        stalkerRenderer = null
+        EntityFeatureConfig.safeDestroyStalkerRenderer(
+            rendererToDestroy?.let { r -> { runCatching { r.destroy() } } }
+        )
         if (::remotePlayerRenderer.isInitialized) runCatching { remotePlayerRenderer.destroy() }
 
         // 7. Destroy MaterialInstances & Materials BEFORE destroying reflection Textures.
@@ -1030,8 +1045,8 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                 regionId = activeRegionId
             )
             audioEngine.playFootstep(playerController.isSprinting, surface)
-            if (playerController.isSprinting) {
-                stalker.notifySound(
+            if (EntityFeatureConfig.HOSTILE_ENTITIES_ENABLED && playerController.isSprinting) {
+                stalker?.notifySound(
                     StalkerSoundEvent(playerController.worldX, playerController.worldZ, loudnessMeters = 36.0)
                 )
             }
@@ -1040,51 +1055,68 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         // 2. Update World Chunks, Authoritative Transit Pose & Camera-Relative Transforms
         worldChunkManager.update(dt = dt, controller = playerController)
 
-        // 3. Update Stalker AI & Survival-Horror Threat Feedback
-        val stalkerTick = if (!inputBlocked) {
-            stalker.update(
-                dt = dt,
-                playerWorldX = playerController.worldX,
-                playerWorldZ = playerController.worldZ,
-                playerInTrainFrame = playerController.currentFrame == CoordinateFrame.TRAIN,
-                playerFlashlightOn = hudFlashlightOn.value,
-                playerSprinting = playerController.isSprinting,
-                isTransitMode = worldChunkManager.isTransitMode,
-                lockedDoorStates = worldChunkManager.lockedDoorStates
-            )
+        // 3. Hostile Entity AI & Threat Feedback (deferred when HOSTILE_ENTITIES_ENABLED == false)
+        val activeStalker = if (EntityFeatureConfig.HOSTILE_ENTITIES_ENABLED) stalker else null
+        val stalkerTick = if (activeStalker != null) {
+            if (!inputBlocked) {
+                activeStalker.update(
+                    dt = dt,
+                    playerWorldX = playerController.worldX,
+                    playerWorldZ = playerController.worldZ,
+                    playerInTrainFrame = playerController.currentFrame == CoordinateFrame.TRAIN,
+                    playerFlashlightOn = hudFlashlightOn.value,
+                    playerSprinting = playerController.isSprinting,
+                    isTransitMode = worldChunkManager.isTransitMode,
+                    lockedDoorStates = worldChunkManager.lockedDoorStates
+                )
+            } else {
+                activeStalker.update(
+                    dt = 0f,
+                    playerWorldX = playerController.worldX,
+                    playerWorldZ = playerController.worldZ,
+                    playerInTrainFrame = true,
+                    playerFlashlightOn = false,
+                    playerSprinting = false,
+                    isTransitMode = worldChunkManager.isTransitMode,
+                    lockedDoorStates = worldChunkManager.lockedDoorStates
+                )
+            }
         } else {
-            stalker.update(
-                dt = 0f,
-                playerWorldX = playerController.worldX,
-                playerWorldZ = playerController.worldZ,
-                playerInTrainFrame = true,
-                playerFlashlightOn = false,
-                playerSprinting = false,
-                isTransitMode = worldChunkManager.isTransitMode,
-                lockedDoorStates = worldChunkManager.lockedDoorStates
-            )
+            null
         }
-        lastStalkerBlipVisible = stalkerTick.radarBlipVisible
-        if (stalkerTick.emittedScreech) {
+        val inactiveThreat = EntityFeatureConfig.INACTIVE_THREAT_STATE
+        val effectiveStalkerState = stalkerTick?.currentState ?: inactiveThreat.stalkerState
+        val effectiveStalkerProximity = stalkerTick?.proximityIntensity ?: inactiveThreat.anomalyProximity
+        val effectiveStalkerDistance = stalkerTick?.distanceToPlayer ?: inactiveThreat.distanceMeters
+        lastStalkerBlipVisible = stalkerTick?.radarBlipVisible ?: inactiveThreat.blipVisible
+        if (stalkerTick?.emittedScreech == true) {
             audioEngine.playScreechAlert()
             sessionManager.showBanner("HOSTILE CONTACT DETECTED  •  RUN", 2.8f)
         }
-        if (stalkerTick.hitPlayer) {
+        if (stalkerTick?.hitPlayer == true && activeStalker != null) {
             if (sessionManager.applyStalkerHit(38f)) {
                 hitFlashAlpha = 0.85f
                 audioEngine.playHitStatic()
                 playerController.applyHitKnockback(
-                    stalker.worldX,
-                    stalker.worldZ,
+                    activeStalker.worldX,
+                    activeStalker.worldZ,
                     worldChunkManager.getWorldColliders()
                 )
                 persistCurrentState()
             }
         }
-        hitFlashAlpha = (hitFlashAlpha - dt * 2.1f).coerceAtLeast(0f)
+        hitFlashAlpha = if (EntityFeatureConfig.HOSTILE_ENTITIES_ENABLED) {
+            (hitFlashAlpha - dt * 2.1f).coerceAtLeast(0f)
+        } else {
+            inactiveThreat.hitFlashAlpha
+        }
         hudHitFlash.floatValue = hitFlashAlpha
 
-        val combinedThreat = maxOf(playerController.anomalyProximity, stalkerTick.proximityIntensity)
+        val combinedThreat = if (EntityFeatureConfig.HOSTILE_ENTITIES_ENABLED) {
+            maxOf(playerController.anomalyProximity, effectiveStalkerProximity)
+        } else {
+            inactiveThreat.anomalyProximity
+        }
 
         // Periodic autosave every 6 seconds
         saveTimerSec += dt
@@ -1093,21 +1125,23 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             persistCurrentState()
         }
 
-        // 4. Apply Camera, Lighting, Stalker/Beacon Renderers, Audio & Remote Player Pool
+        // 4. Apply Camera, Lighting, Optional Stalker Renderer, Audio & Remote Player Pool
         playerController.applyToFilamentCamera(camera, worldChunkManager.lastAuthoritativeTrainPose)
         lightingRig.update(
             dt, playerController, worldChunkManager, materialFactory, settingsManager,
             trainFixEnabled = hudTrainFix.value.enabled
         )
-        stalkerRenderer.update(
-            stalker = stalker,
-            breakers = sessionManager.breakers,
-            localCamX = playerController.worldX,
-            localCamY = playerController.worldY,
-            localCamZ = playerController.worldZ,
-            isTransitMode = worldChunkManager.isTransitMode,
-            elapsedTimeSec = hudTimeSec.floatValue
-        )
+        if (EntityFeatureConfig.HOSTILE_ENTITIES_ENABLED && activeStalker != null) {
+            stalkerRenderer?.update(
+                stalker = activeStalker,
+                breakers = sessionManager.breakers,
+                localCamX = playerController.worldX,
+                localCamY = playerController.worldY,
+                localCamZ = playerController.worldZ,
+                isTransitMode = worldChunkManager.isTransitMode,
+                elapsedTimeSec = hudTimeSec.floatValue
+            )
+        }
         remotePlayerRenderer.updateRemotePlayers(
             packets = latestRemotePackets,
             localCamX = playerController.worldX,
@@ -1118,8 +1152,8 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
 
         audioEngine.anomalyIntensity = combinedThreat
         audioEngine.transitIntensity = worldChunkManager.transitController.audioTransitIntensity
-        audioEngine.stalkerIntensity = stalkerTick.proximityIntensity
-        audioEngine.isStalkerChasing = stalkerTick.currentState == StalkerState.CHASE
+        audioEngine.stalkerIntensity = effectiveStalkerProximity
+        audioEngine.isStalkerChasing = EntityFeatureConfig.HOSTILE_ENTITIES_ENABLED && effectiveStalkerState == StalkerState.CHASE
 
         hudZone.value = worldChunkManager.detectZone(playerController)
         hudTransitActive.value = worldChunkManager.isTransitMode
@@ -1156,9 +1190,9 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             lockedDoorStates = worldChunkManager.lockedDoorStates
         )
         hudSession.value = sessionManager.snapshot(
-            stalkerState = stalkerTick.currentState,
-            stalkerProximity = stalkerTick.proximityIntensity,
-            stalkerDistanceMeters = stalkerTick.distanceToPlayer,
+            stalkerState = effectiveStalkerState,
+            stalkerProximity = effectiveStalkerProximity,
+            stalkerDistanceMeters = effectiveStalkerDistance,
             prompt = prompt
         )
 
@@ -1199,14 +1233,16 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                 val restored = sessionManager.restoreBreaker(prompt.targetId)
                 if (restored != null) {
                     audioEngine.playBreakerOnline()
-                    stalker.notifySound(
-                        StalkerSoundEvent(
-                            restored.worldX,
-                            restored.worldZ,
-                            loudnessMeters = 65.0,
-                            urgent = true
+                    if (EntityFeatureConfig.HOSTILE_ENTITIES_ENABLED) {
+                        stalker?.notifySound(
+                            StalkerSoundEvent(
+                                restored.worldX,
+                                restored.worldZ,
+                                loudnessMeters = 65.0,
+                                urgent = true
+                            )
                         )
-                    )
+                    }
                     persistCurrentState()
                 }
             }
@@ -1218,13 +1254,15 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         if (nextLocked) "BLAST DOOR SEALED" else "BLAST DOOR OVERRIDDEN",
                         2.0f
                     )
-                    stalker.notifySound(
-                        StalkerSoundEvent(
-                            playerController.worldX,
-                            playerController.worldZ,
-                            loudnessMeters = 44.0
+                    if (EntityFeatureConfig.HOSTILE_ENTITIES_ENABLED) {
+                        stalker?.notifySound(
+                            StalkerSoundEvent(
+                                playerController.worldX,
+                                playerController.worldZ,
+                                loudnessMeters = 44.0
+                            )
                         )
-                    )
+                    }
                     persistCurrentState()
                 }
             }
@@ -1254,10 +1292,12 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             seed = event.expeditionSeed,
             completedTransits = event.completedTransits
         )
-        stalker.resetForSeed(
-            event.expeditionSeed,
-            difficulty = event.completedTransits
-        )
+        if (EntityFeatureConfig.HOSTILE_ENTITIES_ENABLED) {
+            stalker?.resetForSeed(
+                event.expeditionSeed,
+                difficulty = event.completedTransits
+            )
+        }
         saveRepo.saveTransitCommit(
             stationId = event.stationId,
             tierIndex = event.tier.index,
@@ -1553,7 +1593,9 @@ private fun GameHudOverlay(
                         )
                     }
 
-                    if (session.stalkerState == StalkerState.CHASE || session.stalkerState == StalkerState.INVESTIGATE || session.stalkerState == StalkerState.SEARCH) {
+                    if (EntityFeatureConfig.HOSTILE_ENTITIES_ENABLED &&
+                        (session.stalkerState == StalkerState.CHASE || session.stalkerState == StalkerState.INVESTIGATE || session.stalkerState == StalkerState.SEARCH)
+                    ) {
                         val dotColor = if (session.stalkerState == StalkerState.CHASE) Color(0xFFFF3848) else Color(0xFFFFB240)
                         Box(
                             modifier = Modifier
@@ -1620,6 +1662,12 @@ private fun GameHudOverlay(
                                     else -> Color(0xFF7BE0AD)
                                 },
                                 modifier = Modifier.testTag("water_debug_status")
+                            )
+                            Text(
+                                text = EntityFeatureConfig.debugStatusLine(),
+                                fontSize = 9.sp,
+                                color = if (EntityFeatureConfig.HOSTILE_ENTITIES_ENABLED) Color(0xFFFFB240) else Color(0xFF94A3B8),
+                                modifier = Modifier.testTag("entity_debug_status")
                             )
                             previousAbortBreadcrumb?.let { bc ->
                                 Text(
@@ -1864,14 +1912,16 @@ private fun GameHudOverlay(
                     onClick = onToggleSectorMap
                 )
 
-                HudIconButton(
-                    icon = Icons.Default.WarningAmber,
-                    contentDescription = stringResource(R.string.hud_anomaly),
-                    active = anomalyProximity > 0.35f,
-                    accentColor = MaterialTheme.colorScheme.tertiary,
-                    testTag = "anomaly_pulse_button",
-                    onClick = onTriggerAnomaly
-                )
+                if (EntityFeatureConfig.HOSTILE_ENTITIES_ENABLED) {
+                    HudIconButton(
+                        icon = Icons.Default.WarningAmber,
+                        contentDescription = stringResource(R.string.hud_anomaly),
+                        active = anomalyProximity > 0.35f,
+                        accentColor = MaterialTheme.colorScheme.tertiary,
+                        testTag = "anomaly_pulse_button",
+                        onClick = onTriggerAnomaly
+                    )
+                }
 
                 HudIconButton(
                     icon = Icons.Default.Tune,
