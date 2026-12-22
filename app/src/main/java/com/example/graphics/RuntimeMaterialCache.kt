@@ -13,10 +13,10 @@ import java.util.concurrent.atomic.AtomicLong
  * Pure Kotlin (zero android.* / Filament dependencies) so keying, atomic write, corruption
  * recovery, eviction, and hit/miss accounting are JVM-unit-testable.
  *
- * Strictly stores raw ByteArray payloads encoded as "FMTC" v3 — NEVER Engine/Material handles.
+ * Strictly stores raw ByteArray payloads encoded as "FMTC" v4 — NEVER Engine/Material handles.
  *
  * File format (little-endian):
- *   [4B magic "FMTC"] [4B schemaVersion=3] [4B payloadLen] [32B payloadSha256] [payloadLen B bytecode]
+ *   [4B magic "FMTC"] [4B schemaVersion=4] [4B payloadLen] [32B payloadSha256] [payloadLen B bytecode]
  */
 data class MaterialCacheKey(
     val filamentVersion: String,
@@ -42,7 +42,7 @@ data class MaterialCacheKey(
     }
 
     companion object {
-        const val CACHE_SCHEMA_VERSION = 3
+        const val CACHE_SCHEMA_VERSION = 4
         const val DEFAULT_PLATFORM = "MOBILE"
     }
 }

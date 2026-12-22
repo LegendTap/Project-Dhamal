@@ -535,6 +535,10 @@ class MaterialFactory(private val engine: Engine) {
                 setParameter("waterTime", 0f)
                 setParameter("camWorldXZ", 0f, 0f)
                 setParameter("reflectionReady", 0f)
+                setParameter("dryBox0", 10_000f, 10_000f, 10_001f, 10_001f)
+                setParameter("dryBox1", 10_000f, 10_000f, 10_001f, 10_001f)
+                setParameter("dryBox2", 10_000f, 10_000f, 10_001f, 10_001f)
+                setParameter("dryBox3", 10_000f, 10_000f, 10_001f, 10_001f)
             }
         ).also { waterInstanceVariants[it] = WaterSurfaceVariant.SHALLOW_WATER }
 
@@ -722,13 +726,18 @@ class MaterialFactory(private val engine: Engine) {
         timeSec: Float,
         camWorldX: Double,
         camWorldY: Double,
-        camWorldZ: Double
+        camWorldZ: Double,
+        dryNeighborBoxes: List<RelativeBox2D> = emptyList()
     ) {
         if (isDestroyed || !ultraPlanarActive) return
         ultraPlanarWaterInstance.setParameter("waterTime", timeSec % 628.3185f)
         val cx = camWorldX.toFloat()
         val cz = camWorldZ.toFloat()
         ultraPlanarWaterInstance.setParameter("camWorldXZ", cx, cz)
+        for (slot in 0 until PlanarWaterMath.MAX_DRY_BORDER_BOXES) {
+            val box = dryNeighborBoxes.getOrNull(slot) ?: RelativeBox2D.INACTIVE
+            ultraPlanarWaterInstance.setParameter("dryBox$slot", box.minX, box.minZ, box.maxX, box.maxZ)
+        }
         // API-level user world position is relative to playerController.worldY (independent of eyeHeightOffset & reflection camera).
         val waterLineRelY = (PlanarWaterMath.WATER_PLANE_Y_M - camWorldY).toFloat()
         for (i in floodedWallInstances.indices) {
@@ -999,82 +1008,165 @@ class MaterialFactory(private val engine: Engine) {
                 );
             }
 
+            float sdBoxOutside(vec2 p, vec4 b) {
+                vec2 c = (b.xy + b.zw) * 0.5;
+                vec2 h = (b.zw - b.xy) * 0.5;
+                vec2 d = max(abs(p - c) - h, vec2(0.0));
+                return length(d);
+            }
+
+            vec2 dripRingSlope(vec2 worldXZ, float t, float phaseOffset, float cellSizeM) {
+                float inv = 1.0 / cellSizeM;
+                vec2 cell = floor(worldXZ * inv);
+                vec2 local = fract(worldXZ * inv) - 0.5;
+                float seed = waveHash(cell + vec2(phaseOffset * 13.7, -phaseOffset * 9.3));
+                float phase = fract(t * 0.34 + seed * 7.3 + phaseOffset);
+                vec2 center = (vec2(waveHash(cell + vec2(1.3, 4.7)), waveHash(cell + vec2(8.1, 2.9))) - 0.5) * 0.52;
+                vec2 delta = local - center;
+                float r = length(delta);
+                float radius = phase * 0.44;
+                float env = exp(-abs(r - radius) * 18.0) * smoothstep(0.0, 0.08, phase) * (1.0 - phase);
+                float wave = sin((r - radius) * 58.0) * env;
+                return normalize(delta + vec2(1e-4, 1e-4)) * (wave * 0.14);
+            }
+
+            float cellularWeb(vec2 p) {
+                vec2 i = floor(p);
+                vec2 f = fract(p);
+                float minDist = 8.0;
+                for (int oz = -1; oz <= 1; oz++) {
+                    for (int ox = -1; ox <= 1; ox++) {
+                        vec2 g = vec2(float(ox), float(oz));
+                        vec2 n = i + g;
+                        vec2 pt = g + vec2(waveHash(n), waveHash(n + vec2(7.3, 3.1))) * 0.78 - f;
+                        minDist = min(minDist, length(pt));
+                    }
+                }
+                return clamp(minDist, 0.0, 1.5);
+            }
+
+            vec2 sampleReflTap(vec2 baseUv, vec2 tapOffset) {
+                vec2 uv = uvToRenderTargetUV(clamp(baseUv + tapOffset, vec2(0.002), vec2(0.998)));
+                return clamp(uv, vec2(0.002), vec2(0.998));
+            }
+
             void material(inout MaterialInputs material) {
-                vec2 worldXZ = getUserWorldPosition().xz + materialParams.camWorldXZ;
+                // Discard vertical 1.4 cm addBox side-walls & bottom quads so corridor junctions have zero step seams.
+                if (getWorldGeometricNormalVector().y < 0.5) {
+                    discard;
+                }
+
+                vec2 relXZ = getUserWorldPosition().xz;
+                vec2 worldXZ = relXZ + materialParams.camWorldXZ;
+                float camDist = length(relXZ);
                 float t = materialParams.waterTime;
 
-                // World-space calmness mask so some alcoves read glassy while channels ripple.
-                float calm = mix(0.45, 1.15, waveNoise(worldXZ * 0.18 + vec2(3.7, 7.1)));
+                // Continuous world-space shoreline distance to nearest adjacent dry chunk AABB (organic feathering).
+                float minDryDist = sdBoxOutside(relXZ, materialParams.dryBox0);
+                minDryDist = min(minDryDist, sdBoxOutside(relXZ, materialParams.dryBox1));
+                minDryDist = min(minDryDist, sdBoxOutside(relXZ, materialParams.dryBox2));
+                minDryDist = min(minDryDist, sdBoxOutside(relXZ, materialParams.dryBox3));
+                float shoreNoise = waveNoise(worldXZ * 0.31 + vec2(6.4, 1.9)) * 0.62
+                    + waveNoise(worldXZ * 0.79 + vec2(-3.7, 9.2)) * 0.38;
+                float shoreDist = minDryDist + (shoreNoise - 0.5) * 4.4;
+                float shoreFeather = smoothstep(-0.35, 2.8, shoreDist);
+                if (shoreFeather < 0.01) {
+                    discard;
+                }
 
-                // 4 rotated non-repeating wave octaves.
-                vec2 p1 = vec2(worldXZ.x * 0.866 - worldXZ.y * 0.500, worldXZ.x * 0.500 + worldXZ.y * 0.866) * 2.1 + vec2(t * 0.34, -t * 0.21);
-                vec2 p2 = vec2(worldXZ.x * 0.643 + worldXZ.y * 0.766, -worldXZ.x * 0.766 + worldXZ.y * 0.643) * 3.7 + vec2(-t * 0.27, t * 0.41);
-                vec2 p3 = vec2(worldXZ.x * 0.940 + worldXZ.y * 0.342, -worldXZ.x * 0.342 + worldXZ.y * 0.940) * 6.3 + vec2(t * 0.52, t * 0.33);
-                vec2 p4 = vec2(worldXZ.x * 0.259 - worldXZ.y * 0.966, worldXZ.x * 0.966 + worldXZ.y * 0.259) * 10.9 + vec2(-t * 0.68, -t * 0.47);
+                // Low-frequency world-space stagnation/draft calmness mask (calm dark pockets -> rippled channels).
+                float calm = mix(0.38, 1.25, waveNoise(worldXZ * 0.16 + vec2(3.7, 7.1)));
 
-                float nx = (sin(p1.x) * 0.028 + cos(p2.x + p2.y * 0.4) * 0.020 + sin(p3.y) * 0.013 + cos(p4.x) * 0.008) * calm;
-                float ny = (cos(p1.y) * 0.028 + sin(p2.y - p2.x * 0.4) * 0.020 + cos(p3.x) * 0.013 + sin(p4.y) * 0.008) * calm;
+                // 4 rotated non-harmonic wave octaves in continuous world-space XZ (zero chunk seam).
+                vec2 p1 = vec2(worldXZ.x * 0.848 - worldXZ.y * 0.530, worldXZ.x * 0.530 + worldXZ.y * 0.848) * 1.93 + vec2(t * 0.42, -t * 0.27);
+                vec2 p2 = vec2(worldXZ.x * 0.588 + worldXZ.y * 0.809, -worldXZ.x * 0.809 + worldXZ.y * 0.588) * 3.47 + vec2(-t * 0.31, t * 0.53);
+                vec2 p3 = vec2(worldXZ.x * 0.951 + worldXZ.y * 0.309, -worldXZ.x * 0.309 + worldXZ.y * 0.951) * 6.13 + vec2(t * 0.67, t * 0.39);
+                vec2 p4 = vec2(-worldXZ.x * 0.292 + worldXZ.y * 0.956, -worldXZ.x * 0.956 - worldXZ.y * 0.292) * 11.17 + vec2(-t * 0.83, -t * 0.59);
 
-                // Deterministic expanding ceiling drip rings across 4 m tiles.
-                vec2 dripCell = floor(worldXZ * 0.25);
-                vec2 dripLocal = fract(worldXZ * 0.25) - 0.5;
-                float seed = waveHash(dripCell);
-                float phase = fract(t * 0.36 + seed * 7.3);
-                float ringDist = length(dripLocal - (vec2(waveHash(dripCell + 1.3), waveHash(dripCell + 4.7)) - 0.5) * 0.55);
-                float ringWave = sin((ringDist - phase * 0.42) * 52.0) * exp(-abs(ringDist - phase * 0.42) * 24.0) * (1.0 - phase);
-                vec2 dripDir = normalize(dripLocal + vec2(1e-4, 1e-4));
-                nx += dripDir.x * ringWave * 0.055;
-                ny += dripDir.y * ringWave * 0.055;
+                float nx = (sin(p1.x) * 0.056 + cos(p2.x + p2.y * 0.37) * 0.041 + sin(p3.y) * 0.025 + cos(p4.x) * 0.014) * calm;
+                float ny = (cos(p1.y) * 0.056 + sin(p2.y - p2.x * 0.37) * 0.041 + cos(p3.x) * 0.025 + sin(p4.y) * 0.014) * calm;
 
+                // Subtle high-frequency capillary ripple gradient.
+                float cEps = 0.09;
+                vec2 capUv = worldXZ * 9.5 + vec2(t * 0.45, -t * 0.38);
+                float c0 = waveNoise(capUv);
+                nx += (waveNoise(capUv + vec2(cEps, 0.0)) - c0) * 0.095 * calm;
+                ny += (waveNoise(capUv + vec2(0.0, cEps)) - c0) * 0.095 * calm;
+
+                // Two staggered world-space expanding concentric ceiling-drip ring layers.
+                vec2 drip1 = dripRingSlope(worldXZ, t, 0.0, 3.5);
+                vec2 drip2 = dripRingSlope(worldXZ + vec2(1.75, 1.35), t, 0.51, 4.3);
+                nx += (drip1.x + drip2.x * 0.82);
+                ny += (drip1.y + drip2.y * 0.82);
+
+                float rippleEnergy = clamp(length(vec2(nx, ny)) * 4.2, 0.0, 1.0);
                 material.normal = normalize(vec3(nx, ny, 1.0));
                 prepareMaterial(material);
 
                 vec3 viewDir = normalize(getWorldViewVector());
                 vec3 surfN = normalize(getWorldNormalVector());
                 float ndv = clamp(dot(surfN, viewDir), 0.0, 1.0);
-                // Schlick Fresnel with physical water F0 = 0.02.
-                float fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+                // Physical water Schlick Fresnel (IOR ~ 1.333 => F0 = 0.02).
+                float fresnel = 0.02 + 0.98 * pow(max(1.0 - ndv, 0.0), 5.0);
 
-                // Backend-safe planar reflection UV [0.002..0.998] with vertical mirror flip + uvToRenderTargetUV.
+                // Distance-attenuated liquid distortion + 5-tap micro-blurred planar reflection sampling.
+                float distortScale = mix(0.28, 0.14, smoothstep(2.0, 22.0, camDist));
                 vec2 vpUv = getNormalizedViewportCoord().xy;
-                vec2 rawReflUv = vec2(vpUv.x, 1.0 - vpUv.y) + vec2(nx, ny) * 0.09;
-                vec2 reflUv = uvToRenderTargetUV(clamp(rawReflUv, vec2(0.002), vec2(0.998)));
-                reflUv = clamp(reflUv, vec2(0.002), vec2(0.998));
-                vec3 reflColor = texture(materialParams_reflectionMap, reflUv).rgb;
+                vec2 baseReflUv = vec2(vpUv.x, 1.0 - vpUv.y) + vec2(nx, ny) * distortScale;
+                float blurStep = mix(0.0028, 0.0052, clamp(rippleEnergy * 1.35, 0.0, 1.0));
+                vec2 axisA = vec2(blurStep, blurStep * 0.35);
+                vec2 axisB = vec2(-blurStep * 0.35, blurStep);
+                vec3 reflColor =
+                    texture(materialParams_reflectionMap, sampleReflTap(baseReflUv, vec2(0.0))).rgb * 0.36 +
+                    texture(materialParams_reflectionMap, sampleReflTap(baseReflUv, axisA)).rgb * 0.16 +
+                    texture(materialParams_reflectionMap, sampleReflTap(baseReflUv, -axisA)).rgb * 0.16 +
+                    texture(materialParams_reflectionMap, sampleReflTap(baseReflUv, axisB)).rgb * 0.16 +
+                    texture(materialParams_reflectionMap, sampleReflTap(baseReflUv, -axisB)).rgb * 0.16;
                 if (materialParams.reflectionReady < 0.5) {
-                    reflColor = vec3(0.09, 0.14, 0.16) * (0.45 + 0.55 * (1.0 - ndv));
+                    reflColor = vec3(0.06, 0.10, 0.12) * (0.45 + 0.55 * (1.0 - ndv));
                 }
 
-                // Murky Beer-Lambert slate absorption + subtle edge meniscus darkening from UV borders.
-                vec2 edgeUv = fract(getUV0());
-                float borderDist = min(min(edgeUv.x, 1.0 - edgeUv.x), min(edgeUv.y, 1.0 - edgeUv.y));
-                float meniscus = smoothstep(0.0, 0.08, borderDist);
-                float opticalDepth = mix(0.28, 1.35, 1.0 - ndv);
-                vec3 transmittance = exp(-vec3(2.4, 1.35, 1.15) * opticalDepth);
-                vec3 murkySlate = vec3(0.014, 0.030, 0.036) * mix(0.58, 1.0, meniscus);
+                // World-space murky Beer-Lambert depth absorption (shallow olive-slate edge -> deep murky black-teal).
+                float depthNoise = waveNoise(worldXZ * 0.27 + vec2(4.1, 8.3)) * 0.55
+                    + waveNoise(worldXZ * 0.63 + vec2(-5.2, 2.9)) * 0.45;
+                float depth01 = clamp(mix(0.18, 0.96, depthNoise) * smoothstep(0.0, 4.5, shoreDist + 0.8), 0.05, 1.0);
+                float opticalDepth = mix(0.25, 2.15, depth01) + (1.0 - ndv) * 0.85;
+                vec3 transmittance = exp(-vec3(2.80, 1.55, 1.32) * opticalDepth);
+                float shoreGrime = smoothstep(2.4, 0.1, shoreDist);
+                vec3 shallowTint = vec3(0.030, 0.044, 0.034);
+                vec3 deepTint = vec3(0.008, 0.020, 0.026);
+                vec3 murkyBody = mix(shallowTint, deepTint, depth01) * mix(1.0, 0.68, shoreGrime * 0.55);
 
-                // Restrained thin-film oil-slick iridescence in calm patches.
-                float slickMask = smoothstep(0.68, 0.88, waveNoise(worldXZ * 0.41 + vec2(11.2, 5.8))) * smoothstep(0.8, 0.2, calm - 0.35);
-                vec3 oilIridescence = 0.5 + 0.5 * cos(6.28318 * (vec3(0.0, 0.33, 0.67) + (1.0 - ndv) * 1.6 + nx * 2.5));
-                float reflMix = clamp(fresnel * 1.35 + 0.16, 0.16, 0.92);
-                vec3 waterBody = mix(murkySlate, murkySlate * transmittance + reflColor * 0.85, reflMix);
-                waterBody += oilIridescence * slickMask * 0.032;
+                // Dual-layer Voronoi cellular caustics gleaming in shallow water & damped by turbidity.
+                float cA = cellularWeb(worldXZ * 1.45 + vec2(t * 0.18, -t * 0.12));
+                float cB = cellularWeb(worldXZ * 2.15 + vec2(-t * 0.14 + 3.7, t * 0.19 - 2.1));
+                float cRidge = smoothstep(0.18, 0.72, min(cA, cB));
+                float caustics = cRidge * cRidge;
+                vec3 causticLight = vec3(0.24, 0.38, 0.36) * caustics * transmittance * mix(1.0, 0.32, depth01) * 0.28;
 
-                // Subtle caustic/specular shimmer.
-                float shimmer = pow(max(waveNoise(worldXZ * 4.5 + vec2(t * 0.7, -t * 0.5)), 0.0), 4.0) * 0.028;
-                waterBody += vec3(0.32, 0.46, 0.48) * shimmer;
+                // Restrained thin-film oil-slick iridescence in calm stagnant pockets.
+                float slickMask = smoothstep(0.62, 0.86, waveNoise(worldXZ * 0.41 + vec2(11.2, 5.8)))
+                    * smoothstep(0.85, 0.25, calm - 0.32);
+                vec3 oilIridescence = 0.5 + 0.5 * cos(6.28318 * (vec3(0.0, 0.33, 0.67) + (1.0 - ndv) * 1.65 + nx * 3.2));
 
-                float alpha = clamp(mix(0.72, 0.96, fresnel * 1.15 + (1.0 - meniscus) * 0.18), 0.62, 0.96);
-                material.baseColor = vec4(clamp(waterBody, 0.008, 0.95) * alpha, alpha);
+                // Balanced Fresnel reflection mix so rippled planar tubes dominate without mirror blowout.
+                float reflMix = clamp(fresnel * 1.15 + 0.24, 0.26, 0.78);
+                vec3 waterBody = mix(murkyBody + causticLight, murkyBody * transmittance + reflColor * 0.82 + causticLight * 0.55, reflMix);
+                waterBody += oilIridescence * slickMask * 0.036;
+
+                // Soft feathered alpha at dry borders; deeper murky opacity in flooded corridor centers.
+                float alpha = clamp(mix(0.68, 0.94, depth01 * 0.55 + fresnel * 0.65) * shoreFeather, 0.0, 0.95);
+                material.baseColor = vec4(clamp(waterBody, 0.004, 0.92) * alpha, alpha);
                 material.metallic = 0.0;
-                material.roughness = clamp(mix(0.04, 0.085, calm * 0.5), 0.03, 0.12);
-                material.reflectance = 0.92;
+                // Physical water reflectance (0.16 * 0.35^2 = 0.0196 ≈ F0 0.02) kills plastic double-light glare blobs.
+                material.roughness = clamp(mix(0.065, 0.115, clamp(rippleEnergy * 1.15 + (1.0 - calm) * 0.25, 0.0, 1.0)), 0.065, 0.125);
+                material.reflectance = 0.35;
             }
         """.trimIndent()
         val cacheKey = RuntimeMaterialCache.keyFor(
             backend = targetApi.name,
             materialName = matName,
-            optionsSignature = "SURFACE|LIT|ULTRA_PLANAR|TRANSPARENT|dw=false|PERF|uv=true",
+            optionsSignature = "SURFACE|LIT|ULTRA_LIQUID_5TAP|TRANSPARENT|dw=false|PERF|uv=false|dry=4",
             fragmentSource = frag,
             targetApi = targetApi.name,
             platform = MaterialBuilder.Platform.MOBILE.name
@@ -1091,7 +1183,6 @@ class MaterialFactory(private val engine: Engine) {
                     .platform(MaterialBuilder.Platform.MOBILE)
                     .targetApi(targetApi)
                     .optimization(MaterialBuilder.Optimization.PERFORMANCE)
-                    .require(MaterialBuilder.VertexAttribute.UV0)
                     .samplerParameter(
                         MaterialBuilder.SamplerType.SAMPLER_2D,
                         MaterialBuilder.SamplerFormat.FLOAT,
@@ -1101,6 +1192,10 @@ class MaterialFactory(private val engine: Engine) {
                     .uniformParameter(MaterialBuilder.UniformType.FLOAT, "waterTime")
                     .uniformParameter(MaterialBuilder.UniformType.FLOAT2, "camWorldXZ")
                     .uniformParameter(MaterialBuilder.UniformType.FLOAT, "reflectionReady")
+                    .uniformParameter(MaterialBuilder.UniformType.FLOAT4, "dryBox0")
+                    .uniformParameter(MaterialBuilder.UniformType.FLOAT4, "dryBox1")
+                    .uniformParameter(MaterialBuilder.UniformType.FLOAT4, "dryBox2")
+                    .uniformParameter(MaterialBuilder.UniformType.FLOAT4, "dryBox3")
                     .material(frag)
                     .build()
                 check(pkg.isValid) { "Failed to compile $matName" }

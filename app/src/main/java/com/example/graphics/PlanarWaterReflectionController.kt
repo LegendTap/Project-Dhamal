@@ -213,11 +213,17 @@ class PlanarWaterReflectionController(
             reflectionTex = activeColorTexture
         )
         syncLiveWaterMaterials(worldManager, materialFactory, effectiveTier)
+        val dryNeighborBoxes = findNearestDryBorderBoxes(
+            worldManager = worldManager,
+            playerWorldX = playerController.worldX,
+            playerWorldZ = playerController.worldZ
+        )
         materialFactory.updateUltraWaterCameraAndTime(
             timeSec = elapsedTimeSec,
             camWorldX = playerController.worldX,
             camWorldY = playerController.worldY,
-            camWorldZ = playerController.worldZ
+            camWorldZ = playerController.worldZ,
+            dryNeighborBoxes = dryNeighborBoxes
         )
 
         if (!shouldRun) {
@@ -331,6 +337,38 @@ class PlanarWaterReflectionController(
             }
         }
         return found to bestDist
+    }
+
+    /**
+     * Collects up to [PlanarWaterMath.MAX_DRY_BORDER_BOXES] nearest dry chunk AABBs relative to
+     * player world XZ so flooded-to-dry chunk borders feather organically in world space.
+     */
+    private fun findNearestDryBorderBoxes(
+        worldManager: WorldChunkManager,
+        playerWorldX: Double,
+        playerWorldZ: Double
+    ): List<RelativeBox2D> {
+        val chunkSize = ChunkLayoutGenerator.CHUNK_SIZE
+        val candidates = ArrayList<Pair<Float, RelativeBox2D>>(8)
+        for ((coord, layout) in worldManager.streamer.chunkLayouts) {
+            val regionId = RegionCatalog.regionForChunk(coord.cx, coord.cz).id
+            val isFlooded = regionId == "FLOODED_INFRASTRUCTURE" ||
+                layout.district == DistrictType.FLOODED_MAINTENANCE
+            if (isFlooded) continue
+            val box = RelativeBox2D(
+                minX = (layout.chunkOriginX - playerWorldX).toFloat(),
+                minZ = (layout.chunkOriginZ - playerWorldZ).toFloat(),
+                maxX = (layout.chunkOriginX + chunkSize - playerWorldX).toFloat(),
+                maxZ = (layout.chunkOriginZ + chunkSize - playerWorldZ).toFloat()
+            )
+            val dist = PlanarWaterMath.computeDryBorderBoxDist(0f, 0f, box)
+            if (dist <= PlanarWaterMath.MAX_REFLECTION_ACTIVE_DIST_M.toFloat()) {
+                candidates.add(dist to box)
+            }
+        }
+        if (candidates.isEmpty()) return emptyList()
+        candidates.sortBy { it.first }
+        return candidates.take(PlanarWaterMath.MAX_DRY_BORDER_BOXES).map { it.second }
     }
 
     private fun buildTargetBundle(width: Int, height: Int): OwnedTargetBundle {

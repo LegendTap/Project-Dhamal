@@ -92,7 +92,7 @@ class Phase5CHotfix3Test {
         )
 
         assertEquals(
-            "WTR: ON(n=9) PLANAR RT=1200x540 OK",
+            "WTR: ON(n=9) PLANAR 5-TAP d=0.28 RT=1200x540 OK",
             PlanarWaterMath.formatWaterStatusLine(9, EffectiveWaterTier.ULTRA_PLANAR, true, "1200x540", null)
         )
         assertEquals(
@@ -150,22 +150,22 @@ class Phase5CHotfix3Test {
     }
 
     @Test
-    fun runtimeMaterialCache_bumpedToV3AndRejectsV2Blob() {
-        assertEquals(3, MaterialCacheKey.CACHE_SCHEMA_VERSION)
+    fun runtimeMaterialCache_bumpedToV4AndRejectsV3Blob() {
+        assertEquals(4, MaterialCacheKey.CACHE_SCHEMA_VERSION)
         val vk = RuntimeMaterialCache.keyFor("VULKAN", "UndergroundWaterUltraPlanar", "opt", "void material(){}", "VULKAN", "MOBILE")
         val gl = RuntimeMaterialCache.keyFor("OPENGL", "UndergroundWaterUltraPlanar", "opt", "void material(){}", "OPENGL", "MOBILE")
         assertNotEquals(vk.toDigest(), gl.toDigest())
 
-        val rawV3 = RuntimeMaterialCache.encode(byteArrayOf(7, 8, 9, 10))
-        val forgedV2 = rawV3.copyOf()
-        ByteBuffer.wrap(forgedV2).order(ByteOrder.LITTLE_ENDIAN).putInt(4, 2)
-        assertNull(RuntimeMaterialCache.decodeAndValidate(forgedV2))
+        val rawV4 = RuntimeMaterialCache.encode(byteArrayOf(7, 8, 9, 10))
+        val forgedV3 = rawV4.copyOf()
+        ByteBuffer.wrap(forgedV3).order(ByteOrder.LITTLE_ENDIAN).putInt(4, 3)
+        assertNull(RuntimeMaterialCache.decodeAndValidate(forgedV3))
 
-        val tmp = Files.createTempDirectory("fmat_v3_test").toFile()
+        val tmp = Files.createTempDirectory("fmat_v4_test").toFile()
         try {
             val cache = RuntimeMaterialCache(tmp)
             val staleFile = java.io.File(tmp, "${vk.toDigest()}.fmat")
-            staleFile.writeBytes(forgedV2)
+            staleFile.writeBytes(forgedV3)
             assertNull(cache.load(vk))
             assertFalse(staleFile.exists())
             assertEquals(1, cache.getStats().corruptRecoveries)

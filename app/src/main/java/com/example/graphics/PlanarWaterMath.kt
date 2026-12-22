@@ -1,10 +1,17 @@
 package com.example.graphics
 
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.sin
+import kotlin.math.cos
 import kotlin.math.sqrt
 
 /**
- * Pure-Kotlin math, sizing, culling, preset-isolation, and capillary wetness policy for
- * ULTRA-tier planar reflection water (zero android.* / Filament imports).
+ * Pure-Kotlin math, sizing, culling, preset-isolation, liquid optics, and capillary wetness policy
+ * for ULTRA-tier planar reflection water (zero android.* / Filament imports).
  */
 enum class UltraWaterMode(val label: String) {
     PLANAR("PLANAR"),
@@ -35,6 +42,30 @@ data class ReflectionTargetSize(
 ) {
     val isValid: Boolean get() = width > 0 && height > 0
 }
+
+data class RelativeBox2D(
+    val minX: Float,
+    val minZ: Float,
+    val maxX: Float,
+    val maxZ: Float
+) {
+    companion object {
+        /** Sentinel placed 10 km away so unused uniform slots never feather valid water. */
+        val INACTIVE = RelativeBox2D(10_000f, 10_000f, 10_001f, 10_001f)
+    }
+}
+
+data class DripRingSample(
+    val slopeX: Float,
+    val slopeY: Float,
+    val envelope: Float
+)
+
+data class BeerLambertTransmittance(
+    val r: Float,
+    val g: Float,
+    val b: Float
+)
 
 object PlanarWaterMath {
     /** Exact top Y of flooded corridor water slabs in ChunkGeometryBuilder (centerY 0.019 + halfH 0.007). */
@@ -72,6 +103,25 @@ object PlanarWaterMath {
     /** Schlick Fresnel dielectric base reflectance for water (IOR ~ 1.333 => F0 ~ 0.02). */
     const val WATER_FRESNEL_F0 = 0.02f
 
+    /** UNI 5C-WATER-LIQUID tuning constants shared between GLSL shader & JVM tests. */
+    const val REFLECTION_TAP_COUNT = 5
+    const val REFLECTION_DISTORTION_NEAR = 0.28f
+    const val REFLECTION_DISTORTION_FAR = 0.14f
+    const val REFLECTION_BLUR_RADIUS_BASE = 0.0028f
+    const val REFLECTION_BLUR_RADIUS_MAX = 0.0052f
+    const val WATER_ROUGHNESS_MIN = 0.065f
+    const val WATER_ROUGHNESS_MAX = 0.115f
+    /** Filament reflectance mapping: 0.16 * 0.35^2 = 0.0196 ≈ physical water F0 0.02. */
+    const val WATER_FILAMENT_REFLECTANCE = 0.35f
+    const val WATER_REFL_MIX_MIN = 0.26f
+    const val WATER_REFL_MIX_MAX = 0.78f
+    const val DRIP_RING_CELL_SIZE_M = 3.5f
+    const val DRIP_RING_NORMAL_GAIN = 0.14f
+    const val WATER_SHORE_FEATHER_WIDTH_M = 2.8f
+    const val WATER_SHORE_NOISE_AMP_M = 2.2f
+    const val MAX_DRY_BORDER_BOXES = 4
+    const val CAUSTICS_STRENGTH = 0.105f
+
     fun resolveEffectiveWaterTier(
         presetName: String,
         userMode: UltraWaterMode,
@@ -96,6 +146,169 @@ object PlanarWaterMath {
 
     fun clampReflectionUv(u: Float, v: Float): Pair<Float, Float> =
         clampReflectionUvComponent(u) to clampReflectionUvComponent(v)
+
+    fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
+        if (edge0 == edge1) return if (x < edge0) 0f else 1f
+        val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
+    /** Exact positive-outside 2D Euclidean distance from point (px, pz) to an axis-aligned box. */
+    fun computeDryBorderBoxDist(
+        px: Float,
+        pz: Float,
+        box: RelativeBox2D
+    ): Float {
+        val cx = (box.minX + box.maxX) * 0.5f
+        val cz = (box.minZ + box.maxZ) * 0.5f
+        val hx = (box.maxX - box.minX) * 0.5f
+        val hz = (box.maxZ - box.minZ) * 0.5f
+        val dx = max(abs(px - cx) - hx, 0f)
+        val dz = max(abs(pz - cz) - hz, 0f)
+        return hypot(dx, dz)
+    }
+
+    /** Deterministic world-space hash matching GLSL `waveHash(vec2)`. */
+    fun waveHash(px: Float, pz: Float): Float {
+        var x = fract(px * 0.1031f)
+        var y = fract(pz * 0.1031f)
+        var z = fract(px * 0.1031f)
+        val d = x * (y + 33.33f) + y * (z + 33.33f) + z * (x + 33.33f)
+        x += d; y += d; z += d
+        return fract((x + y) * z)
+    }
+
+    /** Seamless continuous world-space value noise (periodic every 64 units for FP stability). */
+    fun waveNoise(px: Float, pz: Float): Float {
+        val ix = mod64(floor(px))
+        val iz = mod64(floor(pz))
+        val fx = px - floor(px)
+        val fz = pz - floor(pz)
+        val ux = fx * fx * (3f - 2f * fx)
+        val uz = fz * fz * (3f - 2f * fz)
+        val a = waveHash(ix, iz)
+        val b = waveHash(ix + 1f, iz)
+        val c = waveHash(ix, iz + 1f)
+        val d = waveHash(ix + 1f, iz + 1f)
+        val ab = a + (b - a) * ux
+        val cd = c + (d - c) * ux
+        return ab + (cd - ab) * uz
+    }
+
+    /** Evaluates the continuous multi-octave rotated liquid wave slope at world-space (x, z). */
+    fun evaluateWaveFieldSlope(worldX: Float, worldZ: Float, timeSec: Float): Pair<Float, Float> {
+        val calm = 0.38f + (1.25f - 0.38f) * waveNoise(worldX * 0.16f + 3.7f, worldZ * 0.16f + 7.1f)
+        val p1x = (worldX * 0.848f - worldZ * 0.530f) * 1.93f + timeSec * 0.42f
+        val p1y = (worldX * 0.530f + worldZ * 0.848f) * 1.93f - timeSec * 0.27f
+        val p2x = (worldX * 0.588f + worldZ * 0.809f) * 3.47f - timeSec * 0.31f
+        val p2y = (-worldX * 0.809f + worldZ * 0.588f) * 3.47f + timeSec * 0.53f
+        val p3x = (worldX * 0.951f + worldZ * 0.309f) * 6.13f + timeSec * 0.67f
+        val p3y = (-worldX * 0.309f + worldZ * 0.951f) * 6.13f + timeSec * 0.39f
+        val p4x = (-worldX * 0.292f + worldZ * 0.956f) * 11.17f - timeSec * 0.83f
+        val p4y = (-worldX * 0.956f - worldZ * 0.292f) * 11.17f - timeSec * 0.59f
+        val sx = (sin(p1x) * 0.056f + cos(p2x + p2y * 0.37f) * 0.041f + sin(p3y) * 0.025f + cos(p4x) * 0.014f) * calm
+        val sy = (cos(p1y) * 0.056f + sin(p2y - p2x * 0.37f) * 0.041f + cos(p3x) * 0.025f + sin(p4y) * 0.014f) * calm
+        return sx to sy
+    }
+
+    /** Evaluates one staggered concentric ceiling-drip ring layer in continuous world-space XZ. */
+    fun evaluateDripRingContribution(
+        worldX: Float,
+        worldZ: Float,
+        timeSec: Float,
+        phaseOffset: Float = 0f,
+        cellSizeM: Float = DRIP_RING_CELL_SIZE_M
+    ): DripRingSample {
+        val inv = 1f / cellSizeM.coerceAtLeast(0.5f)
+        val cx = floor(worldX * inv)
+        val cz = floor(worldZ * inv)
+        val lx = worldX * inv - cx - 0.5f
+        val lz = worldZ * inv - cz - 0.5f
+        val seed = waveHash(cx + phaseOffset * 13.7f, cz - phaseOffset * 9.3f)
+        val phase = fract(timeSec * 0.34f + seed * 7.3f + phaseOffset)
+        val ox = (waveHash(cx + 1.3f, cz + 4.7f) - 0.5f) * 0.52f
+        val oz = (waveHash(cx + 8.1f, cz + 2.9f) - 0.5f) * 0.52f
+        val dx = lx - ox
+        val dz = lz - oz
+        val r = hypot(dx, dz)
+        val radius = phase * 0.44f
+        val env = exp(-abs(r - radius) * 18.0f) * smoothstep(0.0f, 0.08f, phase) * (1.0f - phase)
+        val wave = sin((r - radius) * 58.0f) * env
+        val len = r.coerceAtLeast(1e-4f)
+        return DripRingSample(
+            slopeX = (dx / len) * wave * DRIP_RING_NORMAL_GAIN,
+            slopeY = (dz / len) * wave * DRIP_RING_NORMAL_GAIN,
+            envelope = env.coerceIn(0f, 1f)
+        )
+    }
+
+    /** Dual-layer continuous world-space interference/cellular caustics in `[0..1]`. */
+    fun evaluateCausticsIntensity(worldX: Float, worldZ: Float, timeSec: Float): Float {
+        val c1 = cellularWeb(worldX * 1.45f + timeSec * 0.18f, worldZ * 1.45f - timeSec * 0.12f)
+        val c2 = cellularWeb(worldX * 2.15f - timeSec * 0.14f + 3.7f, worldZ * 2.15f + timeSec * 0.19f - 2.1f)
+        val combined = minOf(c1, c2)
+        val ridge = smoothstep(0.18f, 0.72f, combined)
+        return (ridge * ridge).coerceIn(0f, 1f)
+    }
+
+    /** Smooth feathered shoreline factor (`0` at dry edge -> `1` deep inside flooded corridor). */
+    fun evaluateShorelineFactor(minDryEdgeDistM: Float, shoreNoise01: Float): Float {
+        val perturbed = minDryEdgeDistM + (shoreNoise01.coerceIn(0f, 1f) - 0.5f) * (WATER_SHORE_NOISE_AMP_M * 2f)
+        return smoothstep(-0.35f, WATER_SHORE_FEATHER_WIDTH_M, perturbed)
+    }
+
+    /** Beer-Lambert murky absorption transmittance (`r,g,b` strictly in `(0..1]`). */
+    fun evaluateMurkyDepthAbsorption(depth01: Float, ndv: Float): BeerLambertTransmittance {
+        val clampedDepth = depth01.coerceIn(0f, 1f)
+        val clampedNdv = ndv.coerceIn(0f, 1f)
+        val opticalDepth = (0.25f + (2.15f - 0.25f) * clampedDepth) + (1f - clampedNdv) * 0.85f
+        return BeerLambertTransmittance(
+            r = exp(-2.80f * opticalDepth).coerceIn(0.0001f, 1f),
+            g = exp(-1.55f * opticalDepth).coerceIn(0.0001f, 1f),
+            b = exp(-1.32f * opticalDepth).coerceIn(0.0001f, 1f)
+        )
+    }
+
+    /** Distance-attenuated planar reflection UV distortion clamped safely to `[0.002..0.998]`. */
+    fun computeDistortedReflectionUv(
+        vpU: Float,
+        vpV: Float,
+        slopeX: Float,
+        slopeY: Float,
+        distM: Float
+    ): Pair<Float, Float> {
+        val t = smoothstep(2.0f, 22.0f, distM)
+        val distortScale = REFLECTION_DISTORTION_NEAR + (REFLECTION_DISTORTION_FAR - REFLECTION_DISTORTION_NEAR) * t
+        val rawU = vpU + slopeX * distortScale
+        val rawV = (1f - vpV) + slopeY * distortScale
+        return clampReflectionUv(rawU, rawV)
+    }
+
+    private fun cellularWeb(px: Float, pz: Float): Float {
+        val ix = floor(px)
+        val iz = floor(pz)
+        val fx = px - ix
+        val fz = pz - iz
+        var minDist = 8f
+        for (oz in -1..1) {
+            for (ox in -1..1) {
+                val nx = ix + ox.toFloat()
+                val nz = iz + oz.toFloat()
+                val jx = ox.toFloat() + waveHash(nx, nz) * 0.78f - fx
+                val jz = oz.toFloat() + waveHash(nx + 7.3f, nz + 3.1f) * 0.78f - fz
+                val d = sqrt(jx * jx + jz * jz)
+                if (d < minDist) minDist = d
+            }
+        }
+        return minDist.coerceIn(0f, 1.5f)
+    }
+
+    private fun fract(v: Float): Float = v - floor(v)
+
+    private fun mod64(v: Float): Float {
+        val r = v % 64f
+        return if (r < 0f) r + 64f else r
+    }
 
     /**
      * Computes a right-handed planar-mirrored camera across horizontal plane `y = planeY`.
@@ -208,7 +421,7 @@ object PlanarWaterMath {
         return when {
             fallbackReason != null -> "WTR: $state FALLBACK: $fallbackReason"
             effectiveTier == EffectiveWaterTier.ULTRA_PLANAR ->
-                "WTR: $state PLANAR RT=$rtLabel ${if (passActive) "OK" else "IDLE"}"
+                "WTR: $state PLANAR ${REFLECTION_TAP_COUNT}-TAP d=$REFLECTION_DISTORTION_NEAR RT=$rtLabel ${if (passActive) "OK" else "IDLE"}"
             effectiveTier == EffectiveWaterTier.LOW_OPAQUE -> "WTR: $state LOW_OPAQUE"
             else -> "WTR: $state STD"
         }
