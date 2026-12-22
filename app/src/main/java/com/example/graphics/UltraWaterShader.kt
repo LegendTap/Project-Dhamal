@@ -12,7 +12,7 @@ package com.example.graphics
  */
 object UltraWaterShader {
     const val MATERIAL_NAME = "UndergroundWaterUltraPlanar"
-    const val OPTIONS_SIGNATURE = "SURFACE|UNLIT|ULTRA_UE_DUAL_HDR_5TAP|OPAQUE|dw=true|req=TANGENTS|hp=HIGH|PERF|dry=4|steps=6"
+    const val OPTIONS_SIGNATURE = "SURFACE|UNLIT|ULTRA_UE_DUAL_HDR_5TAP|OPAQUE|dw=true|req=TANGENTS|hp=HIGH|PERF|dry=4|steps=6|basin=-0.58"
 
     const val SAMPLER_REFLECTION = "reflectionMap"
     const val SAMPLER_REFRACTION = "refractionMap"
@@ -252,13 +252,13 @@ object UltraWaterShader {
             // Physical water Schlick Fresnel (IOR ~ 1.333 => F0 = 0.02).
             highp float fresnel = 0.02 + 0.98 * pow(max(1.0 - ndv, 0.0), 5.0);
 
-            // 4. Depth field & real optical underwater refraction + RGB chromatic dispersion.
+            // 4. Depth field calibrated for 0.42m recessed basin (submerged steps remain clearly legible).
             highp float depthNoise = uNoiseC2(worldXZ * 0.25 + vec2(4.1, 8.3)) * 0.55
                 + uNoiseC2(worldXZ * 0.61 + vec2(-5.2, 2.9)) * 0.45;
-            highp float depth01 = clamp(mix(0.16, 0.95, depthNoise) * smoothstep(0.0, 4.2, shoreDist + 0.6), 0.03, 1.0);
-            highp float opticalDepth = mix(0.14, 1.85, depth01) + (1.0 - ndv) * 0.72;
+            highp float depth01 = clamp(mix(0.22, 0.85, depthNoise) * smoothstep(0.0, 4.2, shoreDist + 0.6), 0.12, 0.92);
+            highp float opticalDepth = mix(0.18, 1.15, depth01) + (1.0 - ndv) * 0.58;
 
-            highp float refrScale = mix(0.055, 0.018, smoothstep(1.5, 18.0, camDist)) * mix(0.15, 1.0, depth01) * puddle;
+            highp float refrScale = mix(0.048, 0.016, smoothstep(1.5, 18.0, camDist)) * mix(0.22, 1.0, depth01) * puddle;
             highp vec2 refrOff = slope * refrScale;
             highp float chromaAmt = (0.0008 + 0.0009 * rippleEnergy) * puddle;
             highp vec2 chromaDir = normalize(slope + vec2(1e-4, 1e-4)) * chromaAmt;
@@ -272,10 +272,10 @@ object UltraWaterShader {
                 refrHdr = vec3(0.008, 0.016, 0.019);
             }
 
-            // Beer-Lambert murky absorption (shallow olive-slate -> deep murky black-teal).
-            highp vec3 transmittance = exp(-vec3(2.45, 1.38, 1.18) * opticalDepth);
-            highp vec3 shallowTint = vec3(0.022, 0.034, 0.026);
-            highp vec3 deepTint = vec3(0.004, 0.012, 0.017);
+            // Beer-Lambert murky absorption (translucent olive-slate near steps -> murky olive-teal deep).
+            highp vec3 transmittance = exp(-vec3(1.85, 1.05, 0.90) * opticalDepth);
+            highp vec3 shallowTint = vec3(0.026, 0.040, 0.032);
+            highp vec3 deepTint = vec3(0.005, 0.015, 0.019);
             highp vec3 scatter = mix(shallowTint, deepTint, depth01);
             highp vec3 underWaterHdr = refrHdr * transmittance + scatter * (1.0 - transmittance);
 
@@ -286,8 +286,10 @@ object UltraWaterShader {
             highp float causticPat = clamp(min(caust1, caust2) * 1.35 + (caust1 + caust2) * 0.25, 0.0, 1.0);
             causticPat = causticPat * causticPat;
 
+            // Dynamic eye height above water (2.02m on dry upper floor, 1.02m wading in -1.00m basin).
+            highp float eyeAboveWater = clamp(1.44 - getUserWorldPosition().y, 0.35, 3.5);
             // Flashlight cone boost on floor caustics (NO diffuse grey circle painted on top!).
-            highp vec3 fragFromEye = normalize(vec3(relXZ.x, -1.38, relXZ.y));
+            highp vec3 fragFromEye = normalize(vec3(relXZ.x, -eyeAboveWater, relXZ.y));
             highp float spotCos = dot(fragFromEye, normalize(materialParams.flashlightDir.xyz));
             highp float flashCone = smoothstep(0.76, 0.96, spotCos) * flashOn * exp(-camDist * 0.075);
             highp float floorLuma = dot(refrHdr, vec3(0.2126, 0.7152, 0.0722));
@@ -325,7 +327,7 @@ object UltraWaterShader {
 
             // 7. Analytical GGX flashlight micro-glint (crisp moving liquid highlight, ZERO diffuse wash!).
             highp float rough = clamp(mix(0.06, 0.14, rippleEnergy * 0.7 + (1.0 - calm) * 0.25), 0.06, 0.16);
-            highp vec3 lightVec = normalize(vec3(-relXZ.x, 1.42, -relXZ.y));
+            highp vec3 lightVec = normalize(vec3(-relXZ.x, eyeAboveWater, -relXZ.y));
             highp vec3 halfVec = normalize(lightVec + viewDir);
             highp float ndh = max(dot(worldN, halfVec), 0.0);
             highp float a = rough * rough;

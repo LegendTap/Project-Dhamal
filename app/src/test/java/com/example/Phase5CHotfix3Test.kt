@@ -151,7 +151,7 @@ class Phase5CHotfix3Test {
 
     @Test
     fun runtimeMaterialCache_bumpedToV6AndRejectsV5Blob() {
-        assertEquals(6, MaterialCacheKey.CACHE_SCHEMA_VERSION)
+        assertEquals(7, MaterialCacheKey.CACHE_SCHEMA_VERSION)
         val vk = RuntimeMaterialCache.keyFor("VULKAN", "UndergroundWaterUltraPlanar", "opt", "void material(){}", "VULKAN", "MOBILE")
         val gl = RuntimeMaterialCache.keyFor("OPENGL", "UndergroundWaterUltraPlanar", "opt", "void material(){}", "OPENGL", "MOBILE")
         assertNotEquals(vk.toDigest(), gl.toDigest())

@@ -277,7 +277,9 @@ class PlanarWaterReflectionController(
             playerWorldX = playerController.worldX,
             playerWorldZ = playerController.worldZ
         )
-        val inFloodedZone = hasFlooded && nearestDist <= 0.1 && !worldManager.isTransitMode
+        val inFloodedZone = hasFlooded &&
+            !worldManager.isTransitMode &&
+            com.example.world.FloodedBasinLayout.isSubmerged(playerController.worldY.toFloat())
 
         val dt = if (lastElapsedTimeSec.isNaN()) {
             0.016f
@@ -332,11 +334,9 @@ class PlanarWaterReflectionController(
         val fy = fwdScratch[1].toDouble()
         val fz = fwdScratch[2].toDouble()
 
-        val dryNeighborBoxes = findNearestDryBorderBoxes(
-            worldManager = worldManager,
-            playerWorldX = playerController.worldX,
-            playerWorldZ = playerController.worldZ
-        )
+        // Physical basin walls and recessed stair risers now contain water at y = -0.58 m;
+        // disable dry-chunk receding fade boxes so water meets submerged steps cleanly.
+        val dryNeighborBoxes: List<RelativeBox2D> = emptyList()
         val aspect = viewportWidth.toFloat() / viewportHeight.coerceAtLeast(1).toFloat()
         materialFactory.updateUltraWaterCameraAndTime(
             timeSec = elapsedTimeSec,

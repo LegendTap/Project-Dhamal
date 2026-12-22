@@ -109,7 +109,10 @@ import com.example.graphics.QualityPreset
 import com.example.graphics.RendererBackendPref
 import com.example.graphics.RuntimeMaterialCache
 import com.example.graphics.UltraWaterMode
+import com.example.world.ChunkCoord
+import com.example.world.ChunkLayout
 import com.example.world.ChunkLayoutGenerator
+import com.example.world.FloodedBasinLayout
 import com.example.world.blueprint.RegionCatalog
 import com.example.world.render.EnvironmentProfileCatalog
 import com.example.net.CoordinateFrame
@@ -222,7 +225,9 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private val hudBackendLabel = mutableStateOf("OPENGL ES 3.2")
     private val hudUltraWaterMode = mutableStateOf(UltraWaterMode.PLANAR)
     private val hudWaterStatus = mutableStateOf("WTR: INIT")
+    private val hudBasinStatus = mutableStateOf("BASIN: y=0.00 depth=0.00m")
     private val hudPreviousAbortBreadcrumb = mutableStateOf<String?>(null)
+    private val basinAnchorCache = HashMap<ChunkCoord, Pair<ChunkLayout, List<FloodedBasinLayout.StairPortalAnchor>>>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -511,6 +516,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         backendLabel = hudBackendLabel.value,
                         ultraWaterMode = hudUltraWaterMode.value,
                         waterStatus = hudWaterStatus.value,
+                        basinStatus = hudBasinStatus.value,
                         previousAbortBreadcrumb = hudPreviousAbortBreadcrumb.value,
                         switchingBackend = hudSwitchingBackend.value,
                         lastError = hudLastError.value,
@@ -997,6 +1003,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             if (::planarWaterController.isInitialized) {
                 hudWaterStatus.value = planarWaterController.statusLine()
             }
+            hudBasinStatus.value = FloodedBasinLayout.formatDebugStatus(playerController.worldY.toFloat())
             fpsAccumTime = 0f
             fpsFrameCount = 0
         }
@@ -1014,9 +1021,17 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             isTransitMode = worldChunkManager.isTransitMode
         )
         playerController.isSprinting = allowSprint
+        val savedMoveX = playerController.moveInputX
+        val savedMoveY = playerController.moveInputY
         if (inputBlocked) {
             playerController.moveInputX = 0f
             playerController.moveInputY = 0f
+        } else if (playerController.currentFrame != CoordinateFrame.TRAIN) {
+            val wadingScale = FloodedBasinLayout.wadingSpeedMultiplier(
+                FloodedBasinLayout.waterDepthAt(playerController.worldY.toFloat())
+            )
+            playerController.moveInputX = savedMoveX * wadingScale
+            playerController.moveInputY = savedMoveY * wadingScale
         }
 
         // Update First-Person Controller & Physics Collision (WORLD or TRAIN frame)
@@ -1026,10 +1041,14 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             trainLocalColliders = worldChunkManager.getTrainLocalColliders(),
             trainPose = worldChunkManager.currentTrainPose,
             canBoardOrExitTrain = worldChunkManager.canBoardOrExitTrain(),
-            sampleFloorHeight = worldChunkManager::sampleFloorHeight,
+            sampleFloorHeight = ::sampleBasinAwareFloorHeight,
             isAtDoorwayZ = worldChunkManager::isAtDoorwayZ,
             isTransitMode = worldChunkManager.isTransitMode
         )
+        if (!inputBlocked) {
+            playerController.moveInputX = savedMoveX
+            playerController.moveInputY = savedMoveY
+        }
         val playerCoord = ChunkLayoutGenerator.chunkCoordForWorldPos(playerController.worldX, playerController.worldZ)
         val activeRegionId = if (worldChunkManager.isTransitMode || (playerController.worldX <= ChunkLayoutGenerator.STATION_MAX_X && playerController.worldZ in -51.0..76.0)) {
             "CENTRAL_METRO_CORE"
@@ -1038,11 +1057,11 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         }
         audioEngine.setEnvironmentRegion(activeRegionId, EnvironmentProfileCatalog.defaultBusForRegion(activeRegionId))
         if (stepTriggered) {
-            val surface = EnvironmentAudioController.classifySurface(
+            val surface = EnvironmentAudioController.classifyBasinSurface(
                 inTrainFrame = playerController.currentFrame == CoordinateFrame.TRAIN,
                 inStationConcourse = playerController.worldX in -1.5..42.6 && playerController.worldZ in -36.2..36.2,
                 inTrackBed = playerController.worldX in -12.6..-1.5 && playerController.worldZ in -76.0..76.0,
-                regionId = activeRegionId
+                playerGroundY = playerController.worldY.toFloat()
             )
             audioEngine.playFootstep(playerController.isSprinting, surface)
             if (EntityFeatureConfig.HOSTILE_ENTITIES_ENABLED && playerController.isSprinting) {
@@ -1315,6 +1334,34 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         )
     }
 
+    private fun sampleBasinAwareFloorHeight(worldX: Double, worldZ: Double): Double {
+        val baseHeight = worldChunkManager.sampleFloorHeight(worldX, worldZ)
+        if (baseHeight != 0.0) return baseHeight
+        if (worldChunkManager.isTransitMode ||
+            (worldX <= ChunkLayoutGenerator.STATION_MAX_X && worldZ in -51.0..76.0)
+        ) {
+            return 0.0
+        }
+        val coord = ChunkLayoutGenerator.chunkCoordForWorldPos(worldX, worldZ)
+        val layout = worldChunkManager.streamer.chunkLayouts[coord] ?: return 0.0
+        if (!FloodedBasinLayout.isChunkFlooded(coord.cx, coord.cz, layout.district)) return 0.0
+        val cached = basinAnchorCache[coord]
+        val anchors = if (cached != null && cached.first === layout) {
+            cached.second
+        } else {
+            if (basinAnchorCache.size > 64) basinAnchorCache.clear()
+            FloodedBasinLayout.collectBoundaryStairAnchors(layout).also {
+                basinAnchorCache[coord] = layout to it
+            }
+        }
+        return FloodedBasinLayout.sampleGroundHeightForAnchors(
+            worldX = worldX,
+            worldZ = worldZ,
+            chunkFlooded = true,
+            anchors = anchors
+        ).toDouble()
+    }
+
     private fun presetToStreamingQuality(preset: QualityPreset): StreamingQuality = when (preset) {
         QualityPreset.LOW -> StreamingQuality.LOW
         QualityPreset.MEDIUM -> StreamingQuality.MEDIUM
@@ -1388,6 +1435,7 @@ private fun GameHudOverlay(
     backendLabel: String,
     ultraWaterMode: UltraWaterMode,
     waterStatus: String,
+    basinStatus: String,
     previousAbortBreadcrumb: String?,
     switchingBackend: Boolean,
     lastError: String?,
@@ -1668,6 +1716,12 @@ private fun GameHudOverlay(
                                 fontSize = 9.sp,
                                 color = if (EntityFeatureConfig.HOSTILE_ENTITIES_ENABLED) Color(0xFFFFB240) else Color(0xFF94A3B8),
                                 modifier = Modifier.testTag("entity_debug_status")
+                            )
+                            Text(
+                                text = basinStatus,
+                                fontSize = 9.sp,
+                                color = if (basinStatus.contains("depth=0.00m")) Color(0xFFCBD5E1) else Color(0xFF7BE0AD),
+                                modifier = Modifier.testTag("basin_debug_status")
                             )
                             previousAbortBreadcrumb?.let { bc ->
                                 Text(

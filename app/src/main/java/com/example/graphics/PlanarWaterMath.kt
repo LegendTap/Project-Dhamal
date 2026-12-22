@@ -168,8 +168,8 @@ class FootstepRippleRingBuffer(
 }
 
 object PlanarWaterMath {
-    /** Exact top Y of flooded corridor water slabs in ChunkGeometryBuilder (centerY 0.019 + halfH 0.007). */
-    const val WATER_PLANE_Y_M = 0.026
+    /** Exact top Y of recessed flooded basin water slabs (-0.58 m over -1.00 m floor => 0.42 m depth). */
+    const val WATER_PLANE_Y_M = com.example.world.FloodedBasinLayout.WATER_SURFACE_Y.toDouble()
 
     /** Filament RenderableManager layer bits: bit 0 = world/characters, bit 1 = water, bit 2 = flooded floor slab. */
     const val WORLD_LAYER_BIT = 0x01

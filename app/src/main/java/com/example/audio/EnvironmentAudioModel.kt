@@ -223,6 +223,24 @@ class EnvironmentAudioController(
         }
 
         /**
+         * Elevation-aware surface classification for UNI 5D sunken basins:
+         * dry upper stair steps (`>= -0.58 m`) sound like concrete, while submerged
+         * lower steps & basin floor (`< -0.58 m`) trigger wet wading water footsteps.
+         */
+        fun classifyBasinSurface(
+            inTrainFrame: Boolean,
+            inStationConcourse: Boolean,
+            inTrackBed: Boolean,
+            playerGroundY: Float
+        ): SurfaceMaterialType = when {
+            inTrainFrame -> SurfaceMaterialType.TRAIN_METAL
+            inTrackBed -> SurfaceMaterialType.TRACK_BALLAST
+            com.example.world.FloodedBasinLayout.isSubmerged(playerGroundY) -> SurfaceMaterialType.WATER
+            inStationConcourse -> SurfaceMaterialType.STATION_TILE
+            else -> SurfaceMaterialType.CONCRETE
+        }
+
+        /**
          * Computes listener-relative distance attenuation and equal-power stereo pan.
          * Convention matches FirstPersonController: yaw=0 faces +X, right = (-sin(yaw), cos(yaw)).
          */

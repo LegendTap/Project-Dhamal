@@ -24,7 +24,7 @@ class Phase5CHotfix2Test {
 
     @Test
     fun runtimeMaterialCache_usesSchemaV6AndRejectsOldPayload() {
-        assertEquals(6, MaterialCacheKey.CACHE_SCHEMA_VERSION)
+        assertEquals(7, MaterialCacheKey.CACHE_SCHEMA_VERSION)
 
         val payload = byteArrayOf(10, 20, 30, 40, 50)
         val encodedV6 = RuntimeMaterialCache.encode(payload)
@@ -196,7 +196,7 @@ class Phase5CHotfix2Test {
                 upX = rawUp[0], upY = rawUp[1], upZ = rawUp[2]
             )
 
-            // Eye Y mirrored strictly across y = 0.026 m.
+            // Eye Y mirrored strictly across PlanarWaterMath.WATER_PLANE_Y_M (-0.58 m sunken basin).
             val expectedEyeY = 2.0 * PlanarWaterMath.WATER_PLANE_Y_M - eye[1]
             assertEquals(eye[0], mirrored.eyeX, 1e-9)
             assertEquals(expectedEyeY, mirrored.eyeY, 1e-9)
@@ -322,7 +322,7 @@ class Phase5CHotfix2Test {
             PlanarWaterMath.shouldRenderPlanarPass("ULTRA", UltraWaterMode.PLANAR, true, false, true, 64.1, 1.65)
         )
         assertFalse(
-            PlanarWaterMath.shouldRenderPlanarPass("ULTRA", UltraWaterMode.PLANAR, true, false, true, 12.0, 0.04)
+            PlanarWaterMath.shouldRenderPlanarPass("ULTRA", UltraWaterMode.PLANAR, true, false, true, 12.0, PlanarWaterMath.WATER_PLANE_Y_M + 0.01)
         )
     }
 

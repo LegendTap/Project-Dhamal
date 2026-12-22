@@ -41,7 +41,8 @@ object ChunkGeometryBuilder {
         val districtMat: DistrictMaterialSet = materials.forRegion(regionId)
         val originX = layout.chunkOriginX
         val originZ = layout.chunkOriginZ
-        val isFlooded = regionId == "FLOODED_INFRASTRUCTURE" || layout.district == DistrictType.FLOODED_MAINTENANCE
+        val isFlooded = FloodedBasinLayout.isChunkFlooded(layout.coord.cx, layout.coord.cz, layout.district)
+        val floorY = if (isFlooded) FloodedBasinLayout.FLOODED_FLOOR_Y else FloodedBasinLayout.UPPER_FLOOR_Y
 
         // 1. Render optional 2x2 unified chamber hall if present
         layout.chamber2x2?.let { chamber ->
@@ -57,7 +58,8 @@ object ChunkGeometryBuilder {
                 colliders = colliders,
                 lights = lights,
                 originX = originX,
-                originZ = originZ
+                originZ = originZ,
+                floorY = floorY
             )
         }
 
@@ -79,7 +81,8 @@ object ChunkGeometryBuilder {
                     colliders = colliders,
                     lights = lights,
                     chunkOriginX = originX,
-                    chunkOriginZ = originZ
+                    chunkOriginZ = originZ,
+                    floorY = floorY
                 )
             }
         }
@@ -96,7 +99,8 @@ object ChunkGeometryBuilder {
                 greenLedBatch = greenLedBatch,
                 colliders = colliders,
                 originX = originX,
-                originZ = originZ
+                originZ = originZ,
+                floorY = floorY
             )
         }
 
@@ -109,8 +113,23 @@ object ChunkGeometryBuilder {
                 lightBatch = lightBatch,
                 emergencyBatch = emergencyBatch,
                 greenLedBatch = greenLedBatch,
-                colliders = colliders
+                colliders = colliders,
+                floorY = floorY
             )
+        }
+
+        // 5. Recessed basin threshold coping, cheek trim & modular 5-step placeholder stairs
+        if (isFlooded) {
+            val stairAnchors = FloodedBasinLayout.collectBoundaryStairAnchors(layout)
+            for (anchor in stairAnchors) {
+                buildBoundaryStairPortal(
+                    anchor = anchor,
+                    originX = originX,
+                    originZ = originZ,
+                    floorBatch = floorBatch,
+                    concreteBatch = concreteBatch
+                )
+            }
         }
 
         val spawned = ArrayList<WorldRenderEntity>(8)
@@ -168,7 +187,8 @@ object ChunkGeometryBuilder {
         colliders: MutableList<AabbCollider>,
         lights: MutableList<Triple<Double, Double, Double>>,
         originX: Double,
-        originZ: Double
+        originZ: Double,
+        floorY: Float = 0f
     ) {
         val cx = chamber.localCenterX.toFloat()
         val cz = chamber.localCenterZ.toFloat()
@@ -177,11 +197,16 @@ object ChunkGeometryBuilder {
         val corrH = ChunkLayoutGenerator.CORRIDOR_HEIGHT.toFloat() // 3.6m
         val halfW = ChunkLayoutGenerator.CORRIDOR_HALF_WIDTH.toFloat() // 2.2m
         val wt = 0.35f
+        val fullWallH = ch - floorY
+        val fullWallMidY = (ch + floorY) * 0.5f
 
-        // Unified floor & ceiling slabs
-        floorBatch.addBox(cx, -0.15f, cz, halfSpan * 2f + 0.70f, 0.30f, halfSpan * 2f + 0.70f, 0.32f)
+        // Unified floor & ceiling slabs (flooded basin lowers floor to -1.00m, water sits at -0.58m)
+        floorBatch.addBox(cx, floorY - 0.15f, cz, halfSpan * 2f + 0.70f, 0.30f, halfSpan * 2f + 0.70f, 0.32f)
         concreteBatch.addBox(cx, ch + 0.15f, cz, halfSpan * 2f + 0.70f, 0.30f, halfSpan * 2f + 0.70f, 0.28f)
-        waterBatch?.addBox(cx, 0.019f, cz, halfSpan * 2f - 0.10f, 0.014f, halfSpan * 2f - 0.10f, 0.25f)
+        waterBatch?.addBox(
+            cx, FloodedBasinLayout.WATER_SLAB_CENTER_Y, cz,
+            halfSpan * 2f - 0.10f, FloodedBasinLayout.WATER_SLAB_THICKNESS_M, halfSpan * 2f - 0.10f, 0.25f
+        )
 
         // Transverse ceiling structural girders + industrial conduits
         for (beamZ in listOf(-4.5f, 4.5f)) {
@@ -189,13 +214,13 @@ object ChunkGeometryBuilder {
             pipeBatch.addCylinder(cx, ch - 0.65f, cz + beamZ, 0.14f, halfSpan * 2f, Axis.X, 8, 0.4f)
         }
 
-        // 4 monumental concrete pillars inside the 2x2 hall
+        // 4 monumental concrete pillars inside the 2x2 hall (extended down to floorY)
         for (pxSign in listOf(-1f, 1f)) {
             for (pzSign in listOf(-1f, 1f)) {
                 val px = cx + pxSign * 4.5f
                 val pz = cz + pzSign * 4.5f
-                concreteBatch.addBox(px, ch * 0.5f, pz, 0.90f, ch, 0.90f, 0.45f)
-                concreteBatch.addBox(px, 0.25f, pz, 1.15f, 0.50f, 1.15f, 0.45f)
+                concreteBatch.addBox(px, fullWallMidY, pz, 0.90f, fullWallH, 0.90f, 0.45f)
+                concreteBatch.addBox(px, floorY + 0.25f, pz, 1.15f, 0.50f, 1.15f, 0.45f)
                 colliders.add(
                     AabbCollider(
                         originX + px - 0.52,
@@ -219,7 +244,7 @@ object ChunkGeometryBuilder {
         // Corner columns at +-11.175
         for (sx in listOf(-1f, 1f)) {
             for (sz in listOf(-1f, 1f)) {
-                concreteBatch.addBox(cx + sx * (halfSpan + wt * 0.5f), ch * 0.5f, cz + sz * (halfSpan + wt * 0.5f), wt, ch, wt, 0.4f)
+                concreteBatch.addBox(cx + sx * (halfSpan + wt * 0.5f), fullWallMidY, cz + sz * (halfSpan + wt * 0.5f), wt, fullWallH, wt, 0.4f)
             }
         }
 
@@ -231,11 +256,11 @@ object ChunkGeometryBuilder {
 
         fun buildWallPairAlongX(wallZ: Float, collZMin: Double, collZMax: Double, openLeft: Boolean, openRight: Boolean, stubZ: Float, stubOpenN: Boolean, stubOpenS: Boolean) {
             // Corner jambs [-11.0..-10.2] & [10.2..11.0], center pier [-5.8..5.8]
-            tileBatch.addBox(cx - 10.6f, ch * 0.5f, wallZ, 0.8f, ch, wt, 0.4f)
+            tileBatch.addBox(cx - 10.6f, fullWallMidY, wallZ, 0.8f, fullWallH, wt, 0.4f)
             colliders.add(AabbCollider(originX + cx - 11.0, originX + cx - 10.2, collZMin, collZMax, "chamber_wall"))
-            tileBatch.addBox(cx, ch * 0.5f, wallZ, 11.6f, ch, wt, 0.4f)
+            tileBatch.addBox(cx, fullWallMidY, wallZ, 11.6f, fullWallH, wt, 0.4f)
             colliders.add(AabbCollider(originX + cx - 5.8, originX + cx + 5.8, collZMin, collZMax, "chamber_wall"))
-            tileBatch.addBox(cx + 10.6f, ch * 0.5f, wallZ, 0.8f, ch, wt, 0.4f)
+            tileBatch.addBox(cx + 10.6f, fullWallMidY, wallZ, 0.8f, fullWallH, wt, 0.4f)
             colliders.add(AabbCollider(originX + cx + 10.2, originX + cx + 11.0, collZMin, collZMax, "chamber_wall"))
 
             // Bay -8.0 ([-10.2..-5.8])
@@ -246,10 +271,11 @@ object ChunkGeometryBuilder {
                     floorBatch = floorBatch, concreteBatch = concreteBatch, tileBatch = tileBatch,
                     pipeBatch = pipeBatch, lightBatch = lightBatch, waterBatch = waterBatch,
                     colliders = colliders, lights = lights, originWorldX = originX, originWorldZ = originZ,
-                    openNorth = stubOpenN, openSouth = stubOpenS, openEast = false, openWest = false
+                    openNorth = stubOpenN, openSouth = stubOpenS, openEast = false, openWest = false,
+                    floorY = floorY
                 )
             } else {
-                tileBatch.addBox(cx - 8.0f, ch * 0.5f, wallZ, halfW * 2f, ch, wt, 0.4f)
+                tileBatch.addBox(cx - 8.0f, fullWallMidY, wallZ, halfW * 2f, fullWallH, wt, 0.4f)
                 colliders.add(AabbCollider(originX + cx - 10.2, originX + cx - 5.8, collZMin, collZMax, "chamber_wall"))
             }
 
@@ -261,20 +287,21 @@ object ChunkGeometryBuilder {
                     floorBatch = floorBatch, concreteBatch = concreteBatch, tileBatch = tileBatch,
                     pipeBatch = pipeBatch, lightBatch = lightBatch, waterBatch = waterBatch,
                     colliders = colliders, lights = lights, originWorldX = originX, originWorldZ = originZ,
-                    openNorth = stubOpenN, openSouth = stubOpenS, openEast = false, openWest = false
+                    openNorth = stubOpenN, openSouth = stubOpenS, openEast = false, openWest = false,
+                    floorY = floorY
                 )
             } else {
-                tileBatch.addBox(cx + 8.0f, ch * 0.5f, wallZ, halfW * 2f, ch, wt, 0.4f)
+                tileBatch.addBox(cx + 8.0f, fullWallMidY, wallZ, halfW * 2f, fullWallH, wt, 0.4f)
                 colliders.add(AabbCollider(originX + cx + 5.8, originX + cx + 10.2, collZMin, collZMax, "chamber_wall"))
             }
         }
 
         fun buildWallPairAlongZ(wallX: Float, collXMin: Double, collXMax: Double, openNorthBay: Boolean, openSouthBay: Boolean, stubX: Float, stubOpenE: Boolean, stubOpenW: Boolean) {
-            tileBatch.addBox(wallX, ch * 0.5f, cz - 10.6f, wt, ch, 0.8f, 0.4f)
+            tileBatch.addBox(wallX, fullWallMidY, cz - 10.6f, wt, fullWallH, 0.8f, 0.4f)
             colliders.add(AabbCollider(collXMin, collXMax, originZ + cz - 11.0, originZ + cz - 10.2, "chamber_wall"))
-            tileBatch.addBox(wallX, ch * 0.5f, cz, wt, ch, 11.6f, 0.4f)
+            tileBatch.addBox(wallX, fullWallMidY, cz, wt, fullWallH, 11.6f, 0.4f)
             colliders.add(AabbCollider(collXMin, collXMax, originZ + cz - 5.8, originZ + cz + 5.8, "chamber_wall"))
-            tileBatch.addBox(wallX, ch * 0.5f, cz + 10.6f, wt, ch, 0.8f, 0.4f)
+            tileBatch.addBox(wallX, fullWallMidY, cz + 10.6f, wt, fullWallH, 0.8f, 0.4f)
             colliders.add(AabbCollider(collXMin, collXMax, originZ + cz + 10.2, originZ + cz + 11.0, "chamber_wall"))
 
             if (openNorthBay) {
@@ -284,10 +311,11 @@ object ChunkGeometryBuilder {
                     floorBatch = floorBatch, concreteBatch = concreteBatch, tileBatch = tileBatch,
                     pipeBatch = pipeBatch, lightBatch = lightBatch, waterBatch = waterBatch,
                     colliders = colliders, lights = lights, originWorldX = originX, originWorldZ = originZ,
-                    openNorth = false, openSouth = false, openEast = stubOpenE, openWest = stubOpenW
+                    openNorth = false, openSouth = false, openEast = stubOpenE, openWest = stubOpenW,
+                    floorY = floorY
                 )
             } else {
-                tileBatch.addBox(wallX, ch * 0.5f, cz - 8.0f, wt, ch, halfW * 2f, 0.4f)
+                tileBatch.addBox(wallX, fullWallMidY, cz - 8.0f, wt, fullWallH, halfW * 2f, 0.4f)
                 colliders.add(AabbCollider(collXMin, collXMax, originZ + cz - 10.2, originZ + cz - 5.8, "chamber_wall"))
             }
 
@@ -298,10 +326,11 @@ object ChunkGeometryBuilder {
                     floorBatch = floorBatch, concreteBatch = concreteBatch, tileBatch = tileBatch,
                     pipeBatch = pipeBatch, lightBatch = lightBatch, waterBatch = waterBatch,
                     colliders = colliders, lights = lights, originWorldX = originX, originWorldZ = originZ,
-                    openNorth = false, openSouth = false, openEast = stubOpenE, openWest = stubOpenW
+                    openNorth = false, openSouth = false, openEast = stubOpenE, openWest = stubOpenW,
+                    floorY = floorY
                 )
             } else {
-                tileBatch.addBox(wallX, ch * 0.5f, cz + 8.0f, wt, ch, halfW * 2f, 0.4f)
+                tileBatch.addBox(wallX, fullWallMidY, cz + 8.0f, wt, fullWallH, halfW * 2f, 0.4f)
                 colliders.add(AabbCollider(collXMin, collXMax, originZ + cz + 5.8, originZ + cz + 10.2, "chamber_wall"))
             }
         }
@@ -366,7 +395,8 @@ object ChunkGeometryBuilder {
         colliders: MutableList<AabbCollider>,
         lights: MutableList<Triple<Double, Double, Double>>,
         chunkOriginX: Double,
-        chunkOriginZ: Double
+        chunkOriginZ: Double,
+        floorY: Float = 0f
     ) {
         val localX = cell.localCenterX.toFloat()
         val localZ = cell.localCenterZ.toFloat()
@@ -375,10 +405,15 @@ object ChunkGeometryBuilder {
         val wt = 0.35f
         val cellSize = ChunkLayoutGenerator.CELL_SIZE.toFloat()
         val armLen = (cellSize * 0.5f) - halfW
+        val wallH = h - floorY
+        val wallMidY = (h + floorY) * 0.5f
 
-        floorBatch.addBox(localX, -0.15f, localZ, halfW * 2f + 0.7f, 0.30f, halfW * 2f + 0.7f, 0.4f)
+        floorBatch.addBox(localX, floorY - 0.15f, localZ, halfW * 2f + 0.7f, 0.30f, halfW * 2f + 0.7f, 0.4f)
         concreteBatch.addBox(localX, h + 0.15f, localZ, halfW * 2f + 0.7f, 0.30f, halfW * 2f + 0.7f, 0.4f)
-        waterBatch?.addBox(localX, 0.019f, localZ, halfW * 2f - 0.06f, 0.014f, halfW * 2f - 0.06f, 0.35f)
+        waterBatch?.addBox(
+            localX, FloodedBasinLayout.WATER_SLAB_CENTER_Y, localZ,
+            halfW * 2f - 0.06f, FloodedBasinLayout.WATER_SLAB_THICKNESS_M, halfW * 2f - 0.06f, 0.35f
+        )
         lightBatch.addBox(localX, h - 0.05f, localZ, 0.8f, 0.06f, 0.8f, 1.0f)
         lights.add(Triple(chunkOriginX + localX, h - 0.45, chunkOriginZ + localZ))
 
@@ -388,32 +423,32 @@ object ChunkGeometryBuilder {
                     buildStairwellStub(
                         localX, localZ, side, halfW, h, wt,
                         floorBatch, concreteBatch, tileBatch, pipeBatch, emergencyBatch,
-                        colliders, chunkOriginX, chunkOriginZ
+                        colliders, chunkOriginX, chunkOriginZ, floorY
                     )
                 }
                 cell.archetype == CellArchetype.MAINTENANCE_ALCOVE && cell.alcoveSide == side -> {
                     buildMaintenanceAlcove(
                         localX, localZ, side, halfW, h, wt,
                         floorBatch, concreteBatch, tileBatch, pipeBatch, lightBatch, waterBatch,
-                        colliders, chunkOriginX, chunkOriginZ
+                        colliders, chunkOriginX, chunkOriginZ, floorY
                     )
                 }
                 else -> {
                     when (side) {
                         CardinalSide.NORTH -> {
-                            tileBatch.addBox(localX, h * 0.5f, localZ - halfW - wt * 0.5f, halfW * 2f, h, wt, 0.4f)
+                            tileBatch.addBox(localX, wallMidY, localZ - halfW - wt * 0.5f, halfW * 2f, wallH, wt, 0.4f)
                             colliders.add(AabbCollider(chunkOriginX + localX - halfW, chunkOriginX + localX + halfW, chunkOriginZ + localZ - halfW - wt, chunkOriginZ + localZ - halfW))
                         }
                         CardinalSide.SOUTH -> {
-                            tileBatch.addBox(localX, h * 0.5f, localZ + halfW + wt * 0.5f, halfW * 2f, h, wt, 0.4f)
+                            tileBatch.addBox(localX, wallMidY, localZ + halfW + wt * 0.5f, halfW * 2f, wallH, wt, 0.4f)
                             colliders.add(AabbCollider(chunkOriginX + localX - halfW, chunkOriginX + localX + halfW, chunkOriginZ + localZ + halfW, chunkOriginZ + localZ + halfW + wt))
                         }
                         CardinalSide.WEST -> {
-                            tileBatch.addBox(localX - halfW - wt * 0.5f, h * 0.5f, localZ, wt, h, halfW * 2f, 0.4f)
+                            tileBatch.addBox(localX - halfW - wt * 0.5f, wallMidY, localZ, wt, wallH, halfW * 2f, 0.4f)
                             colliders.add(AabbCollider(chunkOriginX + localX - halfW - wt, chunkOriginX + localX - halfW, chunkOriginZ + localZ - halfW, chunkOriginZ + localZ + halfW))
                         }
                         CardinalSide.EAST -> {
-                            tileBatch.addBox(localX + halfW + wt * 0.5f, h * 0.5f, localZ, wt, h, halfW * 2f, 0.4f)
+                            tileBatch.addBox(localX + halfW + wt * 0.5f, wallMidY, localZ, wt, wallH, halfW * 2f, 0.4f)
                             colliders.add(AabbCollider(chunkOriginX + localX + halfW, chunkOriginX + localX + halfW + wt, chunkOriginZ + localZ - halfW, chunkOriginZ + localZ + halfW))
                         }
                     }
@@ -425,25 +460,29 @@ object ChunkGeometryBuilder {
             localX, localZ - halfW - armLen * 0.5f, armLen, alongZ = true, halfW = halfW,
             floorBatch, concreteBatch, tileBatch, pipeBatch, lightBatch, waterBatch,
             colliders, lights, chunkOriginX, chunkOriginZ,
-            openNorth = true, openSouth = true, openEast = false, openWest = false
+            openNorth = true, openSouth = true, openEast = false, openWest = false,
+            floorY = floorY
         )
         if (!cell.openS) emitClosedOrSpecial(CardinalSide.SOUTH) else addTunnelSegment(
             localX, localZ + halfW + armLen * 0.5f, armLen, alongZ = true, halfW = halfW,
             floorBatch, concreteBatch, tileBatch, pipeBatch, lightBatch, waterBatch,
             colliders, lights, chunkOriginX, chunkOriginZ,
-            openNorth = true, openSouth = true, openEast = false, openWest = false
+            openNorth = true, openSouth = true, openEast = false, openWest = false,
+            floorY = floorY
         )
         if (!cell.openW) emitClosedOrSpecial(CardinalSide.WEST) else addTunnelSegment(
             localX - halfW - armLen * 0.5f, localZ, armLen, alongZ = false, halfW = halfW,
             floorBatch, concreteBatch, tileBatch, pipeBatch, lightBatch, waterBatch,
             colliders, lights, chunkOriginX, chunkOriginZ,
-            openNorth = false, openSouth = false, openEast = true, openWest = true
+            openNorth = false, openSouth = false, openEast = true, openWest = true,
+            floorY = floorY
         )
         if (!cell.openE) emitClosedOrSpecial(CardinalSide.EAST) else addTunnelSegment(
             localX + halfW + armLen * 0.5f, localZ, armLen, alongZ = false, halfW = halfW,
             floorBatch, concreteBatch, tileBatch, pipeBatch, lightBatch, waterBatch,
             colliders, lights, chunkOriginX, chunkOriginZ,
-            openNorth = false, openSouth = false, openEast = true, openWest = true
+            openNorth = false, openSouth = false, openEast = true, openWest = true,
+            floorY = floorY
         )
     }
 
@@ -462,7 +501,8 @@ object ChunkGeometryBuilder {
         waterBatch: MeshBatchBuilder?,
         colliders: MutableList<AabbCollider>,
         originX: Double,
-        originZ: Double
+        originZ: Double,
+        floorY: Float = 0f
     ) {
         val depth = 2.0f
         val bayHalfW = 1.6f
@@ -471,17 +511,22 @@ object ChunkGeometryBuilder {
         val backDist = halfW + depth
         val cx = lx + side.dx * midDist
         val cz = lz + side.dz * midDist
+        val wallH = h - floorY
+        val wallMidY = (h + floorY) * 0.5f
 
         // Cheek pilasters narrowing 4.4m -> 3.2m
         if (alongZ) {
-            concreteBatch.addBox(lx - 1.9f, h * 0.5f, lz + side.dz * (halfW + wt * 0.5f), 0.6f, h, wt, 0.4f)
-            concreteBatch.addBox(lx + 1.9f, h * 0.5f, lz + side.dz * (halfW + wt * 0.5f), 0.6f, h, wt, 0.4f)
-            floorBatch.addBox(cx, -0.15f, cz, bayHalfW * 2f + 0.7f, 0.30f, depth, 0.4f)
-            waterBatch?.addBox(cx, 0.019f, cz, bayHalfW * 2f - 0.1f, 0.014f, depth - 0.08f, 0.35f)
+            concreteBatch.addBox(lx - 1.9f, wallMidY, lz + side.dz * (halfW + wt * 0.5f), 0.6f, wallH, wt, 0.4f)
+            concreteBatch.addBox(lx + 1.9f, wallMidY, lz + side.dz * (halfW + wt * 0.5f), 0.6f, wallH, wt, 0.4f)
+            floorBatch.addBox(cx, floorY - 0.15f, cz, bayHalfW * 2f + 0.7f, 0.30f, depth, 0.4f)
+            waterBatch?.addBox(
+                cx, FloodedBasinLayout.WATER_SLAB_CENTER_Y, cz,
+                bayHalfW * 2f - 0.1f, FloodedBasinLayout.WATER_SLAB_THICKNESS_M, depth - 0.08f, 0.35f
+            )
             concreteBatch.addBox(cx, h - 0.15f, cz, bayHalfW * 2f + 0.7f, 0.30f, depth, 0.4f)
-            tileBatch.addBox(cx - bayHalfW - wt * 0.5f, h * 0.5f, cz, wt, h, depth, 0.4f)
-            tileBatch.addBox(cx + bayHalfW + wt * 0.5f, h * 0.5f, cz, wt, h, depth, 0.4f)
-            tileBatch.addBox(cx, h * 0.5f, lz + side.dz * (backDist + wt * 0.5f), bayHalfW * 2f + wt * 2f, h, wt, 0.4f)
+            tileBatch.addBox(cx - bayHalfW - wt * 0.5f, wallMidY, cz, wt, wallH, depth, 0.4f)
+            tileBatch.addBox(cx + bayHalfW + wt * 0.5f, wallMidY, cz, wt, wallH, depth, 0.4f)
+            tileBatch.addBox(cx, wallMidY, lz + side.dz * (backDist + wt * 0.5f), bayHalfW * 2f + wt * 2f, wallH, wt, 0.4f)
             lightBatch.addBox(cx, h - 0.34f, cz, 1.4f, 0.05f, 0.16f, 1.0f)
             pipeBatch.addCylinder(cx, h - 0.55f, cz, 0.09f, bayHalfW * 2f, Axis.X, 8, 0.5f)
 
@@ -492,14 +537,17 @@ object ChunkGeometryBuilder {
             val bz0 = originZ + lz + side.dz * backDist
             colliders.add(AabbCollider(originX + cx - bayHalfW - wt, originX + cx + bayHalfW + wt, minOf(bz0, bz0 + side.dz * wt), maxOf(bz0, bz0 + side.dz * wt), "alcove_back"))
         } else {
-            concreteBatch.addBox(lx + side.dx * (halfW + wt * 0.5f), h * 0.5f, lz - 1.9f, wt, h, 0.6f, 0.4f)
-            concreteBatch.addBox(lx + side.dx * (halfW + wt * 0.5f), h * 0.5f, lz + 1.9f, wt, h, 0.6f, 0.4f)
-            floorBatch.addBox(cx, -0.15f, cz, depth, 0.30f, bayHalfW * 2f + 0.7f, 0.4f)
-            waterBatch?.addBox(cx, 0.019f, cz, depth - 0.08f, 0.014f, bayHalfW * 2f - 0.1f, 0.35f)
+            concreteBatch.addBox(lx + side.dx * (halfW + wt * 0.5f), wallMidY, lz - 1.9f, wt, wallH, 0.6f, 0.4f)
+            concreteBatch.addBox(lx + side.dx * (halfW + wt * 0.5f), wallMidY, lz + 1.9f, wt, wallH, 0.6f, 0.4f)
+            floorBatch.addBox(cx, floorY - 0.15f, cz, depth, 0.30f, bayHalfW * 2f + 0.7f, 0.4f)
+            waterBatch?.addBox(
+                cx, FloodedBasinLayout.WATER_SLAB_CENTER_Y, cz,
+                depth - 0.08f, FloodedBasinLayout.WATER_SLAB_THICKNESS_M, bayHalfW * 2f - 0.1f, 0.35f
+            )
             concreteBatch.addBox(cx, h - 0.15f, cz, depth, 0.30f, bayHalfW * 2f + 0.7f, 0.4f)
-            tileBatch.addBox(cx, h * 0.5f, cz - bayHalfW - wt * 0.5f, depth, h, wt, 0.4f)
-            tileBatch.addBox(cx, h * 0.5f, cz + bayHalfW + wt * 0.5f, depth, h, wt, 0.4f)
-            tileBatch.addBox(lx + side.dx * (backDist + wt * 0.5f), h * 0.5f, cz, wt, h, bayHalfW * 2f + wt * 2f, 0.4f)
+            tileBatch.addBox(cx, wallMidY, cz - bayHalfW - wt * 0.5f, depth, wallH, wt, 0.4f)
+            tileBatch.addBox(cx, wallMidY, cz + bayHalfW + wt * 0.5f, depth, wallH, wt, 0.4f)
+            tileBatch.addBox(lx + side.dx * (backDist + wt * 0.5f), wallMidY, cz, wt, wallH, bayHalfW * 2f + wt * 2f, 0.4f)
             lightBatch.addBox(cx, h - 0.34f, cz, 0.16f, 0.05f, 1.4f, 1.0f)
             pipeBatch.addCylinder(cx, h - 0.55f, cz, 0.09f, bayHalfW * 2f, Axis.Z, 8, 0.5f)
 
@@ -526,7 +574,8 @@ object ChunkGeometryBuilder {
         emergencyBatch: MeshBatchBuilder,
         colliders: MutableList<AabbCollider>,
         originX: Double,
-        originZ: Double
+        originZ: Double,
+        floorY: Float = 0f
     ) {
         val alongZ = side == CardinalSide.NORTH || side == CardinalSide.SOUTH
         val bayHalfW = 1.65f
@@ -534,20 +583,22 @@ object ChunkGeometryBuilder {
         val midDist = halfW + depth * 0.5f
         val cx = lx + side.dx * midDist
         val cz = lz + side.dz * midDist
+        val wallH = h - floorY
+        val wallMidY = (h + floorY) * 0.5f
 
         // Frame jambs, side walls, dark shaft ceiling & back wall
         if (alongZ) {
-            concreteBatch.addBox(lx - 1.92f, h * 0.5f, lz + side.dz * (halfW + wt * 0.5f), 0.56f, h, wt, 0.4f)
-            concreteBatch.addBox(lx + 1.92f, h * 0.5f, lz + side.dz * (halfW + wt * 0.5f), 0.56f, h, wt, 0.4f)
+            concreteBatch.addBox(lx - 1.92f, wallMidY, lz + side.dz * (halfW + wt * 0.5f), 0.56f, wallH, wt, 0.4f)
+            concreteBatch.addBox(lx + 1.92f, wallMidY, lz + side.dz * (halfW + wt * 0.5f), 0.56f, wallH, wt, 0.4f)
             concreteBatch.addBox(cx, h - 0.15f, cz, bayHalfW * 2f + 0.7f, 0.30f, depth, 0.4f)
-            tileBatch.addBox(cx - bayHalfW - wt * 0.5f, h * 0.5f - 0.5f, cz, wt, h + 1.0f, depth, 0.4f)
-            tileBatch.addBox(cx + bayHalfW + wt * 0.5f, h * 0.5f - 0.5f, cz, wt, h + 1.0f, depth, 0.4f)
-            concreteBatch.addBox(cx, h * 0.5f - 0.7f, lz + side.dz * (halfW + depth + wt * 0.5f), bayHalfW * 2f + wt * 2f, h + 1.4f, wt, 0.4f)
+            tileBatch.addBox(cx - bayHalfW - wt * 0.5f, wallMidY - 0.5f, cz, wt, wallH + 1.0f, depth, 0.4f)
+            tileBatch.addBox(cx + bayHalfW + wt * 0.5f, wallMidY - 0.5f, cz, wt, wallH + 1.0f, depth, 0.4f)
+            concreteBatch.addBox(cx, wallMidY - 0.7f, lz + side.dz * (halfW + depth + wt * 0.5f), bayHalfW * 2f + wt * 2f, wallH + 1.4f, wt, 0.4f)
 
             // 5 descending concrete stair treads behind the grate
             for (step in 0 until 5) {
                 val sd = halfW + 0.45f + step * 0.62f
-                val stepY = -0.14f - step * 0.28f
+                val stepY = floorY - 0.14f - step * 0.28f
                 floorBatch.addBox(cx, stepY, lz + side.dz * sd, bayHalfW * 2f, 0.28f, 0.64f, 0.4f)
             }
 
@@ -556,7 +607,7 @@ object ChunkGeometryBuilder {
             pipeBatch.addBox(cx, 2.75f, gateZ, bayHalfW * 2f, 0.14f, 0.12f, 0.5f)
             pipeBatch.addBox(cx, 1.35f, gateZ, bayHalfW * 2f, 0.10f, 0.10f, 0.5f)
             for (b in -3..3) {
-                pipeBatch.addBox(cx + b * 0.46f, 1.40f, gateZ, 0.06f, 2.80f, 0.08f, 0.5f)
+                pipeBatch.addBox(cx + b * 0.46f, (2.80f + floorY) * 0.5f, gateZ, 0.06f, 2.80f - floorY, 0.08f, 0.5f)
             }
             emergencyBatch.addBox(cx, 3.05f, lz + side.dz * (halfW + 0.10f), 1.6f, 0.08f, 0.10f, 1.0f)
 
@@ -570,16 +621,16 @@ object ChunkGeometryBuilder {
                 )
             )
         } else {
-            concreteBatch.addBox(lx + side.dx * (halfW + wt * 0.5f), h * 0.5f, lz - 1.92f, wt, h, 0.56f, 0.4f)
-            concreteBatch.addBox(lx + side.dx * (halfW + wt * 0.5f), h * 0.5f, lz + 1.92f, wt, h, 0.56f, 0.4f)
+            concreteBatch.addBox(lx + side.dx * (halfW + wt * 0.5f), wallMidY, lz - 1.92f, wt, wallH, 0.56f, 0.4f)
+            concreteBatch.addBox(lx + side.dx * (halfW + wt * 0.5f), wallMidY, lz + 1.92f, wt, wallH, 0.56f, 0.4f)
             concreteBatch.addBox(cx, h - 0.15f, cz, depth, 0.30f, bayHalfW * 2f + 0.7f, 0.4f)
-            tileBatch.addBox(cx, h * 0.5f - 0.5f, cz - bayHalfW - wt * 0.5f, depth, h + 1.0f, wt, 0.4f)
-            tileBatch.addBox(cx, h * 0.5f - 0.5f, cz + bayHalfW + wt * 0.5f, depth, h + 1.0f, wt, 0.4f)
-            concreteBatch.addBox(lx + side.dx * (halfW + depth + wt * 0.5f), h * 0.5f - 0.7f, cz, wt, h + 1.4f, bayHalfW * 2f + wt * 2f, 0.4f)
+            tileBatch.addBox(cx, wallMidY - 0.5f, cz - bayHalfW - wt * 0.5f, depth, wallH + 1.0f, wt, 0.4f)
+            tileBatch.addBox(cx, wallMidY - 0.5f, cz + bayHalfW + wt * 0.5f, depth, wallH + 1.0f, wt, 0.4f)
+            concreteBatch.addBox(lx + side.dx * (halfW + depth + wt * 0.5f), wallMidY - 0.7f, cz, wt, wallH + 1.4f, bayHalfW * 2f + wt * 2f, 0.4f)
 
             for (step in 0 until 5) {
                 val sd = halfW + 0.45f + step * 0.62f
-                val stepY = -0.14f - step * 0.28f
+                val stepY = floorY - 0.14f - step * 0.28f
                 floorBatch.addBox(lx + side.dx * sd, stepY, cz, 0.64f, 0.28f, bayHalfW * 2f, 0.4f)
             }
 
@@ -587,7 +638,7 @@ object ChunkGeometryBuilder {
             pipeBatch.addBox(gateX, 2.75f, cz, 0.12f, 0.14f, bayHalfW * 2f, 0.5f)
             pipeBatch.addBox(gateX, 1.35f, cz, 0.10f, 0.10f, bayHalfW * 2f, 0.5f)
             for (b in -3..3) {
-                pipeBatch.addBox(gateX, 1.40f, cz + b * 0.46f, 0.08f, 2.80f, 0.06f, 0.5f)
+                pipeBatch.addBox(gateX, (2.80f + floorY) * 0.5f, cz + b * 0.46f, 0.08f, 2.80f - floorY, 0.06f, 0.5f)
             }
             emergencyBatch.addBox(lx + side.dx * (halfW + 0.10f), 3.05f, cz, 0.10f, 0.08f, 1.6f, 1.0f)
 
@@ -612,21 +663,26 @@ object ChunkGeometryBuilder {
         greenLedBatch: MeshBatchBuilder,
         colliders: MutableList<AabbCollider>,
         originX: Double,
-        originZ: Double
+        originZ: Double,
+        floorY: Float = 0f
     ) {
         val dx = door.localX.toFloat()
         val dz = door.localZ.toFloat()
         val h = ChunkLayoutGenerator.CORRIDOR_HEIGHT.toFloat()
         val halfW = ChunkLayoutGenerator.CORRIDOR_HALF_WIDTH.toFloat()
+        val wallH = h - floorY
+        val wallMidY = (h + floorY) * 0.5f
+        val leafH = 3.10f - floorY
+        val leafMidY = (3.10f + floorY) * 0.5f
 
         if (door.axis == EdgeAxis.EAST_WEST) {
             // Heavy frame jambs & lintel spanning Z across corridor
-            concreteBatch.addBox(dx, h * 0.5f, dz - halfW + 0.16f, 0.54f, h, 0.32f, 0.45f)
-            concreteBatch.addBox(dx, h * 0.5f, dz + halfW - 0.16f, 0.54f, h, 0.32f, 0.45f)
+            concreteBatch.addBox(dx, wallMidY, dz - halfW + 0.16f, 0.54f, wallH, 0.32f, 0.45f)
+            concreteBatch.addBox(dx, wallMidY, dz + halfW - 0.16f, 0.54f, wallH, 0.32f, 0.45f)
             concreteBatch.addBox(dx, h - 0.25f, dz, 0.54f, 0.50f, halfW * 2f, 0.45f)
 
             if (isLocked) {
-                pipeBatch.addBox(dx, 1.55f, dz, 0.24f, 3.10f, 3.80f, 0.45f)
+                pipeBatch.addBox(dx, leafMidY, dz, 0.24f, leafH, 3.80f, 0.45f)
                 pipeBatch.addBox(dx, 1.55f, dz, 0.34f, 0.24f, 3.80f, 0.55f)
                 emergencyBatch.addBox(dx, 2.55f, dz, 0.38f, 0.10f, 1.40f, 1.0f)
                 colliders.add(
@@ -642,12 +698,12 @@ object ChunkGeometryBuilder {
                 greenLedBatch.addBox(dx, 3.25f, dz, 0.58f, 0.08f, 0.80f, 1.0f)
             }
         } else {
-            concreteBatch.addBox(dx - halfW + 0.16f, h * 0.5f, dz, 0.32f, h, 0.54f, 0.45f)
-            concreteBatch.addBox(dx + halfW - 0.16f, h * 0.5f, dz, 0.32f, h, 0.54f, 0.45f)
+            concreteBatch.addBox(dx - halfW + 0.16f, wallMidY, dz, 0.32f, wallH, 0.54f, 0.45f)
+            concreteBatch.addBox(dx + halfW - 0.16f, wallMidY, dz, 0.32f, wallH, 0.54f, 0.45f)
             concreteBatch.addBox(dx, h - 0.25f, dz, halfW * 2f, 0.50f, 0.54f, 0.45f)
 
             if (isLocked) {
-                pipeBatch.addBox(dx, 1.55f, dz, 3.80f, 3.10f, 0.24f, 0.45f)
+                pipeBatch.addBox(dx, leafMidY, dz, 3.80f, leafH, 0.24f, 0.45f)
                 pipeBatch.addBox(dx, 1.55f, dz, 3.80f, 0.24f, 0.34f, 0.55f)
                 emergencyBatch.addBox(dx, 2.55f, dz, 1.40f, 0.10f, 0.38f, 1.0f)
                 colliders.add(
@@ -672,7 +728,8 @@ object ChunkGeometryBuilder {
         lightBatch: MeshBatchBuilder,
         emergencyBatch: MeshBatchBuilder,
         greenLedBatch: MeshBatchBuilder,
-        colliders: MutableList<AabbCollider>
+        colliders: MutableList<AabbCollider>,
+        floorY: Float = 0f
     ) {
         val lx = prop.localX.toFloat()
         val ly = prop.localY.toFloat()
@@ -681,7 +738,7 @@ object ChunkGeometryBuilder {
 
         when (prop.type) {
             PropType.BENCH -> {
-                addBenchProp(lx, 0f, lz, alongX = true, concreteBatch = concreteBatch, metalBatch = pipeBatch)
+                addBenchProp(lx, floorY, lz, alongX = true, concreteBatch = concreteBatch, metalBatch = pipeBatch)
                 if (prop.hasCollider) {
                     colliders.add(
                         AabbCollider(
@@ -700,15 +757,16 @@ object ChunkGeometryBuilder {
             PropType.BREAKER_CABINET -> {
                 val sx = if (alongX) 0.78f else 0.24f
                 val sz = if (alongX) 0.24f else 0.78f
-                pipeBatch.addBox(lx, ly, lz, sx, 1.25f, sz, 0.5f)
+                val cabY = ly + floorY
+                pipeBatch.addBox(lx, cabY, lz, sx, 1.25f, sz, 0.5f)
                 val ledBatch = if (prop.district == DistrictType.DEEP_BUNKER) emergencyBatch else greenLedBatch
-                ledBatch.addBox(lx, ly + 0.38f, lz, sx * 0.25f + 0.04f, 0.08f, sz * 0.25f + 0.04f, 1.0f)
+                ledBatch.addBox(lx, cabY + 0.38f, lz, sx * 0.25f + 0.04f, 0.08f, sz * 0.25f + 0.04f, 1.0f)
             }
             PropType.BARRICADE_CRATE -> {
                 val sx = if (alongX) 1.25f else 0.62f
                 val sz = if (alongX) 0.62f else 1.25f
-                concreteBatch.addBox(lx, 0.40f, lz, sx, 0.80f, sz, 0.5f)
-                pipeBatch.addBox(lx, 0.84f, lz, sx * 0.85f, 0.12f, sz * 0.85f, 0.5f)
+                concreteBatch.addBox(lx, floorY + 0.40f, lz, sx, 0.80f, sz, 0.5f)
+                pipeBatch.addBox(lx, floorY + 0.84f, lz, sx * 0.85f, 0.12f, sz * 0.85f, 0.5f)
                 if (prop.hasCollider) {
                     colliders.add(
                         AabbCollider(
@@ -767,6 +825,79 @@ object ChunkGeometryBuilder {
         }
     }
 
+    private fun buildBoundaryStairPortal(
+        anchor: FloodedBasinLayout.StairPortalAnchor,
+        originX: Double,
+        originZ: Double,
+        floorBatch: MeshBatchBuilder,
+        concreteBatch: MeshBatchBuilder
+    ) {
+        val ax = (anchor.worldX - originX).toFloat()
+        val az = (anchor.worldZ - originZ).toFloat()
+        val alongZ = anchor.side == CardinalSide.NORTH || anchor.side == CardinalSide.SOUTH
+        val dx = when (anchor.side) {
+            CardinalSide.WEST -> 1f
+            CardinalSide.EAST -> -1f
+            else -> 0f
+        }
+        val dz = when (anchor.side) {
+            CardinalSide.NORTH -> 1f
+            CardinalSide.SOUTH -> -1f
+            else -> 0f
+        }
+        val width = anchor.widthM
+        val halfW = width * 0.5f
+        val runM = anchor.runM
+        val lowerY = anchor.lowerY
+        val upperY = anchor.upperY
+
+        // 1. Recessed upper threshold coping fascia lip (seals dry slab edge at y=0.00m down to -0.20m)
+        val lipDepth = 0.18f
+        val lipCx = ax + dx * 0.02f
+        val lipCz = az + dz * 0.02f
+        if (alongZ) {
+            concreteBatch.addBox(lipCx, upperY - 0.10f, lipCz, width + 0.12f, 0.20f, lipDepth, 0.45f)
+        } else {
+            concreteBatch.addBox(lipCx, upperY - 0.10f, lipCz, lipDepth, 0.20f, width + 0.12f, 0.45f)
+        }
+
+        // 2. Vertical side cheek trim pilasters framing the 1.50m descent (zero corridor blockage)
+        val cheekThick = 0.10f
+        val cheekH = (upperY + 0.04f) - lowerY
+        val cheekMidY = (upperY + 0.04f + lowerY) * 0.5f
+        val cheekMidDist = runM * 0.5f
+        val cheekCx = ax + dx * cheekMidDist
+        val cheekCz = az + dz * cheekMidDist
+        if (alongZ) {
+            concreteBatch.addBox(cheekCx - halfW + cheekThick * 0.4f, cheekMidY, cheekCz, cheekThick, cheekH, runM, 0.4f)
+            concreteBatch.addBox(cheekCx + halfW - cheekThick * 0.4f, cheekMidY, cheekCz, cheekThick, cheekH, runM, 0.4f)
+        } else {
+            concreteBatch.addBox(cheekCx, cheekMidY, cheekCz - halfW + cheekThick * 0.4f, runM, cheekH, cheekThick, 0.4f)
+            concreteBatch.addBox(cheekCx, cheekMidY, cheekCz + halfW - cheekThick * 0.4f, runM, cheekH, cheekThick, 0.4f)
+        }
+
+        // 3. Modular 5-step placeholder concrete staircase (swap off via PLACEHOLDER_STAIRS_ENABLED)
+        if (!FloodedBasinLayout.PLACEHOLDER_STAIRS_ENABLED) return
+        val steps = FloodedBasinLayout.buildStairStepSpecs()
+        for (i in steps.indices) {
+            val step = steps[i]
+            val stepMidDist = (step.startDistM + step.endDistM) * 0.5f
+            val stepDepth = (step.endDistM - step.startDistM) + 0.02f
+            val stepH = step.topY - step.bottomY
+            val stepMidY = (step.topY + step.bottomY) * 0.5f
+            val sx = ax + dx * stepMidDist
+            val sz = az + dz * stepMidDist
+            // Bottom submerged steps (-0.60, -0.80, -1.00) go on SUB_WATER_FLOOR_LAYER_BIT (0x04)
+            // so the ULTRA refraction pass renders them clearly beneath -0.58m water.
+            val batch = if (step.isSubmerged) floorBatch else concreteBatch
+            if (alongZ) {
+                batch.addBox(sx, stepMidY, sz, width, stepH, stepDepth, 0.45f)
+            } else {
+                batch.addBox(sx, stepMidY, sz, stepDepth, stepH, width, 0.45f)
+            }
+        }
+    }
+
     fun addTunnelSegment(
         cx: Float,
         cz: Float,
@@ -786,18 +917,24 @@ object ChunkGeometryBuilder {
         openNorth: Boolean,
         openSouth: Boolean,
         openEast: Boolean,
-        openWest: Boolean
+        openWest: Boolean,
+        floorY: Float = 0f
     ) {
         val h = 3.6f
         val wallThick = 0.35f
         val width = halfW * 2f
+        val wallH = h - floorY
+        val wallMidY = (h + floorY) * 0.5f
 
         if (alongZ) {
-            floorBatch.addBox(cx, -0.15f, cz, width + wallThick * 2f, 0.30f, length, 0.4f)
+            floorBatch.addBox(cx, floorY - 0.15f, cz, width + wallThick * 2f, 0.30f, length, 0.4f)
             concreteBatch.addBox(cx, h + 0.15f, cz, width + wallThick * 2f, 0.30f, length, 0.4f)
-            waterBatch?.addBox(cx, 0.019f, cz, width - 0.06f, 0.014f, length, 0.35f)
+            waterBatch?.addBox(
+                cx, FloodedBasinLayout.WATER_SLAB_CENTER_Y, cz,
+                width - 0.06f, FloodedBasinLayout.WATER_SLAB_THICKNESS_M, length, 0.35f
+            )
             if (!openWest) {
-                tileBatch.addBox(cx - halfW - wallThick * 0.5f, h * 0.5f, cz, wallThick, h, length, 0.4f)
+                tileBatch.addBox(cx - halfW - wallThick * 0.5f, wallMidY, cz, wallThick, wallH, length, 0.4f)
                 colliders.add(
                     AabbCollider(
                         originWorldX + cx - halfW - wallThick,
@@ -809,7 +946,7 @@ object ChunkGeometryBuilder {
                 )
             }
             if (!openEast) {
-                tileBatch.addBox(cx + halfW + wallThick * 0.5f, h * 0.5f, cz, wallThick, h, length, 0.4f)
+                tileBatch.addBox(cx + halfW + wallThick * 0.5f, wallMidY, cz, wallThick, wallH, length, 0.4f)
                 colliders.add(
                     AabbCollider(
                         originWorldX + cx + halfW,
@@ -824,11 +961,14 @@ object ChunkGeometryBuilder {
             lightBatch.addBox(cx, h - 0.05f, cz, 0.20f, 0.06f, 1.8f, 1.0f)
             lights.add(Triple(originWorldX + cx, h - 0.45, originWorldZ + cz))
         } else {
-            floorBatch.addBox(cx, -0.15f, cz, length, 0.30f, width + wallThick * 2f, 0.4f)
+            floorBatch.addBox(cx, floorY - 0.15f, cz, length, 0.30f, width + wallThick * 2f, 0.4f)
             concreteBatch.addBox(cx, h + 0.15f, cz, length, 0.30f, width + wallThick * 2f, 0.4f)
-            waterBatch?.addBox(cx, 0.019f, cz, length, 0.014f, width - 0.06f, 0.35f)
+            waterBatch?.addBox(
+                cx, FloodedBasinLayout.WATER_SLAB_CENTER_Y, cz,
+                length, FloodedBasinLayout.WATER_SLAB_THICKNESS_M, width - 0.06f, 0.35f
+            )
             if (!openNorth) {
-                tileBatch.addBox(cx, h * 0.5f, cz - halfW - wallThick * 0.5f, length, h, wallThick, 0.4f)
+                tileBatch.addBox(cx, wallMidY, cz - halfW - wallThick * 0.5f, length, wallH, wallThick, 0.4f)
                 colliders.add(
                     AabbCollider(
                         originWorldX + cx - length * 0.5,
@@ -840,7 +980,7 @@ object ChunkGeometryBuilder {
                 )
             }
             if (!openSouth) {
-                tileBatch.addBox(cx, h * 0.5f, cz + halfW + wallThick * 0.5f, length, h, wallThick, 0.4f)
+                tileBatch.addBox(cx, wallMidY, cz + halfW + wallThick * 0.5f, length, wallH, wallThick, 0.4f)
                 colliders.add(
                     AabbCollider(
                         originWorldX + cx - length * 0.5,

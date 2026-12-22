@@ -42,7 +42,7 @@ data class MaterialCacheKey(
     }
 
     companion object {
-        const val CACHE_SCHEMA_VERSION = 6
+        const val CACHE_SCHEMA_VERSION = 7
         const val DEFAULT_PLATFORM = "MOBILE"
     }
 }
