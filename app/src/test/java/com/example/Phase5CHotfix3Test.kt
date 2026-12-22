@@ -150,22 +150,22 @@ class Phase5CHotfix3Test {
     }
 
     @Test
-    fun runtimeMaterialCache_bumpedToV5AndRejectsV4Blob() {
-        assertEquals(5, MaterialCacheKey.CACHE_SCHEMA_VERSION)
+    fun runtimeMaterialCache_bumpedToV6AndRejectsV5Blob() {
+        assertEquals(6, MaterialCacheKey.CACHE_SCHEMA_VERSION)
         val vk = RuntimeMaterialCache.keyFor("VULKAN", "UndergroundWaterUltraPlanar", "opt", "void material(){}", "VULKAN", "MOBILE")
         val gl = RuntimeMaterialCache.keyFor("OPENGL", "UndergroundWaterUltraPlanar", "opt", "void material(){}", "OPENGL", "MOBILE")
         assertNotEquals(vk.toDigest(), gl.toDigest())
 
-        val rawV5 = RuntimeMaterialCache.encode(byteArrayOf(7, 8, 9, 10))
-        val forgedV4 = rawV5.copyOf()
-        ByteBuffer.wrap(forgedV4).order(ByteOrder.LITTLE_ENDIAN).putInt(4, 4)
-        assertNull(RuntimeMaterialCache.decodeAndValidate(forgedV4))
+        val rawV6 = RuntimeMaterialCache.encode(byteArrayOf(7, 8, 9, 10))
+        val forgedV5 = rawV6.copyOf()
+        ByteBuffer.wrap(forgedV5).order(ByteOrder.LITTLE_ENDIAN).putInt(4, 5)
+        assertNull(RuntimeMaterialCache.decodeAndValidate(forgedV5))
 
-        val tmp = Files.createTempDirectory("fmat_v5_test").toFile()
+        val tmp = Files.createTempDirectory("fmat_v6_test").toFile()
         try {
             val cache = RuntimeMaterialCache(tmp)
             val staleFile = java.io.File(tmp, "${vk.toDigest()}.fmat")
-            staleFile.writeBytes(forgedV4)
+            staleFile.writeBytes(forgedV5)
             assertNull(cache.load(vk))
             assertFalse(staleFile.exists())
             assertEquals(1, cache.getStats().corruptRecoveries)

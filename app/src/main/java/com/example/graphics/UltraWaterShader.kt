@@ -12,7 +12,7 @@ package com.example.graphics
  */
 object UltraWaterShader {
     const val MATERIAL_NAME = "UndergroundWaterUltraPlanar"
-    const val OPTIONS_SIGNATURE = "SURFACE|UNLIT|ULTRA_UE_DUAL_HDR_5TAP|OPAQUE|dw=true|PERF|dry=4|steps=6"
+    const val OPTIONS_SIGNATURE = "SURFACE|UNLIT|ULTRA_UE_DUAL_HDR_5TAP|OPAQUE|dw=true|req=TANGENTS|hp=HIGH|PERF|dry=4|steps=6"
 
     const val SAMPLER_REFLECTION = "reflectionMap"
     const val SAMPLER_REFRACTION = "refractionMap"
@@ -151,11 +151,12 @@ object UltraWaterShader {
         }
 
         void material(inout MaterialInputs material) {
+            prepareMaterial(material);
             // Discard vertical 1.4 cm addBox side-walls & bottom faces cleanly (zero corridor step seams).
+            // Requires VertexAttribute.TANGENTS under Shading.UNLIT so HAS_ATTRIBUTE_TANGENTS is defined.
             if (getWorldGeometricNormalVector().y < 0.5) {
                 discard;
             }
-            prepareMaterial(material);
 
             highp vec2 relXZ = getUserWorldPosition().xz;
             highp vec2 worldXZ = relXZ + materialParams.camWorldXZ;
@@ -207,7 +208,7 @@ object UltraWaterShader {
             slope += uTrochoidSlope(vec2((-wPos.x * 0.292 + wPos.y * 0.956) * 9.73 - t * 0.91, 0.0), -0.292, 0.956, 0.012);
             slope *= calm;
 
-            // Smooth C2 capillary micro-ripple gradient (highp — zero FP16 stepping).
+            // Smooth C2 capillary micro-ripple gradient (highp - zero FP16 stepping).
             highp float cEps = 0.075;
             highp vec2 capUv = worldXZ * 6.4 + vec2(t * 0.36, -t * 0.29);
             highp float c0 = uNoiseC2(capUv);

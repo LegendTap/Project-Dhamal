@@ -8,6 +8,7 @@ import com.example.graphics.HdrTargetFormat
 import com.example.graphics.MaterialCacheKey
 import com.example.graphics.PlanarWaterMath
 import com.example.graphics.RuntimeMaterialCache
+import com.example.graphics.UltraWaterMode
 import com.example.graphics.UltraWaterShader
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,14 +25,14 @@ import kotlin.math.hypot
 class Phase5CWaterUETest {
 
     @Test
-    fun cacheSchemaV5_rejectsAndDeletesV4Blob() {
-        assertEquals(5, MaterialCacheKey.CACHE_SCHEMA_VERSION)
-        val validV5 = RuntimeMaterialCache.encode(byteArrayOf(3, 14, 15, 92, 65))
-        val forgedV4 = validV5.copyOf()
-        ByteBuffer.wrap(forgedV4).order(ByteOrder.LITTLE_ENDIAN).putInt(4, 4)
-        assertNull("v4 payload must fail under v5", RuntimeMaterialCache.decodeAndValidate(forgedV4))
+    fun cacheSchemaV6_rejectsAndDeletesV5Blob() {
+        assertEquals(6, MaterialCacheKey.CACHE_SCHEMA_VERSION)
+        val validV6 = RuntimeMaterialCache.encode(byteArrayOf(3, 14, 15, 92, 65))
+        val forgedV5 = validV6.copyOf()
+        ByteBuffer.wrap(forgedV5).order(ByteOrder.LITTLE_ENDIAN).putInt(4, 5)
+        assertNull("v5 payload must fail under v6", RuntimeMaterialCache.decodeAndValidate(forgedV5))
 
-        val tmp = Files.createTempDirectory("water_ue_v5").toFile()
+        val tmp = Files.createTempDirectory("water_ue_v6").toFile()
         try {
             val cache = RuntimeMaterialCache(tmp)
             val key = RuntimeMaterialCache.keyFor(
@@ -43,9 +44,9 @@ class Phase5CWaterUETest {
                 platform = "MOBILE"
             )
             val file = File(tmp, "${key.toDigest()}.fmat")
-            file.writeBytes(forgedV4)
+            file.writeBytes(forgedV5)
             assertNull(cache.load(key))
-            assertFalse("Stale v4 blob must be deleted", file.exists())
+            assertFalse("Stale v5 blob must be deleted", file.exists())
             assertEquals(1, cache.getStats().corruptRecoveries)
         } finally {
             tmp.deleteRecursively()
@@ -187,6 +188,125 @@ class Phase5CWaterUETest {
         assertTrue("Shader must flip/convert viewport UV via uvToRenderTargetUV", src.contains("uvToRenderTargetUV("))
         assertTrue("Shader must declare explicit highp precision", src.contains("highp float uNoiseC2"))
         assertTrue("Shader must discard non-upward addBox side faces", src.contains("getWorldGeometricNormalVector().y < 0.5"))
-        assertTrue("Options signature must declare UNLIT + OPAQUE + dw=true", UltraWaterShader.OPTIONS_SIGNATURE.contains("UNLIT") && UltraWaterShader.OPTIONS_SIGNATURE.contains("OPAQUE") && UltraWaterShader.OPTIONS_SIGNATURE.contains("dw=true"))
+        assertTrue("Options signature must declare UNLIT + OPAQUE + dw=true + req=TANGENTS",
+            UltraWaterShader.OPTIONS_SIGNATURE.contains("UNLIT") &&
+                UltraWaterShader.OPTIONS_SIGNATURE.contains("OPAQUE") &&
+                UltraWaterShader.OPTIONS_SIGNATURE.contains("dw=true") &&
+                UltraWaterShader.OPTIONS_SIGNATURE.contains("req=TANGENTS")
+        )
+    }
+
+    @Test
+    fun ultraWaterShader_staticGlslLintCatchesUnlitTangentsAndSyntaxContracts() {
+        val src = UltraWaterShader.FRAGMENT_SOURCE
+
+        // 1. Balanced delimiters.
+        assertEquals("Unbalanced braces", src.count { it == '{' }, src.count { it == '}' })
+        assertEquals("Unbalanced parens", src.count { it == '(' }, src.count { it == ')' })
+        assertEquals("Unbalanced brackets", src.count { it == '[' }, src.count { it == ']' })
+
+        // 2. Pure ASCII GLSL source (no stray UTF-8 punctuation in comments/code).
+        val nonAscii = src.filter { it.code > 127 }
+        assertTrue("GLSL source must be pure ASCII, found: $nonAscii", nonAscii.isEmpty())
+
+        // 3. prepareMaterial(material); must run BEFORE discard; inside material().
+        val matIdx = src.indexOf("void material(inout MaterialInputs material)")
+        assertTrue(matIdx >= 0)
+        val prepIdx = src.indexOf("prepareMaterial(material);", startIndex = matIdx)
+        val discardIdx = src.indexOf("discard;", startIndex = matIdx)
+        assertTrue("prepareMaterial(material) must appear before discard", prepIdx in (matIdx + 1) until discardIdx)
+
+        // 4. Zero Shading.UNLIT-incompatible MaterialInputs fields or helpers.
+        val forbiddenUnlitTokens = listOf(
+            "material.roughness",
+            "material.metallic",
+            "material.reflectance",
+            "material.normal",
+            "material.ambientOcclusion",
+            "material.clearCoat",
+            "getWorldNormalVector(",
+            "getWorldReflectedVector(",
+            "getNdotV("
+        )
+        for (tok in forbiddenUnlitTokens) {
+            assertFalse("Forbidden UNLIT token found in UltraWaterShader: $tok", src.contains(tok))
+        }
+
+        // 5. Unique helper names with zero collision against common Filament preamble identifiers.
+        val helperRegex = Regex("""\b(?:highp\s+|mediump\s+|lowp\s+)?(?:void|float|int|bool|vec[234]|mat[234])\s+([A-Za-z_]\w*)\s*\(""")
+        val defined = helperRegex.findAll(src).map { it.groupValues[1] }.toList()
+        assertEquals("Duplicate GLSL function names: $defined", defined.size, defined.toSet().size)
+        val reservedCollisions = setOf("hash", "noise", "saturate", "PI", "TAU", "mod", "luminance", "dot", "fog")
+        for (fn in defined) {
+            assertFalse("Helper '$fn' collides with Filament preamble", fn in reservedCollisions)
+        }
+
+        // 6. Exact parity between referenced materialParams.* / materialParams_* and declared constants.
+        val dotRefs = Regex("""materialParams\.([A-Za-z_]\w*)""").findAll(src).map { it.groupValues[1] }.toSet()
+        assertEquals(UltraWaterShader.ALL_UNIFORMS.toSet(), dotRefs)
+        val samplerRefs = Regex("""materialParams_([A-Za-z_]\w*)""").findAll(src).map { it.groupValues[1] }.toSet()
+        assertEquals(setOf(UltraWaterShader.SAMPLER_REFLECTION, UltraWaterShader.SAMPLER_REFRACTION), samplerRefs)
+
+        // 7. Regression guard for the exact real-device crash:
+        //    If getWorldGeometricNormalVector() is called under Shading.UNLIT, MaterialFactory MUST
+        //    explicitly call .require(MaterialBuilder.VertexAttribute.TANGENTS) and wrap compile safely.
+        val mfFile = File("src/main/java/com/example/graphics/MaterialFactory.kt")
+            .takeIf { it.isFile } ?: File("app/src/main/java/com/example/graphics/MaterialFactory.kt")
+        assertTrue("MaterialFactory.kt not found from test cwd ${File(".").absolutePath}", mfFile.isFile)
+        val mfSrc = mfFile.readText()
+        val compileStart = mfSrc.indexOf("private fun compileUltraPlanarWaterMaterial(")
+        val compileEnd = mfSrc.indexOf("fun updateFluorescentFlicker(")
+        assertTrue(compileStart >= 0 && compileEnd > compileStart)
+        val compileBlock = mfSrc.substring(compileStart, compileEnd)
+        if (src.contains("getWorldGeometricNormalVector(")) {
+            assertTrue(
+                "Shading.UNLIT using getWorldGeometricNormalVector() MUST call .require(MaterialBuilder.VertexAttribute.TANGENTS)",
+                compileBlock.contains(".require(MaterialBuilder.VertexAttribute.TANGENTS)")
+            )
+        }
+        assertTrue("compileUltraPlanarWaterMaterial must use non-fatal try/catch fallback", compileBlock.contains("catch (t: Throwable)"))
+        assertTrue("World/time uniforms must be declared HIGH precision", compileBlock.contains("ParameterPrecision.HIGH"))
+    }
+
+    @Test
+    fun ultraCompileFallback_keepsAppRunningOnStdWaterAndFormatsReason() {
+        // Even on ULTRA + PLANAR + valid RT, failed compile falls back cleanly to WATER: STD.
+        assertEquals(
+            EffectiveWaterTier.STANDARD_TRANSPARENT,
+            PlanarWaterMath.resolveEffectiveWaterTier(
+                presetName = "ULTRA",
+                userMode = UltraWaterMode.PLANAR,
+                renderTargetAvailable = true,
+                ultraMaterialCompiled = false
+            )
+        )
+        assertFalse(
+            PlanarWaterMath.shouldRenderPlanarPass(
+                presetName = "ULTRA",
+                userMode = UltraWaterMode.PLANAR,
+                renderTargetAvailable = true,
+                isTransitMode = false,
+                hasLoadedFloodedChunk = true,
+                nearestFloodedDistM = 4.0,
+                camEyeWorldY = 1.44,
+                ultraMaterialCompiled = false
+            )
+        )
+
+        val formatted = PlanarWaterMath.formatUltraCompileFallbackStatus("Failed to compile\nUndergroundWaterUltraPlanar")
+        assertTrue(formatted.startsWith("WTR: FALLBACK(ULTRA_COMPILE_FAIL: "))
+        assertTrue(formatted.endsWith(")"))
+        assertFalse("Status line must be single-line", formatted.contains('\n'))
+
+        assertEquals(
+            "WTR: FALLBACK(ULTRA_COMPILE_FAIL: Failed to compile)",
+            PlanarWaterMath.formatWaterStatusLine(
+                visibleWaterEntities = 4,
+                effectiveTier = EffectiveWaterTier.STANDARD_TRANSPARENT,
+                passActive = false,
+                rtLabel = "FALLBACK",
+                fallbackReason = "ULTRA_COMPILE_FAIL: Failed to compile"
+            )
+        )
     }
 }

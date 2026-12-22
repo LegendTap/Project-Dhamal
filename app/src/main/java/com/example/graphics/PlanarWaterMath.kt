@@ -238,12 +238,14 @@ object PlanarWaterMath {
     fun resolveEffectiveWaterTier(
         presetName: String,
         userMode: UltraWaterMode,
-        renderTargetAvailable: Boolean
+        renderTargetAvailable: Boolean,
+        ultraMaterialCompiled: Boolean = true
     ): EffectiveWaterTier = when {
         presetName.equals("LOW", ignoreCase = true) -> EffectiveWaterTier.LOW_OPAQUE
         presetName.equals("ULTRA", ignoreCase = true) &&
             userMode == UltraWaterMode.PLANAR &&
-            renderTargetAvailable -> EffectiveWaterTier.ULTRA_PLANAR
+            renderTargetAvailable &&
+            ultraMaterialCompiled -> EffectiveWaterTier.ULTRA_PLANAR
         else -> EffectiveWaterTier.STANDARD_TRANSPARENT
     }
 
@@ -485,9 +487,10 @@ object PlanarWaterMath {
         isTransitMode: Boolean,
         hasLoadedFloodedChunk: Boolean,
         nearestFloodedDistM: Double,
-        camEyeWorldY: Double
+        camEyeWorldY: Double,
+        ultraMaterialCompiled: Boolean = true
     ): Boolean {
-        if (resolveEffectiveWaterTier(presetName, userMode, renderTargetAvailable) != EffectiveWaterTier.ULTRA_PLANAR) {
+        if (resolveEffectiveWaterTier(presetName, userMode, renderTargetAvailable, ultraMaterialCompiled) != EffectiveWaterTier.ULTRA_PLANAR) {
             return false
         }
         if (isTransitMode || !hasLoadedFloodedChunk) return false
@@ -579,6 +582,19 @@ object PlanarWaterMath {
         }
     }
 
+    fun sanitizeFallbackReason(raw: String?, maxLen: Int = 48): String {
+        val cleaned = (raw ?: "UNKNOWN")
+            .replace('\n', ' ')
+            .replace('\r', ' ')
+            .trim()
+            .ifEmpty { "UNKNOWN" }
+        return if (cleaned.length > maxLen) cleaned.take(maxLen - 3) + "..." else cleaned
+    }
+
+    /** Formats the non-fatal ULTRA compile fallback diagnostic for `POS DBG`. */
+    fun formatUltraCompileFallbackStatus(shortReason: String?): String =
+        "WTR: FALLBACK(ULTRA_COMPILE_FAIL: ${sanitizeFallbackReason(shortReason)})"
+
     /** Live diagnostic status string for `POS DBG`. */
     fun formatWaterStatusLine(
         visibleWaterEntities: Int,
@@ -592,6 +608,8 @@ object PlanarWaterMath {
     ): String {
         val state = if (visibleWaterEntities > 0) "ON(n=$visibleWaterEntities)" else "OFF(n=0)"
         return when {
+            fallbackReason != null && fallbackReason.startsWith("ULTRA_COMPILE_FAIL:") ->
+                "WTR: FALLBACK($fallbackReason)"
             fallbackReason != null -> "WTR: $state FALLBACK: $fallbackReason"
             effectiveTier == EffectiveWaterTier.ULTRA_PLANAR -> {
                 val refPart = if (refractionRtLabel != null) " REF=$refractionRtLabel" else ""

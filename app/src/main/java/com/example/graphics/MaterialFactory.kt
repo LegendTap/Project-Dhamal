@@ -32,7 +32,11 @@ class MaterialFactory(private val engine: Engine) {
     val glassTintMaterial: Material
     val undergroundWaterMaterial: Material
     val undergroundWaterOpaqueMaterial: Material
-    val undergroundWaterUltraMaterial: Material
+    val undergroundWaterUltraMaterial: Material?
+    var ultraCompileFailureReason: String? = null
+        private set
+    val isUltraWaterCompiled: Boolean
+        get() = undergroundWaterUltraMaterial != null && ultraPlanarWaterInstance != null
 
     val concreteInstance: MaterialInstance
     val concreteFloorInstance: MaterialInstance
@@ -53,7 +57,7 @@ class MaterialFactory(private val engine: Engine) {
     val standingWaterInstance: MaterialInstance
     val deepWaterInstance: MaterialInstance
     val lowOpaqueWaterInstance: MaterialInstance
-    val ultraPlanarWaterInstance: MaterialInstance
+    val ultraPlanarWaterInstance: MaterialInstance?
 
     private val waterInstanceVariants = java.util.IdentityHashMap<MaterialInstance, WaterSurfaceVariant>()
     private val floodedWallInstances = ArrayList<MaterialInstance>(4)
@@ -79,7 +83,7 @@ class MaterialFactory(private val engine: Engine) {
     val waterFilmInstance: MaterialInstance
         get() = when {
             activeWaterPreset.equals("LOW", ignoreCase = true) -> lowOpaqueWaterInstance
-            ultraPlanarActive -> ultraPlanarWaterInstance
+            ultraPlanarActive -> ultraPlanarWaterInstance ?: shallowWaterInstance
             else -> shallowWaterInstance
         }
 
@@ -527,25 +531,33 @@ class MaterialFactory(private val engine: Engine) {
                 )
             }
         ).also { waterInstanceVariants[it] = WaterSurfaceVariant.SHALLOW_WATER }
-        ultraPlanarWaterInstance = registerInstance(
-            undergroundWaterUltraMaterial.createInstance("WaterUltraPlanar").apply {
-                setParameter(UltraWaterShader.UNIFORM_WATER_TIME, 0f)
-                setParameter(UltraWaterShader.UNIFORM_CAM_WORLD_XZ, 0f, 0f)
-                setParameter(UltraWaterShader.UNIFORM_READY_FLAGS, 0f, 0f, 1f, 0f)
-                setParameter(UltraWaterShader.UNIFORM_PLAYER_STATE, 0f, 0f, 0f, 0f)
-                setParameter(UltraWaterShader.UNIFORM_FLASHLIGHT_DIR, 0f, -0.2f, -0.98f, 1.777f)
-                setParameter(UltraWaterShader.UNIFORM_DRY_BOX_0, 10_000f, 10_000f, 10_001f, 10_001f)
-                setParameter(UltraWaterShader.UNIFORM_DRY_BOX_1, 10_000f, 10_000f, 10_001f, 10_001f)
-                setParameter(UltraWaterShader.UNIFORM_DRY_BOX_2, 10_000f, 10_000f, 10_001f, 10_001f)
-                setParameter(UltraWaterShader.UNIFORM_DRY_BOX_3, 10_000f, 10_000f, 10_001f, 10_001f)
-                setParameter(UltraWaterShader.UNIFORM_STEP_RIPPLE_0, 0f, 0f, -1f, 0f)
-                setParameter(UltraWaterShader.UNIFORM_STEP_RIPPLE_1, 0f, 0f, -1f, 0f)
-                setParameter(UltraWaterShader.UNIFORM_STEP_RIPPLE_2, 0f, 0f, -1f, 0f)
-                setParameter(UltraWaterShader.UNIFORM_STEP_RIPPLE_3, 0f, 0f, -1f, 0f)
-                setParameter(UltraWaterShader.UNIFORM_STEP_RIPPLE_4, 0f, 0f, -1f, 0f)
-                setParameter(UltraWaterShader.UNIFORM_STEP_RIPPLE_5, 0f, 0f, -1f, 0f)
+        ultraPlanarWaterInstance = undergroundWaterUltraMaterial?.let { ultraMat ->
+            try {
+                registerInstance(
+                    ultraMat.createInstance("WaterUltraPlanar").apply {
+                        setParameter(UltraWaterShader.UNIFORM_WATER_TIME, 0f)
+                        setParameter(UltraWaterShader.UNIFORM_CAM_WORLD_XZ, 0f, 0f)
+                        setParameter(UltraWaterShader.UNIFORM_READY_FLAGS, 0f, 0f, 1f, 0f)
+                        setParameter(UltraWaterShader.UNIFORM_PLAYER_STATE, 0f, 0f, 0f, 0f)
+                        setParameter(UltraWaterShader.UNIFORM_FLASHLIGHT_DIR, 0f, -0.2f, -0.98f, 1.777f)
+                        setParameter(UltraWaterShader.UNIFORM_DRY_BOX_0, 10_000f, 10_000f, 10_001f, 10_001f)
+                        setParameter(UltraWaterShader.UNIFORM_DRY_BOX_1, 10_000f, 10_000f, 10_001f, 10_001f)
+                        setParameter(UltraWaterShader.UNIFORM_DRY_BOX_2, 10_000f, 10_000f, 10_001f, 10_001f)
+                        setParameter(UltraWaterShader.UNIFORM_DRY_BOX_3, 10_000f, 10_000f, 10_001f, 10_001f)
+                        setParameter(UltraWaterShader.UNIFORM_STEP_RIPPLE_0, 0f, 0f, -1f, 0f)
+                        setParameter(UltraWaterShader.UNIFORM_STEP_RIPPLE_1, 0f, 0f, -1f, 0f)
+                        setParameter(UltraWaterShader.UNIFORM_STEP_RIPPLE_2, 0f, 0f, -1f, 0f)
+                        setParameter(UltraWaterShader.UNIFORM_STEP_RIPPLE_3, 0f, 0f, -1f, 0f)
+                        setParameter(UltraWaterShader.UNIFORM_STEP_RIPPLE_4, 0f, 0f, -1f, 0f)
+                        setParameter(UltraWaterShader.UNIFORM_STEP_RIPPLE_5, 0f, 0f, -1f, 0f)
+                    }
+                ).also { waterInstanceVariants[it] = WaterSurfaceVariant.SHALLOW_WATER }
+            } catch (t: Throwable) {
+                ultraCompileFailureReason = "ULTRA_COMPILE_FAIL: ${PlanarWaterMath.sanitizeFallbackReason(t.message ?: t.javaClass.simpleName)}"
+                Log.e(TAG, "Failed to create WaterUltraPlanar instance; falling back to WATER: STD", t)
+                null
             }
-        ).also { waterInstanceVariants[it] = WaterSurfaceVariant.SHALLOW_WATER }
+        }
 
         // DEEP_BUNKER MaterialInstance overrides (zero extra shader compilations)
         bunkerConcreteWalls = registerInstance(
@@ -676,7 +688,7 @@ class MaterialFactory(private val engine: Engine) {
         if (set.waterFilm == null) return set
         return when {
             activeWaterPreset.equals("LOW", ignoreCase = true) -> set.copy(waterFilm = lowOpaqueWaterInstance)
-            ultraPlanarActive -> set.copy(waterFilm = ultraPlanarWaterInstance)
+            ultraPlanarActive -> ultraPlanarWaterInstance?.let { set.copy(waterFilm = it) } ?: set
             else -> set
         }
     }
@@ -685,7 +697,9 @@ class MaterialFactory(private val engine: Engine) {
 
     fun waterInstanceForVariant(variant: WaterSurfaceVariant): MaterialInstance {
         if (activeWaterPreset.equals("LOW", ignoreCase = true)) return lowOpaqueWaterInstance
-        if (ultraPlanarActive) return ultraPlanarWaterInstance
+        if (ultraPlanarActive) {
+            ultraPlanarWaterInstance?.let { return it }
+        }
         return when (variant) {
             WaterSurfaceVariant.DAMP_FILM -> dampWaterFilmInstance
             WaterSurfaceVariant.SHALLOW_WATER -> shallowWaterInstance
@@ -697,7 +711,7 @@ class MaterialFactory(private val engine: Engine) {
     fun waterInstanceForEffectiveTier(tier: EffectiveWaterTier, variant: WaterSurfaceVariant): MaterialInstance =
         when (tier) {
             EffectiveWaterTier.LOW_OPAQUE -> lowOpaqueWaterInstance
-            EffectiveWaterTier.ULTRA_PLANAR -> ultraPlanarWaterInstance
+            EffectiveWaterTier.ULTRA_PLANAR -> ultraPlanarWaterInstance ?: shallowWaterInstance
             EffectiveWaterTier.STANDARD_TRANSPARENT -> when (variant) {
                 WaterSurfaceVariant.DAMP_FILM -> dampWaterFilmInstance
                 WaterSurfaceVariant.SHALLOW_WATER -> shallowWaterInstance
@@ -716,19 +730,27 @@ class MaterialFactory(private val engine: Engine) {
     ) {
         if (isDestroyed) return
         activeWaterPreset = presetName
-        val effective = PlanarWaterMath.resolveEffectiveWaterTier(presetName, userMode, rtAvailable)
-        ultraPlanarActive = effective == EffectiveWaterTier.ULTRA_PLANAR
-        if (boundReflectionTex !== reflectionTex) {
-            ultraPlanarWaterInstance.setParameter(UltraWaterShader.SAMPLER_REFLECTION, reflectionTex, reflectionSampler)
-            boundReflectionTex = reflectionTex
+        val ultraInst = ultraPlanarWaterInstance
+        val effective = PlanarWaterMath.resolveEffectiveWaterTier(
+            presetName = presetName,
+            userMode = userMode,
+            renderTargetAvailable = rtAvailable,
+            ultraMaterialCompiled = ultraInst != null
+        )
+        ultraPlanarActive = effective == EffectiveWaterTier.ULTRA_PLANAR && ultraInst != null
+        if (ultraInst != null) {
+            if (boundReflectionTex !== reflectionTex) {
+                ultraInst.setParameter(UltraWaterShader.SAMPLER_REFLECTION, reflectionTex, reflectionSampler)
+                boundReflectionTex = reflectionTex
+            }
+            if (boundRefractionTex !== refractionTex) {
+                ultraInst.setParameter(UltraWaterShader.SAMPLER_REFRACTION, refractionTex, reflectionSampler)
+                boundRefractionTex = refractionTex
+            }
+            val reflFlag = if (ultraPlanarActive) 1.0f else 0.0f
+            val refrFlag = if (ultraPlanarActive && refractionReady) 1.0f else 0.0f
+            ultraInst.setParameter(UltraWaterShader.UNIFORM_READY_FLAGS, reflFlag, refrFlag, 1.0f, 0.0f)
         }
-        if (boundRefractionTex !== refractionTex) {
-            ultraPlanarWaterInstance.setParameter(UltraWaterShader.SAMPLER_REFRACTION, refractionTex, reflectionSampler)
-            boundRefractionTex = refractionTex
-        }
-        val reflFlag = if (ultraPlanarActive) 1.0f else 0.0f
-        val refrFlag = if (ultraPlanarActive && refractionReady) 1.0f else 0.0f
-        ultraPlanarWaterInstance.setParameter(UltraWaterShader.UNIFORM_READY_FLAGS, reflFlag, refrFlag, 1.0f, 0.0f)
         val wetStrength = if (ultraPlanarActive) 1.0f else 0.0f
         for (i in floodedWallInstances.indices) {
             floodedWallInstances[i].setParameter("wetBandStrength", wetStrength)
@@ -752,34 +774,35 @@ class MaterialFactory(private val engine: Engine) {
         viewportAspect: Float = 1.777f,
         stepRipples: List<FootstepRipple> = emptyList()
     ) {
+        val ultraInst = ultraPlanarWaterInstance ?: return
         if (isDestroyed || !ultraPlanarActive) return
-        ultraPlanarWaterInstance.setParameter(UltraWaterShader.UNIFORM_WATER_TIME, timeSec % 628.3185f)
+        ultraInst.setParameter(UltraWaterShader.UNIFORM_WATER_TIME, timeSec % 628.3185f)
         val cx = camWorldX.toFloat()
         val cz = camWorldZ.toFloat()
-        ultraPlanarWaterInstance.setParameter(UltraWaterShader.UNIFORM_CAM_WORLD_XZ, cx, cz)
-        ultraPlanarWaterInstance.setParameter(
+        ultraInst.setParameter(UltraWaterShader.UNIFORM_CAM_WORLD_XZ, cx, cz)
+        ultraInst.setParameter(
             UltraWaterShader.UNIFORM_READY_FLAGS,
             1.0f,
             if (refractionReady) 1.0f else 0.0f,
             if (flashlightOn) 1.0f else 0.0f,
             if (inFloodedZone) 1.0f else 0.0f
         )
-        ultraPlanarWaterInstance.setParameter(
+        ultraInst.setParameter(
             UltraWaterShader.UNIFORM_PLAYER_STATE,
             0f, 0f, playerVelX, playerVelZ
         )
-        ultraPlanarWaterInstance.setParameter(
+        ultraInst.setParameter(
             UltraWaterShader.UNIFORM_FLASHLIGHT_DIR,
             flashDirX, flashDirY, flashDirZ, viewportAspect
         )
         for (slot in 0 until PlanarWaterMath.MAX_DRY_BORDER_BOXES) {
             val box = dryNeighborBoxes.getOrNull(slot) ?: RelativeBox2D.INACTIVE
-            ultraPlanarWaterInstance.setParameter("dryBox$slot", box.minX, box.minZ, box.maxX, box.maxZ)
+            ultraInst.setParameter("dryBox$slot", box.minX, box.minZ, box.maxX, box.maxZ)
         }
         for (slot in 0 until FootstepRippleRingBuffer.MAX_SLOTS) {
             val rip = stepRipples.getOrNull(slot)
             if (rip != null) {
-                ultraPlanarWaterInstance.setParameter(
+                ultraInst.setParameter(
                     "stepRipple$slot",
                     (rip.worldX - camWorldX).toFloat(),
                     (rip.worldZ - camWorldZ).toFloat(),
@@ -787,7 +810,7 @@ class MaterialFactory(private val engine: Engine) {
                     rip.strength
                 )
             } else {
-                ultraPlanarWaterInstance.setParameter("stepRipple$slot", 0f, 0f, -1f, 0f)
+                ultraInst.setParameter("stepRipple$slot", 0f, 0f, -1f, 0f)
             }
         }
         // API-level user world position is relative to playerController.worldY (independent of eyeHeightOffset & reflection camera).
@@ -1046,70 +1069,80 @@ class MaterialFactory(private val engine: Engine) {
         return material
     }
 
-    private fun compileUltraPlanarWaterMaterial(targetApi: MaterialBuilder.TargetApi): Material {
+    private fun compileUltraPlanarWaterMaterial(targetApi: MaterialBuilder.TargetApi): Material? {
         val matName = UltraWaterShader.MATERIAL_NAME
         val frag = UltraWaterShader.FRAGMENT_SOURCE
-        val cacheKey = RuntimeMaterialCache.keyFor(
-            backend = targetApi.name,
-            materialName = matName,
-            optionsSignature = UltraWaterShader.OPTIONS_SIGNATURE,
-            fragmentSource = frag,
-            targetApi = targetApi.name,
-            platform = MaterialBuilder.Platform.MOBILE.name
-        )
-        val material = RuntimeMaterialCache.shared.loadOrCompileWithFallback(
-            key = cacheKey,
-            compile = {
-                val builder = MaterialBuilder()
-                    .name(matName)
-                    .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
-                    .shading(MaterialBuilder.Shading.UNLIT)
-                    .blending(MaterialBuilder.BlendingMode.OPAQUE)
-                    .depthWrite(true)
-                    .platform(MaterialBuilder.Platform.MOBILE)
-                    .targetApi(targetApi)
-                    .optimization(MaterialBuilder.Optimization.PERFORMANCE)
-                    .samplerParameter(
-                        MaterialBuilder.SamplerType.SAMPLER_2D,
-                        MaterialBuilder.SamplerFormat.FLOAT,
-                        MaterialBuilder.ParameterPrecision.DEFAULT,
-                        UltraWaterShader.SAMPLER_REFLECTION
-                    )
-                    .samplerParameter(
-                        MaterialBuilder.SamplerType.SAMPLER_2D,
-                        MaterialBuilder.SamplerFormat.FLOAT,
-                        MaterialBuilder.ParameterPrecision.DEFAULT,
-                        UltraWaterShader.SAMPLER_REFRACTION
-                    )
-                    .uniformParameter(MaterialBuilder.UniformType.FLOAT, UltraWaterShader.UNIFORM_WATER_TIME)
-                    .uniformParameter(MaterialBuilder.UniformType.FLOAT2, UltraWaterShader.UNIFORM_CAM_WORLD_XZ)
-                    .uniformParameter(MaterialBuilder.UniformType.FLOAT4, UltraWaterShader.UNIFORM_READY_FLAGS)
-                    .uniformParameter(MaterialBuilder.UniformType.FLOAT4, UltraWaterShader.UNIFORM_PLAYER_STATE)
-                    .uniformParameter(MaterialBuilder.UniformType.FLOAT4, UltraWaterShader.UNIFORM_FLASHLIGHT_DIR)
-                    .uniformParameter(MaterialBuilder.UniformType.FLOAT4, UltraWaterShader.UNIFORM_DRY_BOX_0)
-                    .uniformParameter(MaterialBuilder.UniformType.FLOAT4, UltraWaterShader.UNIFORM_DRY_BOX_1)
-                    .uniformParameter(MaterialBuilder.UniformType.FLOAT4, UltraWaterShader.UNIFORM_DRY_BOX_2)
-                    .uniformParameter(MaterialBuilder.UniformType.FLOAT4, UltraWaterShader.UNIFORM_DRY_BOX_3)
-                    .uniformParameter(MaterialBuilder.UniformType.FLOAT4, UltraWaterShader.UNIFORM_STEP_RIPPLE_0)
-                    .uniformParameter(MaterialBuilder.UniformType.FLOAT4, UltraWaterShader.UNIFORM_STEP_RIPPLE_1)
-                    .uniformParameter(MaterialBuilder.UniformType.FLOAT4, UltraWaterShader.UNIFORM_STEP_RIPPLE_2)
-                    .uniformParameter(MaterialBuilder.UniformType.FLOAT4, UltraWaterShader.UNIFORM_STEP_RIPPLE_3)
-                    .uniformParameter(MaterialBuilder.UniformType.FLOAT4, UltraWaterShader.UNIFORM_STEP_RIPPLE_4)
-                    .uniformParameter(MaterialBuilder.UniformType.FLOAT4, UltraWaterShader.UNIFORM_STEP_RIPPLE_5)
-                    .material(frag)
-                val pkg = builder.build()
-                check(pkg.isValid) { "Failed to compile $matName" }
-                pkg.buffer
-            },
-            build = { buffer ->
-                Material.Builder()
-                    .payload(buffer, buffer.remaining())
-                    .build(engine)
-            }
-        )
-        Log.i(TAG, "Loaded/compiled ULTRA UE dual-RT linear HDR water material: $matName")
-        materials.add(material)
-        return material
+        return try {
+            val cacheKey = RuntimeMaterialCache.keyFor(
+                backend = targetApi.name,
+                materialName = matName,
+                optionsSignature = UltraWaterShader.OPTIONS_SIGNATURE,
+                fragmentSource = frag,
+                targetApi = targetApi.name,
+                platform = MaterialBuilder.Platform.MOBILE.name
+            )
+            val material = RuntimeMaterialCache.shared.loadOrCompileWithFallback(
+                key = cacheKey,
+                compile = {
+                    val builder = MaterialBuilder()
+                        .name(matName)
+                        .materialDomain(MaterialBuilder.MaterialDomain.SURFACE)
+                        .shading(MaterialBuilder.Shading.UNLIT)
+                        // Required so Filament defines HAS_ATTRIBUTE_TANGENTS for getWorldGeometricNormalVector().
+                        .require(MaterialBuilder.VertexAttribute.TANGENTS)
+                        .blending(MaterialBuilder.BlendingMode.OPAQUE)
+                        .depthWrite(true)
+                        .platform(MaterialBuilder.Platform.MOBILE)
+                        .targetApi(targetApi)
+                        .optimization(MaterialBuilder.Optimization.PERFORMANCE)
+                        .samplerParameter(
+                            MaterialBuilder.SamplerType.SAMPLER_2D,
+                            MaterialBuilder.SamplerFormat.FLOAT,
+                            MaterialBuilder.ParameterPrecision.DEFAULT,
+                            UltraWaterShader.SAMPLER_REFLECTION
+                        )
+                        .samplerParameter(
+                            MaterialBuilder.SamplerType.SAMPLER_2D,
+                            MaterialBuilder.SamplerFormat.FLOAT,
+                            MaterialBuilder.ParameterPrecision.DEFAULT,
+                            UltraWaterShader.SAMPLER_REFRACTION
+                        )
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_WATER_TIME)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT2, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_CAM_WORLD_XZ)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_READY_FLAGS)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_PLAYER_STATE)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_FLASHLIGHT_DIR)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_DRY_BOX_0)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_DRY_BOX_1)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_DRY_BOX_2)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_DRY_BOX_3)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_STEP_RIPPLE_0)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_STEP_RIPPLE_1)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_STEP_RIPPLE_2)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_STEP_RIPPLE_3)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_STEP_RIPPLE_4)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_STEP_RIPPLE_5)
+                        .material(frag)
+                    val pkg = builder.build()
+                    check(pkg.isValid) { "Failed to compile $matName" }
+                    pkg.buffer
+                },
+                build = { buffer ->
+                    Material.Builder()
+                        .payload(buffer, buffer.remaining())
+                        .build(engine)
+                }
+            )
+            ultraCompileFailureReason = null
+            Log.i(TAG, "Loaded/compiled ULTRA UE dual-RT linear HDR water material: $matName")
+            materials.add(material)
+            material
+        } catch (t: Throwable) {
+            val shortReason = PlanarWaterMath.sanitizeFallbackReason(t.message ?: t.javaClass.simpleName)
+            ultraCompileFailureReason = "ULTRA_COMPILE_FAIL: $shortReason"
+            Log.e(TAG, "Non-fatal fallback: failed to compile $matName ($shortReason); using WATER: STD", t)
+            null
+        }
     }
 
     fun updateFluorescentFlicker(mainIntensity: Float, emergencyIntensity: Float) {

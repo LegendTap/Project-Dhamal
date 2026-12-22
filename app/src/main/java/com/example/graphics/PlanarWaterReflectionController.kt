@@ -110,16 +110,22 @@ class PlanarWaterReflectionController(
 
     init {
         fallbackTexture = createFallbackSlateTexture()
-        configureOffscreenView(
-            view = reflectionView,
-            camera = reflectionCamera,
-            visibleLayers = PlanarWaterMath.REFLECTION_VISIBLE_LAYERS
-        )
-        configureOffscreenView(
-            view = refractionView,
-            camera = refractionCamera,
-            visibleLayers = PlanarWaterMath.REFRACTION_VISIBLE_LAYERS
-        )
+        runCatching {
+            configureOffscreenView(
+                view = reflectionView,
+                camera = reflectionCamera,
+                visibleLayers = PlanarWaterMath.REFLECTION_VISIBLE_LAYERS
+            )
+            configureOffscreenView(
+                view = refractionView,
+                camera = refractionCamera,
+                visibleLayers = PlanarWaterMath.REFRACTION_VISIBLE_LAYERS
+            )
+        }.onFailure { err ->
+            isRenderTargetAvailable = false
+            fallbackReason = "RT_VIEW_INIT: ${PlanarWaterMath.sanitizeFallbackReason(err.message ?: err.javaClass.simpleName)}"
+            Log.e(TAG, "Non-fatal fallback: offscreen water view init failed", err)
+        }
     }
 
     private fun configureOffscreenView(view: View, camera: Camera, visibleLayers: Int) {
@@ -223,10 +229,33 @@ class PlanarWaterReflectionController(
         }
         val presetName = settingsManager.activePreset.value.name
         val isUltra = presetName.equals("ULTRA", ignoreCase = true)
+        val ultraCompiled = materialFactory.isUltraWaterCompiled
+
+        if (!ultraCompiled) {
+            isPassActiveThisFrame = false
+            lastEffectiveTier = PlanarWaterMath.resolveEffectiveWaterTier(
+                presetName = presetName,
+                userMode = userMode,
+                renderTargetAvailable = false,
+                ultraMaterialCompiled = false
+            )
+            fallbackReason = materialFactory.ultraCompileFailureReason
+                ?: "ULTRA_COMPILE_FAIL: UNKNOWN"
+            materialFactory.setUltraPlanarWaterState(
+                presetName = presetName,
+                userMode = userMode,
+                rtAvailable = false,
+                reflectionTex = fallbackTexture,
+                refractionTex = fallbackTexture,
+                refractionReady = false
+            )
+            syncLiveWaterMaterials(worldManager, materialFactory, lastEffectiveTier)
+            return
+        }
 
         if (!isUltra || userMode != UltraWaterMode.PLANAR) {
             isPassActiveThisFrame = false
-            val tier = PlanarWaterMath.resolveEffectiveWaterTier(presetName, userMode, isRenderTargetAvailable)
+            val tier = PlanarWaterMath.resolveEffectiveWaterTier(presetName, userMode, isRenderTargetAvailable, ultraCompiled)
             lastEffectiveTier = tier
             if (isUltra && userMode == UltraWaterMode.STD) fallbackReason = null
             materialFactory.setUltraPlanarWaterState(
@@ -271,7 +300,8 @@ class PlanarWaterReflectionController(
         val effectiveTier = PlanarWaterMath.resolveEffectiveWaterTier(
             presetName = presetName,
             userMode = userMode,
-            renderTargetAvailable = hasDualTargets
+            renderTargetAvailable = hasDualTargets,
+            ultraMaterialCompiled = ultraCompiled
         )
         lastEffectiveTier = effectiveTier
         val eyeOffsetY = (playerController.eyeHeightOffset + playerController.cameraShakeY).toDouble()
@@ -283,7 +313,8 @@ class PlanarWaterReflectionController(
             isTransitMode = worldManager.isTransitMode,
             hasLoadedFloodedChunk = hasFlooded,
             nearestFloodedDistM = nearestDist,
-            camEyeWorldY = camEyeWorldY
+            camEyeWorldY = camEyeWorldY,
+            ultraMaterialCompiled = ultraCompiled
         )
 
         materialFactory.setUltraPlanarWaterState(
@@ -358,17 +389,23 @@ class PlanarWaterReflectionController(
             mirrored.targetX, mirrored.targetY, mirrored.targetZ,
             mirrored.upX, mirrored.upY, mirrored.upZ
         )
-        renderer.render(reflectionView)
+        val renderedOk = runCatching {
+            renderer.render(reflectionView)
 
-        // Pass B: Normal-eye underwater refraction pass (layers 0x01 | 0x04, excludes water 0x02).
-        val eyeX = playerController.cameraShakeX.toDouble()
-        refractionCamera.lookAt(
-            eyeX, eyeOffsetY, 0.0,
-            eyeX + fx, eyeOffsetY + fy, fz,
-            upScratch[0].toDouble(), upScratch[1].toDouble(), upScratch[2].toDouble()
-        )
-        renderer.render(refractionView)
-        isPassActiveThisFrame = true
+            // Pass B: Normal-eye underwater refraction pass (layers 0x01 | 0x04, excludes water 0x02).
+            val eyeX = playerController.cameraShakeX.toDouble()
+            refractionCamera.lookAt(
+                eyeX, eyeOffsetY, 0.0,
+                eyeX + fx, eyeOffsetY + fy, fz,
+                upScratch[0].toDouble(), upScratch[1].toDouble(), upScratch[2].toDouble()
+            )
+            renderer.render(refractionView)
+        }.onFailure { err ->
+            isRenderTargetAvailable = false
+            fallbackReason = "RT_PASS_FAILED: ${PlanarWaterMath.sanitizeFallbackReason(err.message ?: err.javaClass.simpleName)}"
+            Log.e(TAG, "Non-fatal fallback: offscreen water render pass failed", err)
+        }.isSuccess
+        isPassActiveThisFrame = renderedOk
     }
 
     /**
