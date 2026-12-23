@@ -55,8 +55,8 @@ class Phase5DWaterUE2Test {
             )
         )
 
-        // Schema v9 rejects and deletes stale v8 cache blobs.
-        assertEquals(9, MaterialCacheKey.CACHE_SCHEMA_VERSION)
+        // Schema v10 rejects and deletes stale v9 (and older v8) cache blobs.
+        assertEquals(10, MaterialCacheKey.CACHE_SCHEMA_VERSION)
         val validV9 = RuntimeMaterialCache.encode(byteArrayOf(42, 7, 13, 99))
         val forgedV8 = validV9.copyOf()
         ByteBuffer.wrap(forgedV8).order(ByteOrder.LITTLE_ENDIAN).putInt(4, 8)
@@ -183,7 +183,7 @@ class Phase5DWaterUE2Test {
         assertTrue(src.contains("petrolTint * slickMask * 0.013"))
         assertFalse("Prior stronger 0.024 oil sheen gain must not remain", src.contains("slickMask * 0.024"))
         assertTrue(UltraWaterShader.OPTIONS_SIGNATURE.contains("depth=ANA"))
-        assertTrue(UltraWaterShader.OPTIONS_SIGNATURE.contains("ue2c_basin=-0.58"))
+        assertTrue(UltraWaterShader.OPTIONS_SIGNATURE.contains("ue3_edge_basin=-0.58"))
 
         // Balanced delimiters, pure ASCII, highp, and exact materialParams.* parity.
         assertEquals("Unbalanced braces", src.count { it == '{' }, src.count { it == '}' })

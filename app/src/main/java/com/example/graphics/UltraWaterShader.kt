@@ -16,7 +16,7 @@ package com.example.graphics
 object UltraWaterShader {
     const val MATERIAL_NAME = "UndergroundWaterUltraPlanar"
     const val OPTIONS_SIGNATURE =
-        "SURFACE|UNLIT|ULTRA_UE2_DUAL_HDR_5TAP|OPAQUE|dw=true|req=TANGENTS|hp=HIGH|PERF|dry=4|steps=6|portals=4|depth=ANA|ue2c_basin=-0.58"
+        "SURFACE|UNLIT|ULTRA_UE3_DUAL_HDR_5TAP|OPAQUE|dw=true|req=TANGENTS|hp=HIGH|PERF|dry=4|steps=6|portals=4|walls=8|depth=ANA|ue3_edge_basin=-0.58"
 
     const val SAMPLER_REFLECTION = "reflectionMap"
     const val SAMPLER_REFRACTION = "refractionMap"
@@ -40,6 +40,14 @@ object UltraWaterShader {
     const val UNIFORM_PORTAL_1 = "portal1"
     const val UNIFORM_PORTAL_2 = "portal2"
     const val UNIFORM_PORTAL_3 = "portal3"
+    const val UNIFORM_WALL_BOX_0 = "wallBox0" // xy=relCenterXZ, zw=halfWD
+    const val UNIFORM_WALL_BOX_1 = "wallBox1"
+    const val UNIFORM_WALL_BOX_2 = "wallBox2"
+    const val UNIFORM_WALL_BOX_3 = "wallBox3"
+    const val UNIFORM_WALL_BOX_4 = "wallBox4"
+    const val UNIFORM_WALL_BOX_5 = "wallBox5"
+    const val UNIFORM_WALL_BOX_6 = "wallBox6"
+    const val UNIFORM_WALL_BOX_7 = "wallBox7"
 
     val ALL_UNIFORMS: List<String> = listOf(
         UNIFORM_WATER_TIME,
@@ -60,7 +68,15 @@ object UltraWaterShader {
         UNIFORM_PORTAL_0,
         UNIFORM_PORTAL_1,
         UNIFORM_PORTAL_2,
-        UNIFORM_PORTAL_3
+        UNIFORM_PORTAL_3,
+        UNIFORM_WALL_BOX_0,
+        UNIFORM_WALL_BOX_1,
+        UNIFORM_WALL_BOX_2,
+        UNIFORM_WALL_BOX_3,
+        UNIFORM_WALL_BOX_4,
+        UNIFORM_WALL_BOX_5,
+        UNIFORM_WALL_BOX_6,
+        UNIFORM_WALL_BOX_7
     )
 
     val FRAGMENT_SOURCE: String = """
@@ -87,6 +103,33 @@ object UltraWaterShader {
             highp vec2 h = (b.zw - b.xy) * 0.5;
             highp vec2 d = max(abs(p - c) - h, vec2(0.0));
             return length(d);
+        }
+
+        // Camera-relative wall box SDF (xy=relCenterXZ, zw=halfWD) returning (dist, normalX, normalZ).
+        highp vec3 uSdBoxGrad2D(highp vec2 p, highp vec4 box) {
+            highp vec2 rel = p - box.xy;
+            highp vec2 q = abs(rel) - box.zw;
+            highp vec2 outV = max(q, vec2(0.0));
+            highp float outLen = length(outV);
+            highp float inDist = min(max(q.x, q.y), 0.0);
+            highp float dist = max(outLen + inDist, 0.0);
+            highp vec2 sgn = vec2(rel.x >= 0.0 ? 1.0 : -1.0, rel.y >= 0.0 ? 1.0 : -1.0);
+            highp vec2 n;
+            if (outLen > 1e-5) {
+                n = (outV / outLen) * sgn;
+            } else if (q.x >= q.y) {
+                n = vec2(sgn.x, 0.0);
+            } else {
+                n = vec2(0.0, sgn.y);
+            }
+            return vec3(dist, n.x, n.y);
+        }
+
+        // Aligned with PlanarWaterMath.computeEdgeLapHeight & MaterialFactory flooded-wall strip.
+        highp float uEdgeLapWave(highp vec2 worldXZ, highp float t) {
+            highp float waveA = sin(worldXZ.x * 3.1 + worldXZ.y * 2.7 + t * 2.4);
+            highp float waveB = sin(worldXZ.x * 7.3 - worldXZ.y * 5.9 - t * 3.8);
+            return waveA * 0.62 + waveB * 0.38;
         }
 
         // Exact stair-aware analytical basin depth from one camera-relative StairPortalAnchor.
@@ -147,6 +190,17 @@ object UltraWaterShader {
             highp float leadMask = smoothstep(-0.22, 0.08, behind);
             highp float crest = sin(behind * (18.0 + 14.0 * trail)) * env * leadMask;
             return normalize(delta + vec2(1e-4, 1e-4)) * (crest * 0.19);
+        }
+
+        // Method-of-images Neumann wall bounce: mirrors ripple center across nearest wall plane.
+        highp vec2 uMirrorRippleAcrossWall(highp vec2 relXZ, highp vec4 rip, highp vec2 wallPt, highp vec2 wallN) {
+            if (rip.w <= 0.001 || rip.z < 0.0 || rip.z > 2.4) {
+                return vec2(0.0);
+            }
+            highp float signedD = dot(rip.xy - wallPt, wallN);
+            highp vec2 mirroredCenter = rip.xy - wallN * (2.0 * signedD);
+            highp vec4 bounced = vec4(mirroredCenter.x, mirroredCenter.y, rip.z, rip.w * 0.48);
+            return uStepRipple(relXZ, bounced);
         }
 
         // Smooth C1 cellular caustic web (Voronoi edge delta avoids hard cell seams).
@@ -287,6 +341,61 @@ object UltraWaterShader {
                 slope += side * sign(dot(fromPlayer, side) + 1e-4) * (wakeWave * 0.12);
             }
 
+            // 4b. Fragment-space wall-edge physics (wallBox0..7): slosh, corner interference, bounce, meniscus.
+            highp vec3 w0 = uSdBoxGrad2D(relXZ, materialParams.wallBox0);
+            highp vec3 w1 = uSdBoxGrad2D(relXZ, materialParams.wallBox1);
+            highp vec3 w2 = uSdBoxGrad2D(relXZ, materialParams.wallBox2);
+            highp vec3 w3 = uSdBoxGrad2D(relXZ, materialParams.wallBox3);
+            highp vec3 w4 = uSdBoxGrad2D(relXZ, materialParams.wallBox4);
+            highp vec3 w5 = uSdBoxGrad2D(relXZ, materialParams.wallBox5);
+            highp vec3 w6 = uSdBoxGrad2D(relXZ, materialParams.wallBox6);
+            highp vec3 w7 = uSdBoxGrad2D(relXZ, materialParams.wallBox7);
+
+            highp vec3 nearW = w0;
+            highp float dWall2 = 999.0;
+            if (w1.x < nearW.x) { dWall2 = nearW.x; nearW = w1; } else { dWall2 = min(dWall2, w1.x); }
+            if (w2.x < nearW.x) { dWall2 = nearW.x; nearW = w2; } else { dWall2 = min(dWall2, w2.x); }
+            if (w3.x < nearW.x) { dWall2 = nearW.x; nearW = w3; } else { dWall2 = min(dWall2, w3.x); }
+            if (w4.x < nearW.x) { dWall2 = nearW.x; nearW = w4; } else { dWall2 = min(dWall2, w4.x); }
+            if (w5.x < nearW.x) { dWall2 = nearW.x; nearW = w5; } else { dWall2 = min(dWall2, w5.x); }
+            if (w6.x < nearW.x) { dWall2 = nearW.x; nearW = w6; } else { dWall2 = min(dWall2, w6.x); }
+            if (w7.x < nearW.x) { dWall2 = nearW.x; nearW = w7; } else { dWall2 = min(dWall2, w7.x); }
+
+            highp float dWall = nearW.x;
+            highp vec2 nWall = nearW.yz;
+            highp vec2 tWall = vec2(-nWall.y, nWall.x);
+            highp float wallValid = step(dWall, 28.0);
+            highp float wallProx = (1.0 - smoothstep(0.0, 0.65, dWall)) * wallValid;
+            highp float cornerFactor = wallProx * (1.0 - smoothstep(0.05, 0.58, dWall2)) * wallValid;
+            highp float lapWave = uEdgeLapWave(worldXZ, t);
+
+            // Method-of-images wall-bounce ripples for the 3 newest active footstep impacts.
+            if (wallValid > 0.5 && dWall < 4.5) {
+                highp vec2 wallPt = relXZ - nWall * dWall;
+                highp float bounceFade = 1.0 - smoothstep(0.8, 4.5, dWall);
+                highp vec2 bounced = uMirrorRippleAcrossWall(relXZ, materialParams.stepRipple0, wallPt, nWall);
+                bounced += uMirrorRippleAcrossWall(relXZ, materialParams.stepRipple1, wallPt, nWall);
+                bounced += uMirrorRippleAcrossWall(relXZ, materialParams.stepRipple2, wallPt, nWall);
+                slope += bounced * bounceFade;
+            }
+
+            // Gentle along-wall capillary slosh (~0.18-0.40 m wavelength) + 90-degree corner cross-ripples.
+            if (wallProx > 0.001) {
+                highp float alongCoord = dot(worldXZ, tWall);
+                highp float slosh = sin(dWall * 22.0 - t * 2.5 + alongCoord * 4.2) * 0.60
+                    + sin(dWall * 34.0 + t * 3.1 - alongCoord * 6.8) * 0.40;
+                highp float crossRipple = sin(dWall * 28.0 + dWall2 * 24.0 - t * 2.8) * cornerFactor;
+                slope += nWall * ((slosh * 0.030 + crossRipple * 0.022) * wallProx);
+                slope += tWall * (cos(alongCoord * 9.5 + t * 2.4) * 0.014 * wallProx);
+            }
+
+            // Animated concave capillary meniscus curving smoothly up brick walls (dWall < 0.14 m).
+            highp float wallMeniscusZone = (1.0 - smoothstep(0.0, 0.14, dWall)) * wallValid;
+            highp float wallMeniscusBreath = 0.72 + 0.28 * lapWave;
+            if (wallMeniscusZone > 0.001) {
+                slope -= nWall * (wallMeniscusZone * wallMeniscusZone * 0.24 * wallMeniscusBreath);
+            }
+
             // Calm wave amplitude subtly at ultra-shallow submerged step lip (-0.60 m).
             highp float lipCalm = mix(0.38, 1.0, smoothstep(0.015, 0.14, waterDepthM));
             slope *= mix(0.25, 1.0, puddle) * lipCalm;
@@ -408,7 +517,18 @@ object UltraWaterShader {
             highp float lipMeniscus = smoothstep(0.0, 0.022, waterDepthM) * (1.0 - smoothstep(0.022, 0.075, waterDepthM));
             highp float scumNoise = uNoiseC2(worldXZ * 3.8 + vec2(7.1, 2.4));
             highp vec3 meniscusScum = vec3(0.040, 0.044, 0.036) * lipMeniscus * smoothstep(0.35, 0.85, scumNoise) * 0.35;
-            highp float meniscusDark = 1.0 - meniscus * 0.26 - lipMeniscus * 0.14;
+            highp float wallContactDark = wallMeniscusZone * (0.20 + 0.08 * clamp(lapWave, -1.0, 1.0));
+            highp float meniscusDark = 1.0 - meniscus * 0.26 - lipMeniscus * 0.14 - wallContactDark;
+
+            // Very faint dark-mineral eddy wisps hugging calm walls/corners (dWall < 0.22 m, zero milky foam).
+            highp float edgeEddyMask = (1.0 - smoothstep(0.02, 0.22, dWall)) * wallValid
+                * (0.35 + 0.65 * cornerFactor);
+            highp float edgeEddyNoise = uNoiseC2(worldXZ * 9.5 + vec2(t * 0.12, -t * 0.09))
+                * uNoiseC2(worldXZ * 17.0 + vec2(-t * 0.08 + 2.7, t * 0.11 + 6.3));
+            highp vec3 edgeEddy = vec3(0.024, 0.032, 0.030)
+                * edgeEddyMask
+                * smoothstep(0.34, 0.82, edgeEddyNoise)
+                * (0.12 + 0.88 * max(flashCone, rippleEnergy * 0.55));
 
             // Restrained dark petrol/graphite thin-film streaks near calm corners (~46% lower than 96458.jpg).
             highp float calmWallBias = smoothstep(0.84, 0.28, calm - 0.34);
@@ -431,7 +551,7 @@ object UltraWaterShader {
             // Composite water surface using physical Fresnel energy conservation.
             highp float reflMix = clamp(fresnel * 1.06 + 0.12, 0.12, 0.85) * mix(0.66, 1.0, floorAo) * smoothstep(0.01, 0.08, waterDepthM);
             highp vec3 liquidHdr = mix(underWaterHdr, reflHdr * 0.90, reflMix) * meniscusDark;
-            liquidHdr += flashSpec + meniscusScum + petrolTint * slickMask * 0.013 + vec3(0.09, 0.085, 0.072) * dust * 0.04;
+            liquidHdr += flashSpec + meniscusScum + edgeEddy + petrolTint * slickMask * 0.013 + vec3(0.09, 0.085, 0.072) * dust * 0.04;
 
             // 3-zone seamless blend: dry concrete -> glistening damp darkened halo -> liquid puddle.
             highp vec3 dampHaloHdr = dryFloorHdr * mix(1.0, 0.58, dampRim)

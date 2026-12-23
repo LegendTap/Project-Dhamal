@@ -24,7 +24,7 @@ class Phase5CHotfix2Test {
 
     @Test
     fun runtimeMaterialCache_usesSchemaV6AndRejectsOldPayload() {
-        assertEquals(9, MaterialCacheKey.CACHE_SCHEMA_VERSION)
+        assertEquals(10, MaterialCacheKey.CACHE_SCHEMA_VERSION)
 
         val payload = byteArrayOf(10, 20, 30, 40, 50)
         val encodedV6 = RuntimeMaterialCache.encode(payload)

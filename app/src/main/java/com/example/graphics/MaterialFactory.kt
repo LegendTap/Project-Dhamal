@@ -75,7 +75,9 @@ class MaterialFactory(private val engine: Engine) {
 
     @Volatile
     private var boundReflectionTex: Texture? = null
+    @Volatile
     private var boundRefractionTex: Texture? = null
+    private var lastStdWaterTime: Float = 0f
 
     @Volatile
     private var isDestroyed: Boolean = false
@@ -122,6 +124,7 @@ class MaterialFactory(private val engine: Engine) {
                 uniformParameter(MaterialBuilder.UniformType.FLOAT, "wetBandStrength")
                 uniformParameter(MaterialBuilder.UniformType.FLOAT, "waterLineRelY")
                 uniformParameter(MaterialBuilder.UniformType.FLOAT2, "camWorldXZ")
+                uniformParameter(MaterialBuilder.UniformType.FLOAT, "waterTime")
             },
             fragmentCode = """
                 float hash21(vec2 p) {
@@ -187,6 +190,15 @@ class MaterialFactory(private val engine: Engine) {
                         baseCol *= mix(1.0, 0.52, wBand);
                         roughVal = mix(roughVal, 0.18, wBand);
                         reflVal = mix(reflVal, 0.62, wBand);
+                        float wt = materialParams.waterTime;
+                        float lapWave = sin(wallXZ.x * 3.1 + wallXZ.y * 2.7 + wt * 2.4) * 0.010
+                            + sin(wallXZ.x * 7.3 - wallXZ.y * 5.9 - wt * 3.8) * 0.006;
+                        float lapTop = clamp(0.024 + lapWave, 0.008, 0.042);
+                        float wLap = (1.0 - smoothstep(0.0, lapTop, hAbove)) * step(-0.02, hAbove)
+                            * clamp(materialParams.wetBandStrength, 0.0, 1.0);
+                        baseCol *= mix(1.0, 0.78, wLap);
+                        roughVal = mix(roughVal, 0.14, wLap);
+                        reflVal = mix(reflVal, 0.72, wLap);
                     }
                     material.baseColor = vec4(clamp(baseCol, 0.02, 0.48), 1.0);
                     material.metallic = 0.0;
@@ -207,6 +219,7 @@ class MaterialFactory(private val engine: Engine) {
                 uniformParameter(MaterialBuilder.UniformType.FLOAT, "wetBandStrength")
                 uniformParameter(MaterialBuilder.UniformType.FLOAT, "waterLineRelY")
                 uniformParameter(MaterialBuilder.UniformType.FLOAT2, "camWorldXZ")
+                uniformParameter(MaterialBuilder.UniformType.FLOAT, "waterTime")
             },
             fragmentCode = """
                 float hash21(vec2 p) {
@@ -266,6 +279,15 @@ class MaterialFactory(private val engine: Engine) {
                         surface *= mix(1.0, 0.52, wBand);
                         tileRough = mix(tileRough, 0.18, wBand);
                         tileRefl = mix(tileRefl, 0.64, wBand);
+                        float wt = materialParams.waterTime;
+                        float lapWave = sin(wallXZ.x * 3.1 + wallXZ.y * 2.7 + wt * 2.4) * 0.010
+                            + sin(wallXZ.x * 7.3 - wallXZ.y * 5.9 - wt * 3.8) * 0.006;
+                        float lapTop = clamp(0.024 + lapWave, 0.008, 0.042);
+                        float wLap = (1.0 - smoothstep(0.0, lapTop, hAbove)) * step(-0.02, hAbove)
+                            * clamp(materialParams.wetBandStrength, 0.0, 1.0);
+                        surface *= mix(1.0, 0.78, wLap);
+                        tileRough = mix(tileRough, 0.14, wLap);
+                        tileRefl = mix(tileRefl, 0.74, wLap);
                     }
 
                     material.baseColor = vec4(clamp(surface, 0.015, 0.52), 1.0);
@@ -374,6 +396,7 @@ class MaterialFactory(private val engine: Engine) {
                 setParameter("wetBandStrength", 0f)
                 setParameter("waterLineRelY", -100f)
                 setParameter("camWorldXZ", 0f, 0f)
+                setParameter("waterTime", 0f)
             }
         )
         concreteFloorInstance = registerInstance(
@@ -383,6 +406,7 @@ class MaterialFactory(private val engine: Engine) {
                 setParameter("wetBandStrength", 0f)
                 setParameter("waterLineRelY", -100f)
                 setParameter("camWorldXZ", 0f, 0f)
+                setParameter("waterTime", 0f)
             }
         )
         platformCurbInstance = registerInstance(
@@ -392,6 +416,7 @@ class MaterialFactory(private val engine: Engine) {
                 setParameter("wetBandStrength", 0f)
                 setParameter("waterLineRelY", -100f)
                 setParameter("camWorldXZ", 0f, 0f)
+                setParameter("waterTime", 0f)
             }
         )
         tileWallInstance = registerInstance(
@@ -401,6 +426,7 @@ class MaterialFactory(private val engine: Engine) {
                 setParameter("wetBandStrength", 0f)
                 setParameter("waterLineRelY", -100f)
                 setParameter("camWorldXZ", 0f, 0f)
+                setParameter("waterTime", 0f)
             }
         )
         rustedMetalInstance = registerInstance(
@@ -470,6 +496,7 @@ class MaterialFactory(private val engine: Engine) {
                 setParameter("wetBandStrength", 0f)
                 setParameter("waterLineRelY", -100f)
                 setParameter("camWorldXZ", 0f, 0f)
+                setParameter("waterTime", 0f)
             }
         ).also { floodedWallInstances.add(it) }
         floodedConcreteFloor = registerInstance(
@@ -479,6 +506,7 @@ class MaterialFactory(private val engine: Engine) {
                 setParameter("wetBandStrength", 0f)
                 setParameter("waterLineRelY", -100f)
                 setParameter("camWorldXZ", 0f, 0f)
+                setParameter("waterTime", 0f)
             }
         ).also { floodedWallInstances.add(it) }
         floodedTileWall = registerInstance(
@@ -488,6 +516,7 @@ class MaterialFactory(private val engine: Engine) {
                 setParameter("wetBandStrength", 0f)
                 setParameter("waterLineRelY", -100f)
                 setParameter("camWorldXZ", 0f, 0f)
+                setParameter("waterTime", 0f)
             }
         ).also { floodedWallInstances.add(it) }
         floodedRustedMetal = registerInstance(
@@ -554,6 +583,10 @@ class MaterialFactory(private val engine: Engine) {
                         setParameter(UltraWaterShader.UNIFORM_PORTAL_1, 10_000f, 10_000f, 0f, 1f)
                         setParameter(UltraWaterShader.UNIFORM_PORTAL_2, 10_000f, 10_000f, 0f, 1f)
                         setParameter(UltraWaterShader.UNIFORM_PORTAL_3, 10_000f, 10_000f, 0f, 1f)
+                        for (slot in 0 until PlanarWaterMath.MAX_WALL_BOX_UNIFORMS) {
+                            val wb = WallBoxUniformData.INACTIVE
+                            setParameter("wallBox$slot", wb.relCenterX, wb.relCenterZ, wb.halfW, wb.halfD)
+                        }
                     }
                 ).also { waterInstanceVariants[it] = WaterSurfaceVariant.SHALLOW_WATER }
             } catch (t: Throwable) {
@@ -571,6 +604,7 @@ class MaterialFactory(private val engine: Engine) {
                 setParameter("wetBandStrength", 0f)
                 setParameter("waterLineRelY", -100f)
                 setParameter("camWorldXZ", 0f, 0f)
+                setParameter("waterTime", 0f)
             }
         )
         bunkerConcreteFloor = registerInstance(
@@ -580,6 +614,7 @@ class MaterialFactory(private val engine: Engine) {
                 setParameter("wetBandStrength", 0f)
                 setParameter("waterLineRelY", -100f)
                 setParameter("camWorldXZ", 0f, 0f)
+                setParameter("waterTime", 0f)
             }
         )
         bunkerTileWall = registerInstance(
@@ -589,6 +624,7 @@ class MaterialFactory(private val engine: Engine) {
                 setParameter("wetBandStrength", 0f)
                 setParameter("waterLineRelY", -100f)
                 setParameter("camWorldXZ", 0f, 0f)
+                setParameter("waterTime", 0f)
             }
         )
         bunkerRustedMetal = registerInstance(
@@ -639,6 +675,7 @@ class MaterialFactory(private val engine: Engine) {
                     setParameter("wetBandStrength", 0f)
                     setParameter("waterLineRelY", -100f)
                     setParameter("camWorldXZ", 0f, 0f)
+                    setParameter("waterTime", 0f)
                 }
             ).also {
                 if (profile.waterVariant != null || profile.compatibleDistrict == DistrictType.FLOODED_MAINTENANCE) {
@@ -652,6 +689,7 @@ class MaterialFactory(private val engine: Engine) {
                     setParameter("wetBandStrength", 0f)
                     setParameter("waterLineRelY", -100f)
                     setParameter("camWorldXZ", 0f, 0f)
+                    setParameter("waterTime", 0f)
                 }
             ).also {
                 if (profile.waterVariant != null || profile.compatibleDistrict == DistrictType.FLOODED_MAINTENANCE) {
@@ -734,7 +772,8 @@ class MaterialFactory(private val engine: Engine) {
         rtAvailable: Boolean,
         reflectionTex: Texture,
         refractionTex: Texture = reflectionTex,
-        refractionReady: Boolean = false
+        refractionReady: Boolean = false,
+        reflectionReady: Boolean = rtAvailable
     ) {
         if (isDestroyed) return
         activeWaterPreset = presetName
@@ -755,13 +794,16 @@ class MaterialFactory(private val engine: Engine) {
                 ultraInst.setParameter(UltraWaterShader.SAMPLER_REFRACTION, refractionTex, reflectionSampler)
                 boundRefractionTex = refractionTex
             }
-            val reflFlag = if (ultraPlanarActive) 1.0f else 0.0f
+            val reflFlag = if (ultraPlanarActive && reflectionReady) 1.0f else 0.0f
             val refrFlag = if (ultraPlanarActive && refractionReady) 1.0f else 0.0f
             ultraInst.setParameter(UltraWaterShader.UNIFORM_READY_FLAGS, reflFlag, refrFlag, 1.0f, 0.0f)
         }
-        val wetStrength = if (ultraPlanarActive) 1.0f else 0.0f
+        val wetStrength = if (ultraPlanarActive && reflectionReady) 1.0f else 0.0f
         for (i in floodedWallInstances.indices) {
             floodedWallInstances[i].setParameter("wetBandStrength", wetStrength)
+            if (wetStrength <= 0f && floodedWallInstances[i].material.hasParameter("waterTime")) {
+                floodedWallInstances[i].setParameter("waterTime", 0f)
+            }
         }
     }
 
@@ -772,6 +814,7 @@ class MaterialFactory(private val engine: Engine) {
         camWorldZ: Double,
         dryNeighborBoxes: List<RelativeBox2D> = emptyList(),
         refractionReady: Boolean = false,
+        reflectionReady: Boolean = true,
         flashlightOn: Boolean = true,
         inFloodedZone: Boolean = false,
         playerVelX: Float = 0f,
@@ -781,17 +824,19 @@ class MaterialFactory(private val engine: Engine) {
         flashDirZ: Float = -0.98f,
         viewportAspect: Float = 1.777f,
         stepRipples: List<FootstepRipple> = emptyList(),
-        portals: List<PortalUniformData> = emptyList()
+        portals: List<PortalUniformData> = emptyList(),
+        wallBoxes: List<WallBoxUniformData> = emptyList()
     ) {
         val ultraInst = ultraPlanarWaterInstance ?: return
         if (isDestroyed || !ultraPlanarActive) return
-        ultraInst.setParameter(UltraWaterShader.UNIFORM_WATER_TIME, timeSec % 628.3185f)
+        val wrappedTime = timeSec % 628.3185f
+        ultraInst.setParameter(UltraWaterShader.UNIFORM_WATER_TIME, wrappedTime)
         val cx = camWorldX.toFloat()
         val cz = camWorldZ.toFloat()
         ultraInst.setParameter(UltraWaterShader.UNIFORM_CAM_WORLD_XZ, cx, cz)
         ultraInst.setParameter(
             UltraWaterShader.UNIFORM_READY_FLAGS,
-            1.0f,
+            if (reflectionReady) 1.0f else 0.0f,
             if (refractionReady) 1.0f else 0.0f,
             if (flashlightOn) 1.0f else 0.0f,
             if (inFloodedZone) 1.0f else 0.0f
@@ -808,8 +853,10 @@ class MaterialFactory(private val engine: Engine) {
             val box = dryNeighborBoxes.getOrNull(slot) ?: RelativeBox2D.INACTIVE
             ultraInst.setParameter("dryBox$slot", box.minX, box.minZ, box.maxX, box.maxZ)
         }
+        // Pack newest ripples first so stepRipple0..2 are always the 3 most recent for wall bounce.
+        val newestRipples = if (stepRipples.size > 1) stepRipples.sortedBy { it.ageSec } else stepRipples
         for (slot in 0 until FootstepRippleRingBuffer.MAX_SLOTS) {
-            val rip = stepRipples.getOrNull(slot)
+            val rip = newestRipples.getOrNull(slot)
             if (rip != null) {
                 ultraInst.setParameter(
                     "stepRipple$slot",
@@ -826,11 +873,18 @@ class MaterialFactory(private val engine: Engine) {
             val p = portals.getOrNull(slot) ?: PortalUniformData.INACTIVE
             ultraInst.setParameter("portal$slot", p.relX, p.relZ, p.dirX, p.dirZ)
         }
+        for (slot in 0 until PlanarWaterMath.MAX_WALL_BOX_UNIFORMS) {
+            val wb = wallBoxes.getOrNull(slot) ?: WallBoxUniformData.INACTIVE
+            ultraInst.setParameter("wallBox$slot", wb.relCenterX, wb.relCenterZ, wb.halfW, wb.halfD)
+        }
         // API-level user world position is relative to playerController.worldY (independent of eyeHeightOffset & reflection camera).
         val waterLineRelY = (PlanarWaterMath.WATER_PLANE_Y_M - camWorldY).toFloat()
         for (i in floodedWallInstances.indices) {
             floodedWallInstances[i].setParameter("waterLineRelY", waterLineRelY)
             floodedWallInstances[i].setParameter("camWorldXZ", cx, cz)
+            if (floodedWallInstances[i].material.hasParameter("waterTime")) {
+                floodedWallInstances[i].setParameter("waterTime", wrappedTime)
+            }
         }
     }
 
@@ -846,24 +900,35 @@ class MaterialFactory(private val engine: Engine) {
         ultraPlanarActive = false
     }
 
-    fun updateWaterQuality(presetName: String) {
+    fun updateWaterQuality(presetName: String, preserveTime: Boolean = false) {
         if (isDestroyed) return
         activeWaterPreset = presetName
         if (!presetName.equals("ULTRA", ignoreCase = true)) {
             ultraPlanarActive = false
             for (i in floodedWallInstances.indices) {
                 floodedWallInstances[i].setParameter("wetBandStrength", 0.0f)
+                if (floodedWallInstances[i].material.hasParameter("waterTime")) {
+                    floodedWallInstances[i].setParameter("waterTime", 0.0f)
+                }
             }
         }
-        applyWaterParams(dampWaterFilmInstance, WaterMaterialPolicy.resolveParams(WaterSurfaceVariant.DAMP_FILM, presetName))
-        applyWaterParams(shallowWaterInstance, WaterMaterialPolicy.resolveParams(WaterSurfaceVariant.SHALLOW_WATER, presetName))
-        applyWaterParams(standingWaterInstance, WaterMaterialPolicy.resolveParams(WaterSurfaceVariant.STANDING_WATER, presetName))
-        applyWaterParams(deepWaterInstance, WaterMaterialPolicy.resolveParams(WaterSurfaceVariant.FLOODED_DEEP, presetName))
+        val t = if (preserveTime) lastStdWaterTime else 0f
+        applyWaterParams(dampWaterFilmInstance, WaterMaterialPolicy.resolveParams(WaterSurfaceVariant.DAMP_FILM, presetName), rippleTime = t)
+        applyWaterParams(shallowWaterInstance, WaterMaterialPolicy.resolveParams(WaterSurfaceVariant.SHALLOW_WATER, presetName), rippleTime = t)
+        applyWaterParams(standingWaterInstance, WaterMaterialPolicy.resolveParams(WaterSurfaceVariant.STANDING_WATER, presetName), rippleTime = t)
+        applyWaterParams(deepWaterInstance, WaterMaterialPolicy.resolveParams(WaterSurfaceVariant.FLOODED_DEEP, presetName), rippleTime = t)
+        applyWaterParams(
+            lowOpaqueWaterInstance,
+            WaterMaterialPolicy.resolveParams(WaterSurfaceVariant.SHALLOW_WATER, "LOW"),
+            includeOpacity = false,
+            rippleTime = 0f
+        )
     }
 
     fun updateWaterTime(timeSec: Float) {
         if (isDestroyed) return
         val wrapped = timeSec % 628.3185f
+        lastStdWaterTime = wrapped
         if (activeWaterPreset.equals("LOW", ignoreCase = true)) return
         dampWaterFilmInstance.setParameter("rippleTime", wrapped)
         shallowWaterInstance.setParameter("rippleTime", wrapped)
@@ -887,7 +952,8 @@ class MaterialFactory(private val engine: Engine) {
     private fun applyWaterParams(
         inst: MaterialInstance,
         p: ResolvedWaterShaderParams,
-        includeOpacity: Boolean = true
+        includeOpacity: Boolean = true,
+        rippleTime: Float = 0f
     ) {
         inst.setParameter("waterTint", p.tintR, p.tintG, p.tintB)
         if (includeOpacity) {
@@ -898,7 +964,7 @@ class MaterialFactory(private val engine: Engine) {
         inst.setParameter("rippleStrength", p.rippleStrength)
         inst.setParameter("rippleFreq", p.rippleFreq)
         inst.setParameter("fresnelBoost", p.fresnelBoost)
-        inst.setParameter("rippleTime", 0f)
+        inst.setParameter("rippleTime", rippleTime)
     }
 
     private fun registerInstance(inst: MaterialInstance): MaterialInstance {
@@ -916,7 +982,7 @@ class MaterialFactory(private val engine: Engine) {
         val cacheKey = RuntimeMaterialCache.keyFor(
             backend = targetApi.name,
             materialName = name,
-            optionsSignature = "SURFACE|LIT|MOBILE|PERF|uv=$requireUv",
+            optionsSignature = "SURFACE|LIT|MOBILE|PERF|uv=$requireUv|ue3_lap=1",
             fragmentSource = fragmentCode,
             targetApi = targetApi.name,
             platform = MaterialBuilder.Platform.MOBILE.name
@@ -1022,23 +1088,27 @@ class MaterialFactory(private val engine: Engine) {
                 vec3 viewDir = normalize(getWorldViewVector());
                 vec3 surfN = normalize(getWorldNormalVector());
                 float ndv = clamp(dot(surfN, viewDir), 0.0, 1.0);
-                float fresnel = pow(1.0 - ndv, 3.5) * clamp(materialParams.fresnelBoost, 0.0, 1.0);
+                // Guard base > 0 to avoid SPIR-V/Vulkan NaN from pow(0.0, 3.5) at straight-down angles.
+                float fresnel = pow(max(1.0 - ndv, 1e-4), 3.5) * clamp(materialParams.fresnelBoost, 0.0, 1.0);
 
-                float alpha = ${if (opaqueFallback) "1.0" else "clamp(mix(materialParams.opacity, 0.96, fresnel * 0.45), 0.20, 0.96)"};
-                vec3 mineralBase = materialParams.waterTint;
-                vec3 skyTint = vec3(0.11, 0.16, 0.18) * fresnel;
-                vec3 color = clamp(mineralBase + skyTint, 0.005, 0.38);
+                float alpha = ${if (opaqueFallback) "1.0" else "clamp(mix(materialParams.opacity, 0.90, fresnel * 0.35), 0.42, 0.92)"};
+                vec3 mineralBase = max(materialParams.waterTint, vec3(0.018, 0.036, 0.042));
+                vec3 skyTint = vec3(0.10, 0.16, 0.18) * fresnel;
+                vec3 color = clamp(mineralBase + skyTint, 0.024, 0.42);
 
                 material.baseColor = vec4(color * alpha, alpha);
                 material.metallic = 0.0;
-                material.roughness = clamp(materialParams.roughnessVal, 0.025, 0.25);
-                material.reflectance = clamp(materialParams.reflectanceVal, 0.50, 0.96);
+                // Slightly broader roughness floor keeps overhead tubes and flashlight visible without IBL cubemap.
+                material.roughness = clamp(materialParams.roughnessVal + 0.055, 0.095, 0.28);
+                material.reflectance = clamp(materialParams.reflectanceVal, 0.55, 0.96);
+                // Subtle murky water body floor prevents pitch-black slabs when switching out of ULTRA/PLANAR.
+                material.emissive = vec4((mineralBase * 0.32 + skyTint * 0.45) * alpha, 0.0);
             }
         """.trimIndent()
         val cacheKey = RuntimeMaterialCache.keyFor(
             backend = targetApi.name,
             materialName = matName,
-            optionsSignature = "SURFACE|LIT|opaque=$opaqueFallback|PERF|uv=true",
+            optionsSignature = "SURFACE|LIT|opaque=$opaqueFallback|PERF|uv=true|ue3_std=1",
             fragmentSource = frag,
             targetApi = targetApi.name,
             platform = MaterialBuilder.Platform.MOBILE.name
@@ -1054,6 +1124,7 @@ class MaterialFactory(private val engine: Engine) {
                     .targetApi(targetApi)
                     .optimization(MaterialBuilder.Optimization.PERFORMANCE)
                     .require(MaterialBuilder.VertexAttribute.UV0)
+                    .require(MaterialBuilder.VertexAttribute.TANGENTS)
                     .uniformParameter(MaterialBuilder.UniformType.FLOAT3, "waterTint")
                     .uniformParameter(MaterialBuilder.UniformType.FLOAT, "roughnessVal")
                     .uniformParameter(MaterialBuilder.UniformType.FLOAT, "reflectanceVal")
@@ -1139,6 +1210,14 @@ class MaterialFactory(private val engine: Engine) {
                         .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_PORTAL_1)
                         .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_PORTAL_2)
                         .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_PORTAL_3)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_WALL_BOX_0)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_WALL_BOX_1)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_WALL_BOX_2)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_WALL_BOX_3)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_WALL_BOX_4)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_WALL_BOX_5)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_WALL_BOX_6)
+                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_WALL_BOX_7)
                         .material(frag)
                     val pkg = builder.build()
                     check(pkg.isValid) { "Failed to compile $matName" }

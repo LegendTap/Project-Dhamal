@@ -418,6 +418,9 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         surfaceView.post {
                             if (!isEngineDestroyed && !teardownGuard.isTearingDown) {
                                 hudMetroLining.value = worldChunkManager.ensureMetroLiningReadyForResume()
+                                if (::planarWaterController.isInitialized) {
+                                    planarWaterController.onSurfaceChanged()
+                                }
                             }
                         }
                     }
@@ -593,6 +596,12 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         onToggleUltraWater = {
                             if (::planarWaterController.isInitialized) {
                                 hudUltraWaterMode.value = planarWaterController.toggleMode()
+                                planarWaterController.onPresetOrModeChanged(
+                                    worldManager = worldChunkManager,
+                                    materialFactory = materialFactory,
+                                    mainView = filamentView,
+                                    presetName = settingsManager.activePreset.value.name
+                                )
                                 hudWaterStatus.value = planarWaterController.statusLine()
                             }
                         },
@@ -606,8 +615,17 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                         onCloseSettings = { hudShowSettings.value = false },
                         onSelectPreset = { preset ->
                             settingsManager.setPreset(preset)
-                            materialFactory.updateWaterQuality(preset.name)
+                            materialFactory.updateWaterQuality(preset.name, preserveTime = true)
                             worldChunkManager.setStreamingQuality(presetToStreamingQuality(preset))
+                            if (::planarWaterController.isInitialized) {
+                                planarWaterController.onPresetOrModeChanged(
+                                    worldManager = worldChunkManager,
+                                    materialFactory = materialFactory,
+                                    mainView = filamentView,
+                                    presetName = preset.name
+                                )
+                                hudWaterStatus.value = planarWaterController.statusLine()
+                            }
                             settingsManager.applyToFilamentView(
                                 view = filamentView,
                                 engine = engine,
@@ -926,6 +944,9 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         configureImmersiveFullscreen()
         if (!isEngineDestroyed && ::worldChunkManager.isInitialized) {
             hudMetroLining.value = worldChunkManager.ensureMetroLiningReadyForResume()
+            if (::planarWaterController.isInitialized) {
+                planarWaterController.onSurfaceChanged()
+            }
         }
         lastFrameNanos = 0L
         if (::audioEngine.isInitialized) {

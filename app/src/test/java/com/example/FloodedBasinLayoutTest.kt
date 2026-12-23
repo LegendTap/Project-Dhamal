@@ -274,8 +274,8 @@ class FloodedBasinLayoutTest {
 
     @Test
     fun cacheSchemaBumpedToV7RejectsV6BlobAndShaderSignatureTracksBasin() {
-        assertEquals(9, MaterialCacheKey.CACHE_SCHEMA_VERSION)
-        assertTrue(UltraWaterShader.OPTIONS_SIGNATURE.contains("ue2c_basin=-0.58"))
+        assertEquals(10, MaterialCacheKey.CACHE_SCHEMA_VERSION)
+        assertTrue(UltraWaterShader.OPTIONS_SIGNATURE.contains("ue3_edge_basin=-0.58"))
 
         val validV7 = RuntimeMaterialCache.encode(byteArrayOf(5, 10, 15, 20))
         val forgedV6 = validV7.copyOf()

@@ -72,6 +72,151 @@ data class PortalUniformData(
     }
 }
 
+/**
+ * Camera-relative solid vertical wall/pillar/stair-cheek AABB passed to `UltraWaterShader`
+ * (`wallBox0..7`) for fragment-space wall-edge slosh, animated meniscus, and ripple bounce.
+ */
+data class WallBoxUniformData(
+    val relCenterX: Float,
+    val relCenterZ: Float,
+    val halfW: Float,
+    val halfD: Float
+) {
+    companion object {
+        /** Sentinel placed 10 km away so unused wall slots never affect flooded corridors. */
+        val INACTIVE = WallBoxUniformData(10_000f, 10_000f, 0.5f, 0.5f)
+    }
+}
+
+data class SdfBoxResult(
+    val dist: Float,
+    val normalX: Float,
+    val normalZ: Float
+)
+
+/**
+ * Pure-Kotlin state tracker verifying cold-boot ULTRA/PLANAR startup readiness and
+ * atomic preset/mode transitions (`ULTRA/PLANAR <-> HIGH <-> LOW`, `PLANAR <-> STD`)
+ * so main-view layer visibility and valid material tiers are always preserved.
+ */
+class WaterPipelineStateTracker(
+    initialPreset: String = "ULTRA",
+    initialMode: UltraWaterMode = UltraWaterMode.PLANAR
+) {
+    var presetName: String = initialPreset
+        private set
+    var userMode: UltraWaterMode = initialMode
+        private set
+    var viewportReady: Boolean = false
+        private set
+    var dualTargetsReady: Boolean = false
+        private set
+    var reflectionHasValidFrame: Boolean = false
+        private set
+    var refractionHasValidFrame: Boolean = false
+        private set
+    var offscreenPassActive: Boolean = false
+        private set
+    var mainVisibleLayers: Int = PlanarWaterMath.MAIN_VISIBLE_LAYERS
+        private set
+    var effectiveTier: EffectiveWaterTier = EffectiveWaterTier.STANDARD_TRANSPARENT
+        private set
+    var wetBandStrength: Float = 0f
+        private set
+    var retryCooldownFrames: Int = 0
+        private set
+
+    fun onViewportSized(width: Int, height: Int, targetsBuiltOk: Boolean) {
+        viewportReady = width > 0 && height > 0
+        dualTargetsReady = viewportReady && targetsBuiltOk
+        if (!dualTargetsReady) {
+            reflectionHasValidFrame = false
+            refractionHasValidFrame = false
+            offscreenPassActive = false
+        } else {
+            retryCooldownFrames = 0
+        }
+    }
+
+    fun onSurfaceChanged() {
+        retryCooldownFrames = 0
+        reflectionHasValidFrame = false
+        refractionHasValidFrame = false
+        offscreenPassActive = false
+    }
+
+    fun onPresetOrModeChanged(nextPreset: String, nextMode: UltraWaterMode) {
+        presetName = nextPreset
+        userMode = nextMode
+        mainVisibleLayers = PlanarWaterMath.MAIN_VISIBLE_LAYERS
+        if (nextPreset.equals("ULTRA", ignoreCase = true) && nextMode == UltraWaterMode.PLANAR) {
+            retryCooldownFrames = 0
+        } else {
+            offscreenPassActive = false
+            wetBandStrength = 0f
+            effectiveTier = PlanarWaterMath.resolveEffectiveWaterTier(
+                presetName = nextPreset,
+                userMode = nextMode,
+                renderTargetAvailable = dualTargetsReady,
+                ultraMaterialCompiled = true
+            )
+        }
+    }
+
+    fun evaluateFrame(
+        isTransitMode: Boolean,
+        hasFloodedChunk: Boolean,
+        nearestFloodedDistM: Double,
+        camEyeWorldY: Double,
+        ultraMaterialCompiled: Boolean,
+        passRenderSucceeded: Boolean
+    ): Pair<Float, Float> {
+        mainVisibleLayers = PlanarWaterMath.MAIN_VISIBLE_LAYERS
+        val shouldRun = PlanarWaterMath.shouldRenderPlanarPass(
+            presetName = presetName,
+            userMode = userMode,
+            renderTargetAvailable = dualTargetsReady,
+            isTransitMode = isTransitMode,
+            hasLoadedFloodedChunk = hasFloodedChunk,
+            nearestFloodedDistM = nearestFloodedDistM,
+            camEyeWorldY = camEyeWorldY,
+            ultraMaterialCompiled = ultraMaterialCompiled
+        )
+        if (!shouldRun) {
+            offscreenPassActive = false
+            effectiveTier = PlanarWaterMath.resolveEffectiveWaterTier(
+                presetName = presetName,
+                userMode = userMode,
+                renderTargetAvailable = false,
+                ultraMaterialCompiled = ultraMaterialCompiled
+            )
+            wetBandStrength = 0f
+            return 0f to 0f
+        }
+        if (passRenderSucceeded) {
+            reflectionHasValidFrame = true
+            refractionHasValidFrame = true
+            offscreenPassActive = true
+            retryCooldownFrames = 0
+            effectiveTier = EffectiveWaterTier.ULTRA_PLANAR
+            wetBandStrength = 1f
+            return 1f to 1f
+        }
+        reflectionHasValidFrame = false
+        refractionHasValidFrame = false
+        offscreenPassActive = false
+        retryCooldownFrames = 60
+        effectiveTier = PlanarWaterMath.resolveEffectiveWaterTier(
+            presetName = presetName,
+            userMode = userMode,
+            renderTargetAvailable = false,
+            ultraMaterialCompiled = ultraMaterialCompiled
+        )
+        wetBandStrength = 0f
+        return 0f to 0f
+    }
+}
+
 data class DripRingSample(
     val slopeX: Float,
     val slopeY: Float,
@@ -287,6 +432,14 @@ object PlanarWaterMath {
     const val WATER_SHORE_FEATHER_WIDTH_M = 2.8f
     const val WATER_SHORE_NOISE_AMP_M = 2.2f
     const val MAX_DRY_BORDER_BOXES = 4
+    const val MAX_WALL_BOX_UNIFORMS = 8
+    const val MAX_WALL_SELECT_DIST_M = 28.0f
+    const val WALL_EDGE_INFLUENCE_M = 0.65f
+    const val WALL_MENISCUS_WIDTH_M = 0.14f
+    const val WALL_EDDY_WIDTH_M = 0.22f
+    const val WALL_BOUNCE_DAMPING = 0.48f
+    const val WALL_LAP_MIN_HEIGHT_M = 0.008f
+    const val WALL_LAP_MAX_HEIGHT_M = 0.042f
     const val CAUSTICS_STRENGTH = 0.105f
 
     fun resolveEffectiveWaterTier(
@@ -744,6 +897,100 @@ object PlanarWaterMath {
     fun formatUltraCompileFallbackStatus(shortReason: String?): String =
         "WTR: FALLBACK(ULTRA_COMPILE_FAIL: ${sanitizeFallbackReason(shortReason)})"
 
+    /**
+     * Exact 2D Euclidean outside distance to a camera-relative wall box plus C1 corner-smoothed
+     * outward unit normal `(normalX, normalZ)` matching GLSL `uSdBoxGrad2D`.
+     */
+    fun sdBoxOutside2D(
+        px: Float,
+        pz: Float,
+        box: WallBoxUniformData,
+        cornerRadiusM: Float = 0.03f
+    ): SdfBoxResult {
+        val qx = abs(px - box.relCenterX) - box.halfW
+        val qz = abs(pz - box.relCenterZ) - box.halfD
+        val ox = max(qx, 0f)
+        val oz = max(qz, 0f)
+        val outsideLen = hypot(ox, oz)
+        val insideDist = minOf(max(qx, qz), 0f)
+        val rawDist = outsideLen + insideDist - cornerRadiusM
+        val signX = if (px >= box.relCenterX) 1f else -1f
+        val signZ = if (pz >= box.relCenterZ) 1f else -1f
+        val nx: Float
+        val nz: Float
+        if (outsideLen > 1e-5f) {
+            nx = (ox / outsideLen) * signX
+            nz = (oz / outsideLen) * signZ
+        } else if (qx >= qz) {
+            nx = signX
+            nz = 0f
+        } else {
+            nx = 0f
+            nz = signZ
+        }
+        return SdfBoxResult(dist = max(rawDist + cornerRadiusM, 0f), normalX = nx, normalZ = nz)
+    }
+
+    /** Selects up to [maxCount] nearest active wall AABBs relative to the player `(0, 0)`. */
+    fun selectNearestWallBoxes(
+        candidates: List<WallBoxUniformData>,
+        maxCount: Int = MAX_WALL_BOX_UNIFORMS,
+        maxDistM: Float = MAX_WALL_SELECT_DIST_M
+    ): List<WallBoxUniformData> {
+        if (candidates.isEmpty() || maxCount <= 0) return emptyList()
+        val filtered = ArrayList<Pair<Float, WallBoxUniformData>>(candidates.size)
+        for (box in candidates) {
+            val dist = sdBoxOutside2D(0f, 0f, box).dist
+            if (dist.isFinite() && dist <= maxDistM) {
+                filtered.add(dist to box)
+            }
+        }
+        filtered.sortBy { it.first }
+        val limit = minOf(maxCount, filtered.size)
+        val out = ArrayList<WallBoxUniformData>(limit)
+        for (i in 0 until limit) {
+            out.add(filtered[i].second)
+        }
+        return out
+    }
+
+    /**
+     * Method-of-images Neumann wall reflection: mirrors point `(px, pz)` across the plane passing
+     * through `(wallPointX, wallPointZ)` with outward unit normal `(wallNormalX, wallNormalZ)`.
+     */
+    fun mirrorPointAcrossWall(
+        px: Float,
+        pz: Float,
+        wallPointX: Float,
+        wallPointZ: Float,
+        wallNormalX: Float,
+        wallNormalZ: Float
+    ): Pair<Float, Float> {
+        val nLen = hypot(wallNormalX, wallNormalZ).coerceAtLeast(1e-6f)
+        val nx = wallNormalX / nLen
+        val nz = wallNormalZ / nLen
+        val signedDist = (px - wallPointX) * nx + (pz - wallPointZ) * nz
+        return (px - 2f * signedDist * nx) to (pz - 2f * signedDist * nz)
+    }
+
+    /**
+     * Bounded animated wet-brick lapping height in `[0.008..0.042] m`, aligned with the GLSL
+     * `uEdgeLapWave` slosh frequency and flooded-wall animated strip in `MaterialFactory.kt`.
+     */
+    fun computeEdgeLapHeight(
+        timeSec: Float,
+        worldX: Float,
+        worldZ: Float,
+        stepEnergy01: Float = 0f
+    ): Float {
+        val t = timeSec % 628.3185f
+        val waveA = sin(worldX * 3.1f + worldZ * 2.7f + t * 2.4f)
+        val waveB = sin(worldX * 7.3f - worldZ * 5.9f - t * 3.8f)
+        val stepBoost = stepEnergy01.coerceIn(0f, 1f) * 0.012f
+        val h = 0.022f + waveA * 0.010f + waveB * 0.006f + stepBoost
+        return h.coerceIn(WALL_LAP_MIN_HEIGHT_M, WALL_LAP_MAX_HEIGHT_M)
+    }
+
     /** Live diagnostic status string for `POS DBG`. */
     fun formatWaterStatusLine(
         visibleWaterEntities: Int,
@@ -754,7 +1001,8 @@ object PlanarWaterMath {
         refractionRtLabel: String? = null,
         hdrFormatLabel: String = HdrTargetFormat.R11F_G11F_B10F.shortLabel,
         activeStepRipples: Int = 0,
-        depthModeLabel: String? = null
+        depthModeLabel: String? = null,
+        activeWallBoxes: Int? = null
     ): String {
         val state = if (visibleWaterEntities > 0) "ON(n=$visibleWaterEntities)" else "OFF(n=0)"
         return when {
@@ -764,14 +1012,17 @@ object PlanarWaterMath {
             effectiveTier == EffectiveWaterTier.ULTRA_PLANAR -> {
                 val refPart = if (refractionRtLabel != null) " REF=$refractionRtLabel" else ""
                 val modePart = when {
+                    depthModeLabel != null && refractionRtLabel != null && activeWallBoxes != null ->
+                        "UE3 PLANAR+REFR DEPTH=$depthModeLabel $hdrFormatLabel"
                     depthModeLabel != null && refractionRtLabel != null ->
                         "UE2 PLANAR+REFR DEPTH=$depthModeLabel $hdrFormatLabel"
                     refractionRtLabel != null -> "PLANAR+REFR $hdrFormatLabel"
                     else -> "PLANAR"
                 }
                 val stepsPart = if (refractionRtLabel != null) " STEPS=$activeStepRipples" else ""
+                val wallsPart = if (activeWallBoxes != null) " WALLS=$activeWallBoxes" else ""
                 val tapPart = if (depthModeLabel != null) "" else " ${REFLECTION_TAP_COUNT}-TAP"
-                "WTR: $state $modePart$tapPart RT=$rtLabel$refPart$stepsPart ${if (passActive) "OK" else "IDLE"}"
+                "WTR: $state $modePart$tapPart RT=$rtLabel$refPart$stepsPart$wallsPart ${if (passActive) "OK" else "IDLE"}"
             }
             effectiveTier == EffectiveWaterTier.LOW_OPAQUE -> "WTR: $state LOW_OPAQUE"
             else -> "WTR: $state STD"
