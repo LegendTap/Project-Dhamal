@@ -19,7 +19,7 @@ class Phase5CWaterLiquidTest {
 
     @Test
     fun cacheSchemaV6_rejectsAndPurgesV5Blob() {
-        assertEquals(8, MaterialCacheKey.CACHE_SCHEMA_VERSION)
+        assertEquals(9, MaterialCacheKey.CACHE_SCHEMA_VERSION)
         val validV6 = RuntimeMaterialCache.encode(byteArrayOf(11, 22, 33, 44, 55))
         val forgedV5 = validV6.copyOf()
         ByteBuffer.wrap(forgedV5).order(ByteOrder.LITTLE_ENDIAN).putInt(4, 5)

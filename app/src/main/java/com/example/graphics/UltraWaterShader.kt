@@ -16,7 +16,7 @@ package com.example.graphics
 object UltraWaterShader {
     const val MATERIAL_NAME = "UndergroundWaterUltraPlanar"
     const val OPTIONS_SIGNATURE =
-        "SURFACE|UNLIT|ULTRA_UE2_DUAL_HDR_5TAP|OPAQUE|dw=true|req=TANGENTS|hp=HIGH|PERF|dry=4|steps=6|portals=4|depth=ANA|ue2_basin=-0.58"
+        "SURFACE|UNLIT|ULTRA_UE2_DUAL_HDR_5TAP|OPAQUE|dw=true|req=TANGENTS|hp=HIGH|PERF|dry=4|steps=6|portals=4|depth=ANA|ue2c_basin=-0.58"
 
     const val SAMPLER_REFLECTION = "reflectionMap"
     const val SAMPLER_REFRACTION = "refractionMap"
@@ -159,7 +159,7 @@ object UltraWaterShader {
                 for (int ox = -1; ox <= 1; ox++) {
                     highp vec2 g = vec2(float(ox), float(oz));
                     highp vec2 n = i + g;
-                    highp vec2 pt = g + vec2(uHash21(n), uHash21(n + vec2(7.3, 3.1))) * 0.72 - f;
+                    highp vec2 pt = g + vec2(uHash21(n), uHash21(n + vec2(7.3, 3.1))) * 0.78 - f;
                     highp float d = dot(pt, pt);
                     if (d < d1) {
                         d2 = d1;
@@ -170,7 +170,7 @@ object UltraWaterShader {
                 }
             }
             highp float edge = sqrt(max(d2, 0.0)) - sqrt(max(d1, 0.0));
-            return smoothstep(0.22, 0.014, edge);
+            return smoothstep(0.085, 0.008, edge);
         }
 
         // Trochoidal wave height derivative helper (sharper crests, broader calm troughs).
@@ -341,24 +341,31 @@ object UltraWaterShader {
             highp float spotCos = dot(fragFromEye, normalize(materialParams.flashlightDir.xyz));
             highp float flashCone = smoothstep(0.76, 0.96, spotCos) * flashOn * exp(-camDist * 0.075);
 
-            // Subtle murky teal/olive volumetric scatter inside the water column (NO flat grey circle on top).
+            // Subtle murky olive-teal volumetric scatter inside the water column (NO flat grey circle on top).
             highp float mieDepth = smoothstep(0.06, 0.40, waterDepthM) * (1.0 - exp(-opticalPath * 1.8));
-            highp vec3 mieBackscatter = vec3(0.018, 0.034, 0.030) * flashCone * mieDepth * (0.6 + 0.4 * (1.0 - ndv));
+            highp vec3 mieBackscatter = vec3(0.010, 0.018, 0.016) * flashCone * mieDepth * (0.6 + 0.4 * (1.0 - ndv));
             underWaterHdr += mieBackscatter;
 
-            highp vec2 causticUv = wPos + slope * mix(0.18, 0.46, depth01);
-            highp float caust1 = uCausticWeb(causticUv * 1.45 + vec2(t * 0.16, -t * 0.11));
-            highp float caust2 = uCausticWeb(causticUv * 2.15 + vec2(-t * 0.13 + 3.7, t * 0.17 - 2.1));
-            highp float causticPat = clamp(min(caust1, caust2) * 1.42 + (caust1 + caust2) * 0.22, 0.0, 1.0);
-            causticPat = causticPat * causticPat;
-            // Sharpest on submerged step nosings (0.05-0.28m), softly diffused deeper down (0.42m).
-            highp float causticDepthMask = smoothstep(0.01, 0.05, waterDepthM) * mix(1.0, 0.36, smoothstep(0.24, 0.44, waterDepthM));
+            // Fine domain-warped Voronoi caustics (~2.5-2.6x freq), gated onto flashlight cone & shallow steps.
+            highp vec2 causticWarp = vec2(
+                uNoiseC2(wPos * 1.9 + vec2(t * 0.06, -t * 0.04)) - 0.5,
+                uNoiseC2(wPos * 1.9 + vec2(-t * 0.05 + 4.3, t * 0.07 + 1.9)) - 0.5
+            ) * 0.18;
+            highp vec2 causticUv = wPos + causticWarp + slope * mix(0.16, 0.36, depth01);
+            highp float caust1 = uCausticWeb(causticUv * 3.60 + vec2(t * 0.14, -t * 0.10));
+            highp float caust2 = uCausticWeb(causticUv * 5.65 + vec2(-t * 0.12 + 3.7, t * 0.15 - 2.1));
+            highp float causticPat = clamp(min(caust1, caust2) * 0.85 + max(caust1, caust2) * 0.32, 0.0, 1.0);
+            causticPat = causticPat * causticPat * (0.42 + 0.58 * causticPat);
+            // Peaks on submerged step nosings (0.03-0.24 m), fading smoothly via turbidity into the -1.00 m basin floor.
+            highp float causticDepthMask = smoothstep(0.012, 0.045, waterDepthM) * mix(1.0, 0.18, smoothstep(0.20, 0.42, waterDepthM));
             highp float floorLuma = dot(refrHdr, vec3(0.2126, 0.7152, 0.0722));
-            highp vec3 causticColor = vec3(0.32, 0.50, 0.45)
+            highp float causticLightMask = 0.008 + 0.30 * flashCone
+                + 0.05 * clamp(floorLuma, 0.0, 0.20) * (0.20 + 0.80 * flashCone);
+            highp vec3 causticColor = vec3(0.20, 0.27, 0.23)
                 * causticPat
                 * transmittance
                 * causticDepthMask
-                * (0.048 + 0.36 * flashCone + 0.42 * clamp(floorLuma, 0.0, 0.25))
+                * causticLightMask
                 * puddle;
             underWaterHdr += causticColor;
 
@@ -367,16 +374,16 @@ object UltraWaterShader {
             highp vec2 reflBase = vec2(vpUv.x, 1.0 - vpUv.y) + slope * distortScale;
             highp float blurBase = mix(0.0010, 0.0044, smoothstep(1.5, 18.0, camDist));
             highp float blurAmp = blurBase * mix(0.70, 1.45, rippleEnergy);
-            highp vec2 blurX = vec2(blurAmp * 0.62, 0.0);
+            highp vec2 blurX = vec2(blurAmp * 0.36, 0.0);
             highp vec2 blurY = vec2(0.0, blurAmp * 1.42);
             highp vec3 reflHdr;
             if (reflReady > 0.5) {
                 reflHdr =
-                    texture(materialParams_reflectionMap, uClampRtUv(reflBase)).rgb * 0.36 +
+                    texture(materialParams_reflectionMap, uClampRtUv(reflBase)).rgb * 0.44 +
                     texture(materialParams_reflectionMap, uClampRtUv(reflBase + blurY)).rgb * 0.19 +
                     texture(materialParams_reflectionMap, uClampRtUv(reflBase - blurY)).rgb * 0.19 +
-                    texture(materialParams_reflectionMap, uClampRtUv(reflBase + blurX)).rgb * 0.13 +
-                    texture(materialParams_reflectionMap, uClampRtUv(reflBase - blurX)).rgb * 0.13;
+                    texture(materialParams_reflectionMap, uClampRtUv(reflBase + blurX)).rgb * 0.09 +
+                    texture(materialParams_reflectionMap, uClampRtUv(reflBase - blurX)).rgb * 0.09;
                 highp float edgeSafe = smoothstep(0.0, 0.07, vpUv.x) * smoothstep(1.0, 0.93, vpUv.x)
                     * smoothstep(0.0, 0.09, vpUv.y);
                 reflHdr *= mix(0.42, 1.0, edgeSafe);
@@ -413,14 +420,18 @@ object UltraWaterShader {
                 0.55
             );
 
-            // Very sparse faint floating dust/rust flecks catching the flashlight beam up close.
-            highp float dust = smoothstep(0.976, 0.996, uNoiseC2(worldXZ * 18.0 + vec2(t * 0.04, -t * 0.025)))
-                * smoothstep(10.0, 1.5, camDist) * (0.18 + 0.82 * flashCone) * puddle;
+            // Soft organic floating dust/rust flecks (rotated dual-octave avoids grid-aligned squares).
+            highp vec2 dustUv1 = worldXZ * 14.0 + vec2(t * 0.035, -t * 0.022);
+            highp vec2 dustUv2 = vec2(worldXZ.x * 0.8 - worldXZ.y * 0.6, worldXZ.x * 0.6 + worldXZ.y * 0.8) * 19.5
+                + vec2(-t * 0.028 + 3.1, t * 0.019 + 5.7);
+            highp float dustField = uNoiseC2(dustUv1) * uNoiseC2(dustUv2);
+            highp float dust = smoothstep(0.76, 0.94, dustField)
+                * smoothstep(8.5, 1.5, camDist) * (0.08 + 0.92 * flashCone) * puddle;
 
             // Composite water surface using physical Fresnel energy conservation.
             highp float reflMix = clamp(fresnel * 1.06 + 0.12, 0.12, 0.85) * mix(0.66, 1.0, floorAo) * smoothstep(0.01, 0.08, waterDepthM);
             highp vec3 liquidHdr = mix(underWaterHdr, reflHdr * 0.90, reflMix) * meniscusDark;
-            liquidHdr += flashSpec + meniscusScum + petrolTint * slickMask * 0.013 + vec3(0.09, 0.085, 0.072) * dust * 0.10;
+            liquidHdr += flashSpec + meniscusScum + petrolTint * slickMask * 0.013 + vec3(0.09, 0.085, 0.072) * dust * 0.04;
 
             // 3-zone seamless blend: dry concrete -> glistening damp darkened halo -> liquid puddle.
             highp vec3 dampHaloHdr = dryFloorHdr * mix(1.0, 0.58, dampRim)

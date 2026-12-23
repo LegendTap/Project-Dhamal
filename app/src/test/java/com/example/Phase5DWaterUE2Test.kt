@@ -55,14 +55,14 @@ class Phase5DWaterUE2Test {
             )
         )
 
-        // Schema v8 rejects and deletes stale v7 cache blobs.
-        assertEquals(8, MaterialCacheKey.CACHE_SCHEMA_VERSION)
-        val validV8 = RuntimeMaterialCache.encode(byteArrayOf(42, 7, 13, 99))
-        val forgedV7 = validV8.copyOf()
-        ByteBuffer.wrap(forgedV7).order(ByteOrder.LITTLE_ENDIAN).putInt(4, 7)
-        assertNull("v7 payload must fail under schema v8", RuntimeMaterialCache.decodeAndValidate(forgedV7))
+        // Schema v9 rejects and deletes stale v8 cache blobs.
+        assertEquals(9, MaterialCacheKey.CACHE_SCHEMA_VERSION)
+        val validV9 = RuntimeMaterialCache.encode(byteArrayOf(42, 7, 13, 99))
+        val forgedV8 = validV9.copyOf()
+        ByteBuffer.wrap(forgedV8).order(ByteOrder.LITTLE_ENDIAN).putInt(4, 8)
+        assertNull("v8 payload must fail under schema v9", RuntimeMaterialCache.decodeAndValidate(forgedV8))
 
-        val tmp = Files.createTempDirectory("water_ue2_v8").toFile()
+        val tmp = Files.createTempDirectory("water_ue2c_v9").toFile()
         try {
             val cache = RuntimeMaterialCache(tmp)
             val key = RuntimeMaterialCache.keyFor(
@@ -74,9 +74,9 @@ class Phase5DWaterUE2Test {
                 platform = "MOBILE"
             )
             val f = File(tmp, "${key.toDigest()}.fmat")
-            f.writeBytes(forgedV7)
+            f.writeBytes(forgedV8)
             assertNull(cache.load(key))
-            assertFalse("Stale v7 blob must be purged", f.exists())
+            assertFalse("Stale v8 blob must be purged", f.exists())
             assertEquals(1, cache.getStats().corruptRecoveries)
         } finally {
             tmp.deleteRecursively()
@@ -183,7 +183,43 @@ class Phase5DWaterUE2Test {
         assertTrue(src.contains("petrolTint * slickMask * 0.013"))
         assertFalse("Prior stronger 0.024 oil sheen gain must not remain", src.contains("slickMask * 0.024"))
         assertTrue(UltraWaterShader.OPTIONS_SIGNATURE.contains("depth=ANA"))
-        assertTrue(UltraWaterShader.OPTIONS_SIGNATURE.contains("ue2_basin=-0.58"))
+        assertTrue(UltraWaterShader.OPTIONS_SIGNATURE.contains("ue2c_basin=-0.58"))
+
+        // Balanced delimiters, pure ASCII, highp, and exact materialParams.* parity.
+        assertEquals("Unbalanced braces", src.count { it == '{' }, src.count { it == '}' })
+        assertEquals("Unbalanced parens", src.count { it == '(' }, src.count { it == ')' })
+        assertEquals("Unbalanced brackets", src.count { it == '[' }, src.count { it == ']' })
+        assertTrue("GLSL source must be pure ASCII", src.none { it.code > 127 })
+        val dotRefs = Regex("""materialParams\.([A-Za-z_]\w*)""").findAll(src).map { it.groupValues[1] }.toSet()
+        assertEquals(UltraWaterShader.ALL_UNIFORMS.toSet(), dotRefs)
+        assertTrue(src.contains("highp vec2 causticWarp"))
+        assertTrue(src.contains("highp float causticLightMask"))
+        assertTrue(src.contains("highp float dustField"))
+
+        // Tightened Voronoi caustic frequency, narrow ridge, domain warp, ambient clamp, and muted tint.
+        assertTrue(src.contains("smoothstep(0.085, 0.008, edge)"))
+        assertFalse("Old chunky 0.22 caustic ridge must be removed", src.contains("smoothstep(0.22, 0.014, edge)"))
+        assertTrue(src.contains("causticUv * 3.60"))
+        assertTrue(src.contains("causticUv * 5.65"))
+        assertFalse("Old wide 1.45 caustic frequency must be removed", src.contains("causticUv * 1.45"))
+        assertFalse("Old wide 2.15 caustic frequency must be removed", src.contains("causticUv * 2.15"))
+        assertTrue(src.contains("highp float causticLightMask = 0.008 + 0.30 * flashCone"))
+        assertFalse("Old 0.048 unlit ambient caustic base must be removed", src.contains("(0.048 + 0.36 * flashCone"))
+        assertTrue(src.contains("vec3(0.20, 0.27, 0.23)"))
+
+        // Caustics must composite into underWaterHdr strictly BEFORE Fresnel planar-reflection mix().
+        val causticAddIdx = src.indexOf("underWaterHdr += causticColor;")
+        val fresnelMixIdx = src.indexOf("mix(underWaterHdr, reflHdr * 0.90, reflMix)")
+        assertTrue("Missing caustic addition into underWaterHdr", causticAddIdx >= 0)
+        assertTrue("Missing Fresnel planar-reflection mix()", fresnelMixIdx >= 0)
+        assertTrue("Caustics must be applied before Fresnel planar-reflection mix()", causticAddIdx < fresnelMixIdx)
+
+        // Softened Mie backscatter, tightened horizontal 5-tap reflection blur, and organic dust flecks.
+        assertTrue(src.contains("vec3(0.010, 0.018, 0.016)"))
+        assertTrue(src.contains("vec2(blurAmp * 0.36, 0.0)"))
+        assertTrue(src.contains("uNoiseC2(dustUv1) * uNoiseC2(dustUv2)"))
+        assertTrue(src.contains("dust * 0.04;"))
+        assertFalse("Old axis-aligned grid dust peak threshold must be removed", src.contains("smoothstep(0.976, 0.996"))
 
         // Double-fog disabled on offscreen passes inside PlanarWaterReflectionController.
         val ctrlFile = File("src/main/java/com/example/graphics/PlanarWaterReflectionController.kt")
