@@ -74,7 +74,7 @@ data class PortalUniformData(
 
 /**
  * Camera-relative solid vertical wall/pillar/stair-cheek AABB passed to `UltraWaterShader`
- * (`wallBox0..7`) for fragment-space wall-edge slosh, animated meniscus, and ripple bounce.
+ * (`wallBox0..3`) for fragment-space wall-edge slosh, animated meniscus, and ripple bounce.
  */
 data class WallBoxUniformData(
     val relCenterX: Float,
@@ -145,21 +145,28 @@ class WaterPipelineStateTracker(
         offscreenPassActive = false
     }
 
+    var lastReboundBeforeStop: Boolean = false
+        private set
+
     fun onPresetOrModeChanged(nextPreset: String, nextMode: UltraWaterMode) {
         presetName = nextPreset
         userMode = nextMode
         mainVisibleLayers = PlanarWaterMath.MAIN_VISIBLE_LAYERS
         if (nextPreset.equals("ULTRA", ignoreCase = true) && nextMode == UltraWaterMode.PLANAR) {
             retryCooldownFrames = 0
+            lastReboundBeforeStop = false
         } else {
-            offscreenPassActive = false
-            wetBandStrength = 0f
-            effectiveTier = PlanarWaterMath.resolveEffectiveWaterTier(
+            // Rebind slabs to non-ultra material strictly BEFORE halting offscreen passes.
+            val nextTier = PlanarWaterMath.resolveEffectiveWaterTier(
                 presetName = nextPreset,
                 userMode = nextMode,
                 renderTargetAvailable = dualTargetsReady,
                 ultraMaterialCompiled = true
             )
+            effectiveTier = nextTier
+            lastReboundBeforeStop = true
+            offscreenPassActive = false
+            wetBandStrength = 0f
         }
     }
 
@@ -389,8 +396,9 @@ object PlanarWaterMath {
     const val REFLECTION_UV_MIN = 0.002f
     const val REFLECTION_UV_MAX = 0.998f
 
-    /** Reflection RT scale (0.58x for crisp mirrored stairs/walls/tubes) & safety caps. */
-    const val REFLECTION_RT_SCALE = 0.58f
+    /** Reflection RT scale (0.50x capped to 1080px wide, aspect-preserving) & safety caps. */
+    const val REFLECTION_RT_SCALE = 0.50f
+    const val MAX_REFLECTION_RT_WIDTH = 1080
     const val MAX_REFLECTION_WIDTH = 1280
     const val MAX_REFLECTION_HEIGHT = 720
     const val MIN_REFLECTION_DIM = 16
@@ -432,7 +440,7 @@ object PlanarWaterMath {
     const val WATER_SHORE_FEATHER_WIDTH_M = 2.8f
     const val WATER_SHORE_NOISE_AMP_M = 2.2f
     const val MAX_DRY_BORDER_BOXES = 4
-    const val MAX_WALL_BOX_UNIFORMS = 8
+    const val MAX_WALL_BOX_UNIFORMS = 4
     const val MAX_WALL_SELECT_DIST_M = 28.0f
     const val WALL_EDGE_INFLUENCE_M = 0.65f
     const val WALL_MENISCUS_WIDTH_M = 0.14f
@@ -464,15 +472,18 @@ object PlanarWaterMath {
         return ReflectionTargetSize(w, h)
     }
 
-    /** Computes 0.58x reflection RT dimensions for sharper mirrored stairs/walls/tubes, clamped safely. */
+    /** Computes aspect-preserving reflection RT dimensions (default 0.50x, max width 1080px). */
     fun computeReflectionSize(
         viewWidth: Int,
         viewHeight: Int,
         scale: Float = REFLECTION_RT_SCALE
     ): ReflectionTargetSize {
         if (viewWidth <= 0 || viewHeight <= 0) return ReflectionTargetSize(0, 0)
-        val s = scale.coerceIn(0.50f, 0.65f)
-        val w = (viewWidth * s).toInt().coerceIn(MIN_REFLECTION_DIM, MAX_REFLECTION_WIDTH)
+        val baseScale = scale.coerceIn(0.25f, 0.65f)
+        val capW = MAX_REFLECTION_RT_WIDTH.toFloat() / viewWidth.toFloat()
+        val capH = MAX_REFLECTION_HEIGHT.toFloat() / viewHeight.toFloat()
+        val s = minOf(baseScale, capW, capH)
+        val w = (viewWidth * s).toInt().coerceIn(MIN_REFLECTION_DIM, MAX_REFLECTION_RT_WIDTH)
         val h = (viewHeight * s).toInt().coerceIn(MIN_REFLECTION_DIM, MAX_REFLECTION_HEIGHT)
         return ReflectionTargetSize(w, h)
     }
@@ -1027,5 +1038,37 @@ object PlanarWaterMath {
             effectiveTier == EffectiveWaterTier.LOW_OPAQUE -> "WTR: $state LOW_OPAQUE"
             else -> "WTR: $state STD"
         }
+    }
+
+    /** Short backend tag (`VK` or `GL`) for compact `WATER_DIAG` log/HUD lines. */
+    fun shortBackendTag(backendLabel: String): String =
+        if (backendLabel.contains("VULKAN", ignoreCase = true) || backendLabel.equals("VK", ignoreCase = true)) {
+            "VK"
+        } else {
+            "GL"
+        }
+
+    /** Exact `WATER_DIAG` / `POS DBG` live water telemetry line. */
+    fun formatWaterDiagLine(
+        backendLabel: String,
+        presetName: String,
+        userMode: UltraWaterMode,
+        actualMaterialName: String,
+        boundSlabs: Int,
+        totalSlabs: Int,
+        fallbackReason: String?,
+        passAOk: Boolean,
+        passBOk: Boolean,
+        readyFlagX: Int,
+        readyFlagY: Int,
+        activeWallBoxes: Int
+    ): String {
+        val api = shortBackendTag(backendLabel)
+        val rt = if (fallbackReason.isNullOrBlank()) "ok" else "fail:${sanitizeFallbackReason(fallbackReason)}"
+        val passA = if (passAOk) 1 else 0
+        val passB = if (passBOk) 1 else 0
+        return "WTR: $api ${presetName.uppercase()}/${userMode.label} " +
+            "MAT=$actualMaterialName SLABS=$boundSlabs/$totalSlabs " +
+            "RT=$rt PASS=$passA/$passB RF=$readyFlagX,$readyFlagY WALLS=$activeWallBoxes"
     }
 }

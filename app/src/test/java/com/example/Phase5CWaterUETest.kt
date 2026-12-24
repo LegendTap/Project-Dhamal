@@ -26,7 +26,7 @@ class Phase5CWaterUETest {
 
     @Test
     fun cacheSchemaV6_rejectsAndDeletesV5Blob() {
-        assertEquals(10, MaterialCacheKey.CACHE_SCHEMA_VERSION)
+        assertEquals(11, MaterialCacheKey.CACHE_SCHEMA_VERSION)
         val validV6 = RuntimeMaterialCache.encode(byteArrayOf(3, 14, 15, 92, 65))
         val forgedV5 = validV6.copyOf()
         ByteBuffer.wrap(forgedV5).order(ByteOrder.LITTLE_ENDIAN).putInt(4, 5)

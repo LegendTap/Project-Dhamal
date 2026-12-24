@@ -55,8 +55,8 @@ class Phase5DWaterUE2Test {
             )
         )
 
-        // Schema v10 rejects and deletes stale v9 (and older v8) cache blobs.
-        assertEquals(10, MaterialCacheKey.CACHE_SCHEMA_VERSION)
+        // Schema v11 rejects and deletes stale v9 (and older v8) cache blobs.
+        assertEquals(11, MaterialCacheKey.CACHE_SCHEMA_VERSION)
         val validV9 = RuntimeMaterialCache.encode(byteArrayOf(42, 7, 13, 99))
         val forgedV8 = validV9.copyOf()
         ByteBuffer.wrap(forgedV8).order(ByteOrder.LITTLE_ENDIAN).putInt(4, 8)
@@ -145,13 +145,13 @@ class Phase5DWaterUE2Test {
         assertEquals(0.013f, PlanarWaterMath.OIL_SHEEN_MAX_GAIN, 1e-6f)
         assertTrue(PlanarWaterMath.OIL_SHEEN_MAX_GAIN < PlanarWaterMath.PRIOR_OIL_SHEEN_GAIN * 0.6f)
 
-        // 0.58x reflection RT clamped to MAX_REFLECTION_WIDTH (1280).
+        // 0.50x reflection RT clamped to MAX_REFLECTION_RT_WIDTH (1080) with exact aspect ratio.
         val phoneRefl = PlanarWaterMath.computeReflectionSize(2400, 1080)
-        assertEquals(1280, phoneRefl.width)
-        assertEquals(626, phoneRefl.height)
+        assertEquals(1080, phoneRefl.width)
+        assertEquals(486, phoneRefl.height)
         val smallRefl = PlanarWaterMath.computeReflectionSize(1600, 900)
-        assertEquals(928, smallRefl.width)
-        assertEquals(522, smallRefl.height)
+        assertEquals(800, smallRefl.width)
+        assertEquals(450, smallRefl.height)
 
         assertEquals(
             "WTR: ON(n=8) UE2 PLANAR+REFR DEPTH=ANA R11F RT=1280x626 REF=1200x540 STEPS=2 OK",

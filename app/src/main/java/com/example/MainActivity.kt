@@ -227,6 +227,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private val hudWaterStatus = mutableStateOf("WTR: INIT")
     private val hudBasinStatus = mutableStateOf("BASIN: y=0.00 depth=0.00m")
     private val hudPreviousAbortBreadcrumb = mutableStateOf<String?>(null)
+    private var waterDiagFrameCount: Int = 0
     private val basinAnchorCache = HashMap<ChunkCoord, Pair<ChunkLayout, List<FloodedBasinLayout.StairPortalAnchor>>>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -380,7 +381,10 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         lightingRig = LightingRig(engine, scene, filamentView)
         planarWaterController = PlanarWaterReflectionController(engine, scene).apply {
             setMode(hudUltraWaterMode.value)
+            attachMaterialFactory(materialFactory)
         }
+        waterDiagFrameCount = 0
+        hudWaterStatus.value = planarWaterController.diagLine(backendLabel, settingsManager.activePreset.value.name)
         if (EntityFeatureConfig.HOSTILE_ENTITIES_ENABLED) {
             stalkerRenderer = StalkerRenderer(engine, scene, materialFactory)
         }
@@ -600,9 +604,13 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                                     worldManager = worldChunkManager,
                                     materialFactory = materialFactory,
                                     mainView = filamentView,
+                                    presetName = settingsManager.activePreset.value.name,
+                                    backendLabel = backendLabel
+                                )
+                                hudWaterStatus.value = planarWaterController.diagLine(
+                                    backendLabel = backendLabel,
                                     presetName = settingsManager.activePreset.value.name
                                 )
-                                hudWaterStatus.value = planarWaterController.statusLine()
                             }
                         },
                         onToggleSectorMap = {
@@ -622,9 +630,13 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                                     worldManager = worldChunkManager,
                                     materialFactory = materialFactory,
                                     mainView = filamentView,
+                                    presetName = preset.name,
+                                    backendLabel = backendLabel
+                                )
+                                hudWaterStatus.value = planarWaterController.diagLine(
+                                    backendLabel = backendLabel,
                                     presetName = preset.name
                                 )
-                                hudWaterStatus.value = planarWaterController.statusLine()
                             }
                             settingsManager.applyToFilamentView(
                                 view = filamentView,
@@ -921,6 +933,11 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             settingsManager.setBackendPref(actualPref)
             isEngineDestroyed = false
             awaitingFirstFrameAfterSwitch = true
+            waterDiagFrameCount = 0
+            Log.i(
+                PlanarWaterReflectionController.DIAG_TAG,
+                "BACKEND_SWITCH $actualPref ${planarWaterController.diagLine(backendLabel, settingsManager.activePreset.value.name)}"
+            )
             settingsManager.recordBackendSwitchStep(BackendSwitchBreadcrumb.STEP_CREATE_SWAPCHAIN, actualPref)
             uiHelper.attachTo(surfaceView)
         } catch (err: Throwable) {
@@ -946,6 +963,7 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             hudMetroLining.value = worldChunkManager.ensureMetroLiningReadyForResume()
             if (::planarWaterController.isInitialized) {
                 planarWaterController.onSurfaceChanged()
+                waterDiagFrameCount = 0
             }
         }
         lastFrameNanos = 0L
@@ -1022,7 +1040,10 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             hudAssetCacheStatus.value = worldChunkManager.assetCacheSummary()
             hudTrainClearance.value = worldChunkManager.trainClearanceDebugLine()
             if (::planarWaterController.isInitialized) {
-                hudWaterStatus.value = planarWaterController.statusLine()
+                hudWaterStatus.value = planarWaterController.diagLine(
+                    backendLabel = backendLabel,
+                    presetName = settingsManager.activePreset.value.name
+                )
             }
             hudBasinStatus.value = FloodedBasinLayout.formatDebugStatus(playerController.worldY.toFloat())
             fpsAccumTime = 0f
@@ -1257,6 +1278,18 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             renderer.endFrame()
             lightingRig.tickDeferredDestroy()
             planarWaterController.tickDeferredDestroy()
+            waterDiagFrameCount++
+            if (waterDiagFrameCount == 1 || waterDiagFrameCount == 2 || waterDiagFrameCount == 5 || waterDiagFrameCount == 10) {
+                val activePresetName = settingsManager.activePreset.value.name
+                planarWaterController.performStartupSelfCheck(
+                    frameIndex = waterDiagFrameCount,
+                    worldManager = worldChunkManager,
+                    materialFactory = materialFactory,
+                    presetName = activePresetName,
+                    backendLabel = backendLabel
+                )
+                hudWaterStatus.value = planarWaterController.diagLine(backendLabel, activePresetName)
+            }
             if (awaitingFirstFrameAfterSwitch) {
                 awaitingFirstFrameAfterSwitch = false
                 settingsManager.recordBackendSwitchStep(BackendSwitchBreadcrumb.STEP_FIRST_FRAME_OK)
@@ -1726,8 +1759,8 @@ private fun GameHudOverlay(
                                 text = waterStatus,
                                 fontSize = 9.sp,
                                 color = when {
-                                    waterStatus.contains("FALLBACK") -> Color(0xFFFFB240)
-                                    waterStatus.contains("OFF(n=0)") -> Color(0xFF94A3B8)
+                                    waterStatus.contains("fail:") || waterStatus.contains("FALLBACK") -> Color(0xFFFFB240)
+                                    waterStatus.contains("SLABS=0/0") || waterStatus.contains("OFF(n=0)") -> Color(0xFF94A3B8)
                                     else -> Color(0xFF7BE0AD)
                                 },
                                 modifier = Modifier.testTag("water_debug_status")

@@ -154,7 +154,7 @@ class Phase5CRenderingCacheTest {
             optionsSignature = "opt",
             sourceHash = "hash"
         )
-        assertEquals(10, MaterialCacheKey.CACHE_SCHEMA_VERSION)
+        assertEquals(11, MaterialCacheKey.CACHE_SCHEMA_VERSION)
         assertEquals(64, key.toDigest().length)
     }
 }

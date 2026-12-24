@@ -19,7 +19,7 @@ import kotlin.math.hypot
 
 /**
  * Manages the ULTRA-only dual linear HDR water render passes:
- *  - Pass A (`reflectionView`): 0.58x mirrored eye-height planar reflection (layer 0x01 only).
+ *  - Pass A (`reflectionView`): 0.50x (max 1080w) mirrored eye-height planar reflection (layer 0x01 only).
  *  - Pass B (`refractionView`): 0.50x underwater refraction (layers 0x01 | 0x04, excludes water 0x02).
  * Both render un-tonemapped linear HDR (`postProcessingEnabled=false`, fog disabled to avoid
  * double-fogging against mainView) into `R11F_G11F_B10F` (falling back to `RGBA16F`, then `RGBA8`)
@@ -71,6 +71,14 @@ class PlanarWaterReflectionController(
     private val wallBoxCandidateScratch = ArrayList<WallBoxUniformData>(96)
     private var reflectionHasValidFrame: Boolean = false
     private var refractionHasValidFrame: Boolean = false
+    private var passARenderedOk: Boolean = false
+    private var passBRenderedOk: Boolean = false
+    private var forceRebindSamplers: Boolean = true
+    private var lastBoundMaterialName: String = "NONE"
+    private var lastBoundSlabs: Int = 0
+    private var lastTotalSlabs: Int = 0
+    private var lastReadyFlagX: Int = 0
+    private var lastReadyFlagY: Int = 0
     private var loggedFirstActivePass: Boolean = false
     private var passRetryCooldownFrames: Int = 0
     private var isDestroyed: Boolean = false
@@ -112,6 +120,12 @@ class PlanarWaterReflectionController(
     val refractionSizeLabel: String
         get() = activeRefractionBundle?.let { "${it.width}x${it.height}" } ?: "OFF"
 
+    fun attachMaterialFactory(materialFactory: MaterialFactory) {
+        if (isDestroyed) return
+        materialFactory.ensureUltraSamplersInitialized(fallbackTexture)
+        forceRebindSamplers = true
+    }
+
     fun statusLine(): String = PlanarWaterMath.formatWaterStatusLine(
         visibleWaterEntities = visibleWaterEntityCount,
         effectiveTier = lastEffectiveTier,
@@ -124,6 +138,22 @@ class PlanarWaterReflectionController(
         depthModeLabel = PlanarWaterMath.DEPTH_MODE_ANALYTICAL,
         activeWallBoxes = activeWallBoxCount
     )
+
+    fun diagLine(backendLabel: String, presetName: String): String =
+        PlanarWaterMath.formatWaterDiagLine(
+            backendLabel = backendLabel,
+            presetName = presetName,
+            userMode = userMode,
+            actualMaterialName = lastBoundMaterialName,
+            boundSlabs = lastBoundSlabs,
+            totalSlabs = lastTotalSlabs,
+            fallbackReason = fallbackReason,
+            passAOk = passARenderedOk,
+            passBOk = passBRenderedOk,
+            readyFlagX = lastReadyFlagX,
+            readyFlagY = lastReadyFlagY,
+            activeWallBoxes = activeWallBoxCount
+        )
 
     init {
         fallbackTexture = createFallbackSlateTexture()
@@ -167,6 +197,9 @@ class PlanarWaterReflectionController(
         passRetryCooldownFrames = 0
         reflectionHasValidFrame = false
         refractionHasValidFrame = false
+        passARenderedOk = false
+        passBRenderedOk = false
+        forceRebindSamplers = true
         isRenderTargetAvailable = true
         loggedFirstActivePass = false
         fallbackReason = null
@@ -177,27 +210,36 @@ class PlanarWaterReflectionController(
         worldManager: WorldChunkManager,
         materialFactory: MaterialFactory,
         mainView: View,
-        presetName: String
+        presetName: String,
+        backendLabel: String = "UNKNOWN"
     ) {
         if (isDestroyed) return
+        Log.i(DIAG_TAG, "SWITCH_BEFORE ${diagLine(backendLabel, presetName)}")
         mainView.setVisibleLayers(0xFF, PlanarWaterMath.MAIN_VISIBLE_LAYERS)
         val isUltra = presetName.equals("ULTRA", ignoreCase = true)
         if (isUltra && userMode == UltraWaterMode.PLANAR) {
             passRetryCooldownFrames = 0
+            forceRebindSamplers = true
             isRenderTargetAvailable = true
             fallbackReason = null
+            // Keep slabs on STD until the next frame renders both Pass A & Pass B cleanly.
+            Log.i(DIAG_TAG, "SWITCH_AFTER ${diagLine(backendLabel, presetName)}")
             return
         }
-        isPassActiveThisFrame = false
-        activeWallBoxCount = 0
-        reflectionHasValidFrame = false
-        refractionHasValidFrame = false
         val tier = PlanarWaterMath.resolveEffectiveWaterTier(
             presetName = presetName,
             userMode = userMode,
             renderTargetAvailable = false,
             ultraMaterialCompiled = materialFactory.isUltraWaterCompiled
         )
+        // Rebind every loaded water slab to STD/LOW strictly BEFORE stopping Pass A/B.
+        rebindAllWaterRenderables(worldManager, materialFactory, tier)
+        isPassActiveThisFrame = false
+        passARenderedOk = false
+        passBRenderedOk = false
+        activeWallBoxCount = 0
+        reflectionHasValidFrame = false
+        refractionHasValidFrame = false
         lastEffectiveTier = tier
         if (isUltra && userMode == UltraWaterMode.STD) fallbackReason = null
         materialFactory.setUltraPlanarWaterState(
@@ -207,20 +249,26 @@ class PlanarWaterReflectionController(
             reflectionTex = fallbackTexture,
             refractionTex = fallbackTexture,
             refractionReady = false,
-            reflectionReady = false
+            reflectionReady = false,
+            forceRebindSamplers = true
         )
-        syncLiveWaterMaterials(worldManager, materialFactory, tier)
+        lastReadyFlagX = materialFactory.readyFlagX
+        lastReadyFlagY = materialFactory.readyFlagY
+        Log.i(DIAG_TAG, "SWITCH_AFTER ${diagLine(backendLabel, presetName)}")
     }
 
     fun toggleMode(): UltraWaterMode {
         userMode = if (userMode == UltraWaterMode.PLANAR) UltraWaterMode.STD else UltraWaterMode.PLANAR
         if (userMode == UltraWaterMode.PLANAR) {
             passRetryCooldownFrames = 0
+            forceRebindSamplers = true
             isRenderTargetAvailable = true
             loggedFirstActivePass = false
             fallbackReason = null
         } else {
             isPassActiveThisFrame = false
+            passARenderedOk = false
+            passBRenderedOk = false
             activeWallBoxCount = 0
             reflectionHasValidFrame = false
             refractionHasValidFrame = false
@@ -232,11 +280,14 @@ class PlanarWaterReflectionController(
         userMode = mode
         if (mode == UltraWaterMode.PLANAR) {
             passRetryCooldownFrames = 0
+            forceRebindSamplers = true
             isRenderTargetAvailable = true
             loggedFirstActivePass = false
             fallbackReason = null
         } else {
             isPassActiveThisFrame = false
+            passARenderedOk = false
+            passBRenderedOk = false
             activeWallBoxCount = 0
             reflectionHasValidFrame = false
             refractionHasValidFrame = false
@@ -287,6 +338,9 @@ class PlanarWaterReflectionController(
                 selectedHdrFormat = candidate
                 reflectionHasValidFrame = false
                 refractionHasValidFrame = false
+                passARenderedOk = false
+                passBRenderedOk = false
+                forceRebindSamplers = true
                 passRetryCooldownFrames = 0
                 isRenderTargetAvailable = true
                 fallbackReason = null
@@ -332,16 +386,20 @@ class PlanarWaterReflectionController(
         val ultraCompiled = materialFactory.isUltraWaterCompiled
 
         if (!ultraCompiled) {
-            isPassActiveThisFrame = false
-            activeWallBoxCount = 0
-            reflectionHasValidFrame = false
-            refractionHasValidFrame = false
-            lastEffectiveTier = PlanarWaterMath.resolveEffectiveWaterTier(
+            val targetTier = PlanarWaterMath.resolveEffectiveWaterTier(
                 presetName = presetName,
                 userMode = userMode,
                 renderTargetAvailable = false,
                 ultraMaterialCompiled = false
             )
+            rebindAllWaterRenderables(worldManager, materialFactory, targetTier)
+            isPassActiveThisFrame = false
+            passARenderedOk = false
+            passBRenderedOk = false
+            activeWallBoxCount = 0
+            reflectionHasValidFrame = false
+            refractionHasValidFrame = false
+            lastEffectiveTier = targetTier
             fallbackReason = materialFactory.ultraCompileFailureReason
                 ?: "ULTRA_COMPILE_FAIL: UNKNOWN"
             materialFactory.setUltraPlanarWaterState(
@@ -353,16 +411,20 @@ class PlanarWaterReflectionController(
                 refractionReady = false,
                 reflectionReady = false
             )
-            syncLiveWaterMaterials(worldManager, materialFactory, lastEffectiveTier)
+            lastReadyFlagX = materialFactory.readyFlagX
+            lastReadyFlagY = materialFactory.readyFlagY
             return
         }
 
         if (!isUltra || userMode != UltraWaterMode.PLANAR) {
+            val tier = PlanarWaterMath.resolveEffectiveWaterTier(presetName, userMode, isRenderTargetAvailable, ultraCompiled)
+            rebindAllWaterRenderables(worldManager, materialFactory, tier)
             isPassActiveThisFrame = false
+            passARenderedOk = false
+            passBRenderedOk = false
             activeWallBoxCount = 0
             reflectionHasValidFrame = false
             refractionHasValidFrame = false
-            val tier = PlanarWaterMath.resolveEffectiveWaterTier(presetName, userMode, isRenderTargetAvailable, ultraCompiled)
             lastEffectiveTier = tier
             if (isUltra && userMode == UltraWaterMode.STD) fallbackReason = null
             materialFactory.setUltraPlanarWaterState(
@@ -374,7 +436,8 @@ class PlanarWaterReflectionController(
                 refractionReady = false,
                 reflectionReady = false
             )
-            syncLiveWaterMaterials(worldManager, materialFactory, tier)
+            lastReadyFlagX = materialFactory.readyFlagX
+            lastReadyFlagY = materialFactory.readyFlagY
             return
         }
 
@@ -457,8 +520,11 @@ class PlanarWaterReflectionController(
                 mirrored.targetX, mirrored.targetY, mirrored.targetZ,
                 mirrored.upX, mirrored.upY, mirrored.upZ
             )
+            var pA = false
+            var pB = false
             runCatching {
                 renderer.render(reflectionView)
+                pA = true
 
                 // Pass B: Normal-eye underwater refraction pass (layers 0x01 | 0x04, excludes water 0x02).
                 val eyeX = playerController.cameraShakeX.toDouble()
@@ -468,21 +534,29 @@ class PlanarWaterReflectionController(
                     upScratch[0].toDouble(), upScratch[1].toDouble(), upScratch[2].toDouble()
                 )
                 renderer.render(refractionView)
+                pB = true
             }.onSuccess {
+                passARenderedOk = true
+                passBRenderedOk = true
                 passRetryCooldownFrames = 0
                 isRenderTargetAvailable = true
                 reflectionHasValidFrame = true
                 refractionHasValidFrame = true
                 fallbackReason = null
             }.onFailure { err ->
+                passARenderedOk = pA
+                passBRenderedOk = pB
                 isRenderTargetAvailable = false
                 reflectionHasValidFrame = false
                 refractionHasValidFrame = false
                 passRetryCooldownFrames = PASS_RETRY_COOLDOWN_FRAMES
-                fallbackReason = "RT_PASS_FAILED: ${PlanarWaterMath.sanitizeFallbackReason("${err.javaClass.simpleName}: ${err.message}")}"
-                Log.e(TAG, "Non-fatal fallback: offscreen water render pass failed", err)
+                val reason = "${err.javaClass.simpleName}: ${err.message}"
+                fallbackReason = "RT_PASS_FAILED: ${PlanarWaterMath.sanitizeFallbackReason(reason)}"
+                Log.e(DIAG_TAG, "FALLBACK RT_PASS_FAILED $reason", err)
             }.isSuccess
         } else {
+            passARenderedOk = false
+            passBRenderedOk = false
             false
         }
         isPassActiveThisFrame = renderedOk
@@ -504,9 +578,13 @@ class PlanarWaterReflectionController(
             reflectionTex = if (reflReady) activeColorTexture else fallbackTexture,
             refractionTex = if (refrReady) activeRefractionTexture else fallbackTexture,
             refractionReady = refrReady,
-            reflectionReady = reflReady
+            reflectionReady = reflReady,
+            forceRebindSamplers = forceRebindSamplers
         )
-        syncLiveWaterMaterials(worldManager, materialFactory, effectiveTier)
+        forceRebindSamplers = false
+        lastReadyFlagX = materialFactory.readyFlagX
+        lastReadyFlagY = materialFactory.readyFlagY
+        rebindAllWaterRenderables(worldManager, materialFactory, effectiveTier)
 
         val dryNeighborBoxes: List<RelativeBox2D> = emptyList()
         val nearestPortals = collectNearestPortalUniforms(
@@ -548,18 +626,20 @@ class PlanarWaterReflectionController(
     }
 
     /**
-     * Always reconciles every currently streamed flooded chunk's water MaterialInstance and layer
-     * mask so chunk swaps (same chunk count) or mode toggles (`PLANAR <-> STD`) never leave water
-     * bound to a hidden or stale material.
+     * Single source of truth reconciling every loaded flooded chunk's water renderables across ALL
+     * primitives. Uses Filament `nativeObject` pointer equality because `getMaterialInstanceAt()`
+     * returns a fresh Java wrapper object on every call in Filament 1.82.0.
      */
-    private fun syncLiveWaterMaterials(
+    fun rebindAllWaterRenderables(
         worldManager: WorldChunkManager,
         materialFactory: MaterialFactory,
         effectiveTier: EffectiveWaterTier
     ) {
         val loadedChunks = worldManager.streamer.chunkEntities
         val rm = engine.renderableManager
-        var waterCount = 0
+        var totalSlabs = 0
+        var boundSlabs = 0
+        var sampleMatName: String? = null
         for ((coord, entities) in loadedChunks) {
             val layout = worldManager.streamer.chunkLayouts[coord] ?: continue
             val isFlooded = com.example.world.FloodedBasinLayout.isChunkFlooded(coord.cx, coord.cz, layout.district)
@@ -570,19 +650,57 @@ class PlanarWaterReflectionController(
             val desiredMat = materialFactory.waterInstanceForEffectiveTier(effectiveTier, variant)
             for (item in entities) {
                 val rInst = rm.getInstance(item.entity)
-                if (rInst == 0 || rm.getPrimitiveCount(rInst) <= 0) continue
-                val currentMat = rm.getMaterialInstanceAt(rInst, 0)
-                if (materialFactory.isWaterMaterialInstance(currentMat)) {
-                    waterCount++
-                    if (currentMat !== desiredMat) {
-                        rm.setMaterialInstanceAt(rInst, 0, desiredMat)
+                if (rInst == 0) continue
+                val primCount = rm.getPrimitiveCount(rInst)
+                for (p in 0 until primCount) {
+                    val currentMat = rm.getMaterialInstanceAt(rInst, p)
+                    if (materialFactory.isWaterMaterialInstance(currentMat)) {
+                        totalSlabs++
+                        val effectiveMat = if (!materialFactory.isSameMaterialInstance(currentMat, desiredMat)) {
+                            rm.setMaterialInstanceAt(rInst, p, desiredMat)
+                            desiredMat
+                        } else {
+                            currentMat
+                        }
+                        rm.setLayerMask(rInst, 0xFF, PlanarWaterMath.WATER_LAYER_BIT)
+                        rm.setReceiveShadows(rInst, false)
+                        if (materialFactory.isSameMaterialInstance(effectiveMat, desiredMat)) {
+                            boundSlabs++
+                        }
+                        if (sampleMatName == null) {
+                            sampleMatName = effectiveMat.material.name
+                        }
                     }
-                    rm.setLayerMask(rInst, 0xFF, PlanarWaterMath.WATER_LAYER_BIT)
-                    rm.setReceiveShadows(rInst, false)
                 }
             }
         }
-        visibleWaterEntityCount = waterCount
+        visibleWaterEntityCount = totalSlabs
+        lastTotalSlabs = totalSlabs
+        lastBoundSlabs = boundSlabs
+        lastBoundMaterialName = sampleMatName ?: "NONE"
+    }
+
+    /** Non-destructive cold-boot/resume self-check (frames 2 & 10) recovering any stuck STD slabs. */
+    fun performStartupSelfCheck(
+        frameIndex: Int,
+        worldManager: WorldChunkManager,
+        materialFactory: MaterialFactory,
+        presetName: String,
+        backendLabel: String
+    ) {
+        if (isDestroyed) return
+        val isUltra = presetName.equals("ULTRA", ignoreCase = true)
+        if (isUltra && userMode == UltraWaterMode.PLANAR && materialFactory.isUltraWaterCompiled) {
+            if (lastTotalSlabs > 0 && lastBoundMaterialName != UltraWaterShader.MATERIAL_NAME && fallbackReason == null) {
+                passRetryCooldownFrames = 0
+                forceRebindSamplers = true
+                isRenderTargetAvailable = true
+                Log.i(DIAG_TAG, "SELF_CHECK_F$frameIndex retry+rebind ${diagLine(backendLabel, presetName)}")
+            }
+        }
+        if (frameIndex == 1 || frameIndex == 2 || frameIndex == 5 || frameIndex == 10) {
+            Log.i(DIAG_TAG, "F$frameIndex ${diagLine(backendLabel, presetName)}")
+        }
     }
 
     /** Retires resized RenderTargets after >= 3 rendered frames. Call once after renderer.endFrame(). */
@@ -884,6 +1002,7 @@ class PlanarWaterReflectionController(
 
     companion object {
         private const val TAG = "PlanarWaterRefl"
+        const val DIAG_TAG = "WATER_DIAG"
         private const val PASS_RETRY_COOLDOWN_FRAMES = 60
     }
 }

@@ -167,9 +167,9 @@ class Phase5DWaterStabilityAndEdgesTest {
             WallBoxUniformData(relCenterX = i * 2.5f, relCenterZ = 0f, halfW = 0.25f, halfD = 1.0f)
         } + WallBoxUniformData(relCenterX = 40f, relCenterZ = 0f, halfW = 0.5f, halfD = 1.0f)
         val selected = PlanarWaterMath.selectNearestWallBoxes(candidates)
-        assertEquals(8, selected.size)
+        assertEquals(4, selected.size)
         assertEquals(2.5f, selected.first().relCenterX, 1e-4f)
-        assertEquals(20.0f, selected.last().relCenterX, 1e-4f)
+        assertEquals(10.0f, selected.last().relCenterX, 1e-4f)
 
         // SDF distance + corner-smoothed outward normal.
         val box = WallBoxUniformData(relCenterX = 0f, relCenterZ = 2f, halfW = 1f, halfD = 0.5f)
@@ -218,8 +218,8 @@ class Phase5DWaterStabilityAndEdgesTest {
             )
         )
 
-        // Schema v10 rejects and purges stale v9 blobs.
-        assertEquals(10, MaterialCacheKey.CACHE_SCHEMA_VERSION)
+        // Schema v11 rejects and purges stale v9/v10 blobs.
+        assertEquals(11, MaterialCacheKey.CACHE_SCHEMA_VERSION)
         val validV10 = RuntimeMaterialCache.encode(byteArrayOf(1, 3, 5, 7, 9))
         val forgedV9 = validV10.copyOf()
         ByteBuffer.wrap(forgedV9).order(ByteOrder.LITTLE_ENDIAN).putInt(4, 9)
@@ -257,8 +257,8 @@ class Phase5DWaterStabilityAndEdgesTest {
 
         val dotRefs = Regex("""materialParams\.([A-Za-z_]\w*)""").findAll(src).map { it.groupValues[1] }.toSet()
         assertEquals(UltraWaterShader.ALL_UNIFORMS.toSet(), dotRefs)
-        assertEquals(27, UltraWaterShader.ALL_UNIFORMS.size)
-        for (i in 0 until 8) {
+        assertEquals(23, UltraWaterShader.ALL_UNIFORMS.size)
+        for (i in 0 until 4) {
             assertTrue("Missing wallBox$i", src.contains("materialParams.wallBox$i"))
         }
 
@@ -291,7 +291,7 @@ class Phase5DWaterStabilityAndEdgesTest {
         assertTrue(mfSrc.contains("tileRough = mix(tileRough, 0.14, wLap);"))
         assertTrue(mfSrc.contains("ue3_lap=1"))
         assertTrue(mfSrc.contains("ue3_std=1"))
-        assertTrue(UltraWaterShader.OPTIONS_SIGNATURE.contains("walls=8"))
+        assertTrue(UltraWaterShader.OPTIONS_SIGNATURE.contains("walls=4"))
         assertTrue(UltraWaterShader.OPTIONS_SIGNATURE.contains("ue3_edge_basin=-0.58"))
     }
 }

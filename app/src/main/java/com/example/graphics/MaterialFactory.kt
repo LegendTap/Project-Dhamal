@@ -59,7 +59,9 @@ class MaterialFactory(private val engine: Engine) {
     val lowOpaqueWaterInstance: MaterialInstance
     val ultraPlanarWaterInstance: MaterialInstance?
 
-    private val waterInstanceVariants = java.util.IdentityHashMap<MaterialInstance, WaterSurfaceVariant>()
+    // Keyed by Filament nativeObject pointer because RenderableManager.getMaterialInstanceAt()
+    // allocates a new Java wrapper instance on every call in Filament 1.82.0.
+    private val waterInstanceNativePtrs = HashMap<Long, WaterSurfaceVariant>(8)
     private val floodedWallInstances = ArrayList<MaterialInstance>(4)
     private val reflectionSampler = TextureSampler(
         TextureSampler.MinFilter.LINEAR,
@@ -77,6 +79,10 @@ class MaterialFactory(private val engine: Engine) {
     private var boundReflectionTex: Texture? = null
     @Volatile
     private var boundRefractionTex: Texture? = null
+    @Volatile
+    private var lastReadyFlagX: Int = 0
+    @Volatile
+    private var lastReadyFlagY: Int = 0
     private var lastStdWaterTime: Float = 0f
 
     @Volatile
@@ -559,7 +565,7 @@ class MaterialFactory(private val engine: Engine) {
                     includeOpacity = false
                 )
             }
-        ).also { waterInstanceVariants[it] = WaterSurfaceVariant.SHALLOW_WATER }
+        ).also { waterInstanceNativePtrs[it.nativeObject] = WaterSurfaceVariant.SHALLOW_WATER }
         ultraPlanarWaterInstance = undergroundWaterUltraMaterial?.let { ultraMat ->
             try {
                 registerInstance(
@@ -588,7 +594,7 @@ class MaterialFactory(private val engine: Engine) {
                             setParameter("wallBox$slot", wb.relCenterX, wb.relCenterZ, wb.halfW, wb.halfD)
                         }
                     }
-                ).also { waterInstanceVariants[it] = WaterSurfaceVariant.SHALLOW_WATER }
+                ).also { waterInstanceNativePtrs[it.nativeObject] = WaterSurfaceVariant.SHALLOW_WATER }
             } catch (t: Throwable) {
                 ultraCompileFailureReason = "ULTRA_COMPILE_FAIL: ${PlanarWaterMath.sanitizeFallbackReason(t.message ?: t.javaClass.simpleName)}"
                 Log.e(TAG, "Failed to create WaterUltraPlanar instance; falling back to WATER: STD", t)
@@ -739,7 +745,14 @@ class MaterialFactory(private val engine: Engine) {
         }
     }
 
-    fun isWaterMaterialInstance(mi: MaterialInstance): Boolean = waterInstanceVariants.containsKey(mi)
+    fun isWaterMaterialInstance(mi: MaterialInstance?): Boolean =
+        mi != null && mi.nativeObject != 0L && waterInstanceNativePtrs.containsKey(mi.nativeObject)
+
+    fun isSameMaterialInstance(a: MaterialInstance?, b: MaterialInstance?): Boolean =
+        a != null && b != null && a.nativeObject != 0L && a.nativeObject == b.nativeObject
+
+    val readyFlagX: Int get() = lastReadyFlagX
+    val readyFlagY: Int get() = lastReadyFlagY
 
     fun waterInstanceForVariant(variant: WaterSurfaceVariant): MaterialInstance {
         if (activeWaterPreset.equals("LOW", ignoreCase = true)) return lowOpaqueWaterInstance
@@ -766,6 +779,20 @@ class MaterialFactory(private val engine: Engine) {
             }
         }
 
+    /** Ensures `ultraPlanarWaterInstance` samplers are never left unbound prior to first pass. */
+    fun ensureUltraSamplersInitialized(fallbackTex: Texture) {
+        if (isDestroyed) return
+        val ultraInst = ultraPlanarWaterInstance ?: return
+        if (boundReflectionTex == null) {
+            ultraInst.setParameter(UltraWaterShader.SAMPLER_REFLECTION, fallbackTex, reflectionSampler)
+            boundReflectionTex = fallbackTex
+        }
+        if (boundRefractionTex == null) {
+            ultraInst.setParameter(UltraWaterShader.SAMPLER_REFRACTION, fallbackTex, reflectionSampler)
+            boundRefractionTex = fallbackTex
+        }
+    }
+
     fun setUltraPlanarWaterState(
         presetName: String,
         userMode: UltraWaterMode,
@@ -773,7 +800,8 @@ class MaterialFactory(private val engine: Engine) {
         reflectionTex: Texture,
         refractionTex: Texture = reflectionTex,
         refractionReady: Boolean = false,
-        reflectionReady: Boolean = rtAvailable
+        reflectionReady: Boolean = rtAvailable,
+        forceRebindSamplers: Boolean = false
     ) {
         if (isDestroyed) return
         activeWaterPreset = presetName
@@ -785,17 +813,19 @@ class MaterialFactory(private val engine: Engine) {
             ultraMaterialCompiled = ultraInst != null
         )
         ultraPlanarActive = effective == EffectiveWaterTier.ULTRA_PLANAR && ultraInst != null
+        val reflFlag = if (ultraPlanarActive && reflectionReady) 1.0f else 0.0f
+        val refrFlag = if (ultraPlanarActive && refractionReady) 1.0f else 0.0f
+        lastReadyFlagX = if (reflFlag > 0.5f) 1 else 0
+        lastReadyFlagY = if (refrFlag > 0.5f) 1 else 0
         if (ultraInst != null) {
-            if (boundReflectionTex !== reflectionTex) {
+            if (forceRebindSamplers || boundReflectionTex?.nativeObject != reflectionTex.nativeObject) {
                 ultraInst.setParameter(UltraWaterShader.SAMPLER_REFLECTION, reflectionTex, reflectionSampler)
                 boundReflectionTex = reflectionTex
             }
-            if (boundRefractionTex !== refractionTex) {
+            if (forceRebindSamplers || boundRefractionTex?.nativeObject != refractionTex.nativeObject) {
                 ultraInst.setParameter(UltraWaterShader.SAMPLER_REFRACTION, refractionTex, reflectionSampler)
                 boundRefractionTex = refractionTex
             }
-            val reflFlag = if (ultraPlanarActive && reflectionReady) 1.0f else 0.0f
-            val refrFlag = if (ultraPlanarActive && refractionReady) 1.0f else 0.0f
             ultraInst.setParameter(UltraWaterShader.UNIFORM_READY_FLAGS, reflFlag, refrFlag, 1.0f, 0.0f)
         }
         val wetStrength = if (ultraPlanarActive && reflectionReady) 1.0f else 0.0f
@@ -834,6 +864,8 @@ class MaterialFactory(private val engine: Engine) {
         val cx = camWorldX.toFloat()
         val cz = camWorldZ.toFloat()
         ultraInst.setParameter(UltraWaterShader.UNIFORM_CAM_WORLD_XZ, cx, cz)
+        lastReadyFlagX = if (reflectionReady) 1 else 0
+        lastReadyFlagY = if (refractionReady) 1 else 0
         ultraInst.setParameter(
             UltraWaterShader.UNIFORM_READY_FLAGS,
             if (reflectionReady) 1.0f else 0.0f,
@@ -853,7 +885,7 @@ class MaterialFactory(private val engine: Engine) {
             val box = dryNeighborBoxes.getOrNull(slot) ?: RelativeBox2D.INACTIVE
             ultraInst.setParameter("dryBox$slot", box.minX, box.minZ, box.maxX, box.maxZ)
         }
-        // Pack newest ripples first so stepRipple0..2 are always the 3 most recent for wall bounce.
+        // Pack newest ripples first so stepRipple0..1 are always the 2 most recent for wall bounce.
         val newestRipples = if (stepRipples.size > 1) stepRipples.sortedBy { it.ageSec } else stepRipples
         for (slot in 0 until FootstepRippleRingBuffer.MAX_SLOTS) {
             val rip = newestRipples.getOrNull(slot)
@@ -945,7 +977,7 @@ class MaterialFactory(private val engine: Engine) {
             WaterMaterialPolicy.POLYGON_OFFSET_UNITS
         )
         applyWaterParams(inst, WaterMaterialPolicy.resolveParams(variant, activeWaterPreset))
-        waterInstanceVariants[inst] = variant
+        waterInstanceNativePtrs[inst.nativeObject] = variant
         return registerInstance(inst)
     }
 
@@ -1214,10 +1246,6 @@ class MaterialFactory(private val engine: Engine) {
                         .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_WALL_BOX_1)
                         .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_WALL_BOX_2)
                         .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_WALL_BOX_3)
-                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_WALL_BOX_4)
-                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_WALL_BOX_5)
-                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_WALL_BOX_6)
-                        .uniformParameter(MaterialBuilder.UniformType.FLOAT4, MaterialBuilder.ParameterPrecision.HIGH, UltraWaterShader.UNIFORM_WALL_BOX_7)
                         .material(frag)
                     val pkg = builder.build()
                     check(pkg.isValid) { "Failed to compile $matName" }
@@ -1255,7 +1283,7 @@ class MaterialFactory(private val engine: Engine) {
         boundReflectionTex = null
         boundRefractionTex = null
         floodedWallInstances.clear()
-        waterInstanceVariants.clear()
+        waterInstanceNativePtrs.clear()
         instances.forEach { engine.destroyMaterialInstance(it) }
         instances.clear()
 
