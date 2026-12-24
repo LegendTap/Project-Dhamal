@@ -47,6 +47,11 @@ object LandmarkBuilder {
             MeshMaterialRole.GLASS_BLEND -> materials.glassTintInstance
             MeshMaterialRole.WATER_FILM -> materials.waterFilmInstance
             MeshMaterialRole.DARK_SILHOUETTE -> materials.silhouetteInstance
+            MeshMaterialRole.BASALT_ROCK -> materials.basaltRockInstance
+            MeshMaterialRole.BRECCIA_ROCK -> materials.brecciaRockInstance
+            MeshMaterialRole.DAMP_BASALT -> materials.dampBasaltInstance
+            MeshMaterialRole.CAVERN_STEEL -> materials.cavernSteelInstance
+            MeshMaterialRole.SIGN_BACKPLATE -> materials.signBackplateInstance
         }
 
     fun uploadPureMesh(engine: Engine, mesh: PureMesh): GeneratedMesh {

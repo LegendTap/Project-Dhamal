@@ -182,19 +182,26 @@ class WorldRenderAssembler(
     private val activeLandmarkEntities = LinkedHashMap<String, List<WorldRenderEntity>>()
     private val activeLandmarkRings = LinkedHashMap<String, StreamingRing>()
     private val activeLandmarkColliders = LinkedHashMap<String, List<com.example.world.AabbCollider>>()
+    private val activeLandmarkLights = LinkedHashMap<String, List<PureLightAnchor>>()
     private val activeBorderEntities = LinkedHashMap<com.example.world.ChunkCoord, List<WorldRenderEntity>>()
     val deceptionHook = SpatialDeceptionHook()
 
     fun syncBorderCollars(
         loadedCoords: Set<com.example.world.ChunkCoord>,
         materials: com.example.graphics.MaterialFactory,
-        visible: Boolean
+        visible: Boolean,
+        suppressCavernBorders: Boolean = false
     ) {
-        val toRemove = activeBorderEntities.keys.filter { it !in loadedCoords }
+        val effectiveCoords = if (suppressCavernBorders) {
+            loadedCoords.filterNotTo(HashSet()) { FaultlineCavernBuilder.isCavernExclusionChunk(it.cx, it.cz) }
+        } else {
+            loadedCoords
+        }
+        val toRemove = activeBorderEntities.keys.filter { it !in effectiveCoords }
         for (c in toRemove) {
             activeBorderEntities.remove(c)?.let { destroyRenderEntities(it) }
         }
-        for (coord in loadedCoords) {
+        for (coord in effectiveCoords) {
             if (coord in activeBorderEntities) continue
             val trans = RegionalTransitionResolver.resolveChunk(coord.cx, coord.cz)
             if (!trans.isBorderChunk) continue
@@ -218,6 +225,13 @@ class WorldRenderAssembler(
         if (activeLandmarkColliders.isEmpty()) return emptyList()
         val out = ArrayList<com.example.world.AabbCollider>()
         for (list in activeLandmarkColliders.values) out.addAll(list)
+        return out
+    }
+
+    fun getLandmarkLightAnchors(): List<PureLightAnchor> {
+        if (activeLandmarkLights.isEmpty()) return emptyList()
+        val out = ArrayList<PureLightAnchor>()
+        for (list in activeLandmarkLights.values) out.addAll(list)
         return out
     }
 
@@ -278,6 +292,7 @@ class WorldRenderAssembler(
                 if (currentRing != null) {
                     activeLandmarkEntities.remove(placement.id)?.let { destroyRenderEntities(it) }
                     activeLandmarkRings.remove(placement.id)
+                    activeLandmarkLights.remove(placement.id)
                     if (activeLandmarkColliders.remove(placement.id) != null) collidersChanged = true
                 }
                 continue
@@ -291,14 +306,22 @@ class WorldRenderAssembler(
             // Replace old ring representation cleanly
             activeLandmarkEntities.remove(placement.id)?.let { destroyRenderEntities(it) }
             activeLandmarkColliders.remove(placement.id)
+            activeLandmarkLights.remove(placement.id)
 
             val spec = LandmarkBuilder.buildLandmarkSpec(placement, targetRing)
             val uploaded = LandmarkBuilder.uploadLandmarkToFilament(engine, this, materials, spec, attachToScene = visible)
             val signItems = ArrayList<WorldRenderEntity>()
             if (targetRing == StreamingRing.RING_0_FULL) {
                 spec.signAnchors.forEachIndexed { idx, anchor ->
-                    val signMesh = ProceduralSignageBuilder.buildMergedSignMesh(anchor, "${placement.id}_sign_$idx", deceptionHook)
+                    val signId = "${placement.id}_sign_$idx"
+                    val signMesh = ProceduralSignageBuilder.buildMergedSignMesh(anchor, signId, deceptionHook)
                     if (signMesh.indices.isNotEmpty()) {
+                        val plateMesh = ProceduralSignageBuilder.buildSignBackingPlate(anchor, signId)
+                        val plateGpu = LandmarkBuilder.uploadPureMesh(engine, plateMesh)
+                        val plateMat = LandmarkBuilder.materialForRole(materials, plateMesh.role)
+                        val plateEnt = createRenderable(plateGpu, plateMat, castShadows = false, receiveShadows = true, attachToScene = visible)
+                        signItems.add(WorldRenderEntity(plateEnt, plateGpu, 0.0, 0.0, 0.0, false))
+
                         val gpu = LandmarkBuilder.uploadPureMesh(engine, signMesh)
                         val mat = LandmarkBuilder.materialForRole(materials, signMesh.role)
                         val ent = createRenderable(gpu, mat, castShadows = false, receiveShadows = false, attachToScene = visible)
@@ -310,6 +333,9 @@ class WorldRenderAssembler(
             val combined = if (signItems.isEmpty()) uploaded else uploaded + signItems
             activeLandmarkEntities[placement.id] = combined
             activeLandmarkRings[placement.id] = targetRing
+            if (spec.lightAnchors.isNotEmpty()) {
+                activeLandmarkLights[placement.id] = spec.lightAnchors
+            }
             if (spec.colliders.isNotEmpty()) {
                 activeLandmarkColliders[placement.id] = spec.colliders
                 collidersChanged = true
@@ -373,6 +399,7 @@ class WorldRenderAssembler(
         activeLandmarkEntities.clear()
         activeLandmarkRings.clear()
         activeLandmarkColliders.clear()
+        activeLandmarkLights.clear()
         for (list in activeBorderEntities.values) destroyRenderEntities(list)
         activeBorderEntities.clear()
     }

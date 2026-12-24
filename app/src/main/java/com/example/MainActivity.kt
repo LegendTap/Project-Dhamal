@@ -1096,6 +1096,8 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         }
 
         // Update First-Person Controller & Physics Collision (WORLD or TRAIN frame)
+        val prevWorldX = playerController.worldX
+        val prevWorldZ = playerController.worldZ
         val stepTriggered = playerController.update(
             dt = dt,
             worldColliders = worldChunkManager.getWorldColliders(),
@@ -1106,6 +1108,17 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
             isAtDoorwayZ = worldChunkManager::isAtDoorwayZ,
             isTransitMode = worldChunkManager.isTransitMode
         )
+        if (playerController.currentFrame == CoordinateFrame.WORLD &&
+            (worldChunkManager.currentTier == com.example.world.blueprint.RenderTier.T2 ||
+                worldChunkManager.currentTier == com.example.world.blueprint.RenderTier.T3) &&
+            com.example.world.render.FaultlineCavernBuilder.isInsideCavernBounds(prevWorldX, prevWorldZ, marginM = 20.0)
+        ) {
+            val (clampedX, clampedZ) = com.example.world.render.FaultlineCavernBuilder.enforceWalkableBounds(
+                prevWorldX, prevWorldZ, playerController.worldX, playerController.worldZ, playerController.worldY
+            )
+            playerController.worldX = clampedX
+            playerController.worldZ = clampedZ
+        }
         if (!inputBlocked) {
             playerController.moveInputX = savedMoveX
             playerController.moveInputY = savedMoveY

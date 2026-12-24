@@ -23,7 +23,12 @@ enum class MeshMaterialRole {
     SIGNAGE_CYAN,
     GLASS_BLEND,
     WATER_FILM,
-    DARK_SILHOUETTE
+    DARK_SILHOUETTE,
+    BASALT_ROCK,
+    BRECCIA_ROCK,
+    DAMP_BASALT,
+    CAVERN_STEEL,
+    SIGN_BACKPLATE
 }
 
 data class PureVertex(

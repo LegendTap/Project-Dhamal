@@ -291,7 +291,7 @@ class WorldChunkStreamer(
                 lockedDoorStates.putIfAbsent(door.doorId, door.isLocked)
             }
             val isCavernReplacement = (tier == RenderTier.T2 || tier == RenderTier.T3) &&
-                com.example.world.render.FaultlineCavernBuilder.isCavernChunk(coord.cx, coord.cz)
+                com.example.world.render.FaultlineCavernBuilder.isCavernExclusionChunk(coord.cx, coord.cz)
             val built = ChunkGeometryBuilder.buildTunnelChunkGeometry(
                 engine = engine,
                 scene = scene,

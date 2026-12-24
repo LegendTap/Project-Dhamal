@@ -51,6 +51,11 @@ class MaterialFactory(private val engine: Engine) {
     val signageCyanInstance: MaterialInstance
     val glassTintInstance: MaterialInstance
     val silhouetteInstance: MaterialInstance
+    val basaltRockInstance: MaterialInstance
+    val brecciaRockInstance: MaterialInstance
+    val dampBasaltInstance: MaterialInstance
+    val cavernSteelInstance: MaterialInstance
+    val signBackplateInstance: MaterialInstance
 
     val dampWaterFilmInstance: MaterialInstance
     val shallowWaterInstance: MaterialInstance
@@ -491,6 +496,53 @@ class MaterialFactory(private val engine: Engine) {
         silhouetteInstance = registerInstance(
             silhouetteMaterial.createInstance("RemoteSilhouette").apply {
                 setParameter("anomalyGlow", 0.15f)
+            }
+        )
+        // Phase 5E-1a FAULTLINE_CAVERN zero-shader MaterialInstances (dark weathered basalt / muted breccia / matte steel)
+        basaltRockInstance = registerInstance(
+            brutalistConcreteMaterial.createInstance("CavernBasaltRock").apply {
+                setParameter("puddleCoverage", 0.04f)
+                setParameter("tintColor", 0.50f, 0.53f, 0.58f)
+                setParameter("wetBandStrength", 0f)
+                setParameter("waterLineRelY", -100f)
+                setParameter("camWorldXZ", 0f, 0f)
+                setParameter("waterTime", 0f)
+            }
+        )
+        brecciaRockInstance = registerInstance(
+            brutalistConcreteMaterial.createInstance("CavernBrecciaRock").apply {
+                setParameter("puddleCoverage", 0.08f)
+                setParameter("tintColor", 0.52f, 0.45f, 0.41f)
+                setParameter("wetBandStrength", 0f)
+                setParameter("waterLineRelY", -100f)
+                setParameter("camWorldXZ", 0f, 0f)
+                setParameter("waterTime", 0f)
+            }
+        )
+        dampBasaltInstance = registerInstance(
+            brutalistConcreteMaterial.createInstance("CavernDampBasalt").apply {
+                setParameter("puddleCoverage", 0.36f)
+                setParameter("tintColor", 0.32f, 0.36f, 0.40f)
+                setParameter("wetBandStrength", 0f)
+                setParameter("waterLineRelY", -100f)
+                setParameter("camWorldXZ", 0f, 0f)
+                setParameter("waterTime", 0f)
+            }
+        )
+        cavernSteelInstance = registerInstance(
+            rustedMetalMaterial.createInstance("CavernWeatheredSteel").apply {
+                setParameter("steelColor", 0.28f, 0.31f, 0.35f)
+                setParameter("rustLevel", 0.80f)
+            }
+        )
+        signBackplateInstance = registerInstance(
+            brutalistConcreteMaterial.createInstance("SignBackplate").apply {
+                setParameter("puddleCoverage", 0.0f)
+                setParameter("tintColor", 0.14f, 0.16f, 0.18f)
+                setParameter("wetBandStrength", 0f)
+                setParameter("waterLineRelY", -100f)
+                setParameter("camWorldXZ", 0f, 0f)
+                setParameter("waterTime", 0f)
             }
         )
 

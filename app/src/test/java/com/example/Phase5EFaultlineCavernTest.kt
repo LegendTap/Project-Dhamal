@@ -10,6 +10,7 @@ import com.example.world.render.LandmarkBuilder
 import com.example.world.render.LandmarkGeometryCatalog
 import com.example.world.render.LandmarkPlacementResolver
 import com.example.world.render.MeshMaterialRole
+import com.example.world.render.ProceduralSignageBuilder
 import com.example.world.render.StreamingRing
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -84,9 +85,9 @@ class Phase5EFaultlineCavernTest {
                 spec.extraMeshes.none { it.role == MeshMaterialRole.WATER_FILM }
         )
 
-        // Confirm west MASONRY_ARCH_CUT (TILE_WALL) & east PRESSURIZED_BLAST_AIRLOCK (east_airlock_leaf)
+        // Confirm west MASONRY_ARCH_CUT (TILE_WALL) & east PRESSURIZED_BLAST_AIRLOCK (east_airlock_leaf, CAVERN_STEEL)
         assertTrue(spec.boxes.any { it.tag.startsWith("west_masonry") && it.role == MeshMaterialRole.TILE_WALL })
-        assertTrue(spec.boxes.any { it.tag.startsWith("east_airlock_leaf") && it.role == MeshMaterialRole.RAIL_METAL })
+        assertTrue(spec.boxes.any { it.tag.startsWith("east_airlock_leaf") && it.role == MeshMaterialRole.CAVERN_STEEL })
         assertTrue(spec.boxes.count { it.tag.startsWith("west_lag_") } >= 6)
         assertTrue(spec.boxes.count { it.tag.startsWith("east_lag_") } >= 6)
 
@@ -240,5 +241,185 @@ class Phase5EFaultlineCavernTest {
         )
         assertTrue(r0Tris > 500)
         assertTrue(r1Meshes.isNotEmpty())
+    }
+
+    @Test
+    fun testPortalSillsGroundedSteelLegsAndNeighborExclusionRing() {
+        val placement = LandmarkPlacementResolver.getById(FaultlineCavernBuilder.LANDMARK_ID)!!
+        val spec = FaultlineCavernBuilder.buildSpec(placement, StreamingRing.RING_0_FULL)
+        val t2Y = FaultlineCavernBuilder.T2_DECK_Y
+
+        // Neighbor exclusion ring suppresses floating Y=0 corridors & border arches across (11..14, 14..17)
+        for (cx in 11..14) {
+            for (cz in 14..17) {
+                assertTrue("Chunk ($cx,$cz) must be in cavern exclusion ring", FaultlineCavernBuilder.isCavernExclusionChunk(cx, cz))
+            }
+        }
+        assertFalse(FaultlineCavernBuilder.isCavernExclusionChunk(10, 16))
+        assertFalse(FaultlineCavernBuilder.isCavernExclusionChunk(15, 16))
+        assertFalse(FaultlineCavernBuilder.isCavernExclusionChunk(12, 13))
+        assertFalse(FaultlineCavernBuilder.isCavernExclusionChunk(12, 18))
+
+        // Portal sills flush on T2=-12.0m (zero +12m floating arch offset)
+        for (tag in listOf("west_masonry_n", "west_masonry_s", "east_bulk_n", "east_bulk_s", "east_airlock_leaf_n", "east_airlock_leaf_s")) {
+            val box = spec.boxes.first { it.tag == tag }
+            assertEquals("$tag sill must sit flush at T2=-12.0m", t2Y, box.minY, 0.05)
+        }
+
+        // Every steel lag leg seated flush at T2=-12.0m and strictly inside +/-3.2m bridge deck width
+        val lagLegs = spec.boxes.filter { (it.tag.startsWith("west_lag_") || it.tag.startsWith("east_lag_")) && !it.tag.endsWith("_top") }
+        assertEquals("Expected 12 west + 12 east steel lag legs", 24, lagLegs.size)
+        for (leg in lagLegs) {
+            assertEquals("${leg.tag} must sit flush on T2 deck", t2Y, leg.minY, 0.05)
+            assertTrue(
+                "${leg.tag} Z bounds [${leg.minZ}, ${leg.maxZ}] must stay inside bridge deck [${FaultlineCavernBuilder.BRIDGE_MIN_Z}, ${FaultlineCavernBuilder.BRIDGE_MAX_Z}]",
+                leg.minZ >= FaultlineCavernBuilder.BRIDGE_MIN_Z - 0.02 && leg.maxZ <= FaultlineCavernBuilder.BRIDGE_MAX_Z + 0.02
+            )
+        }
+
+        // Level 2 gantry south posts run full height down to T2 deck; north posts sit flush on mezzanine deck
+        val southPosts = spec.boxes.filter { it.tag.startsWith("l2_post_s_") }
+        val northPosts = spec.boxes.filter { it.tag.startsWith("l2_post_n_") }
+        assertEquals(3, southPosts.size)
+        assertEquals(3, northPosts.size)
+        for (p in southPosts) assertEquals("${p.tag} must reach T2 deck", t2Y, p.minY, 0.05)
+        for (p in northPosts) assertEquals("${p.tag} must sit flush on L2 mezzanine deck", FaultlineCavernBuilder.LEVEL2_Y, p.minY, 0.05)
+    }
+
+    @Test
+    fun testClearRailwayCorridorAndContinuingTunnelSleeves() {
+        val placement = LandmarkPlacementResolver.getById(FaultlineCavernBuilder.LANDMARK_ID)!!
+        val spec = FaultlineCavernBuilder.buildSpec(placement, StreamingRing.RING_0_FULL)
+
+        // Entire track corridor along Z=1016.0 across bridge + west/east portal mouths must be collider-free
+        var x = FaultlineCavernBuilder.MIN_X - 14.0
+        while (x <= FaultlineCavernBuilder.MAX_X + 14.0) {
+            val h = FaultlineCavernBuilder.sampleWalkableHeight(x, FaultlineCavernBuilder.BRIDGE_Z, FaultlineCavernBuilder.T2_DECK_Y)
+            assertNotNull("Expected walkable track height at x=$x inside tunnel/bridge", h)
+            assertEquals(FaultlineCavernBuilder.T2_DECK_Y, h!!, 1e-4)
+            for (c in spec.colliders) {
+                val blocksTrack = x + 0.35 > c.minX && x - 0.35 < c.maxX &&
+                    FaultlineCavernBuilder.BRIDGE_Z + 1.8 > c.minZ && FaultlineCavernBuilder.BRIDGE_Z - 1.8 < c.maxZ
+                assertFalse("Track corridor at x=$x blocked by collider ${c.tag}", blocksTrack)
+            }
+            x += 4.0
+        }
+
+        // Zero rock wall/rib vertices protruding into the open railway clearance envelope along Z=1016.0
+        for (m in spec.extraMeshes) {
+            for (v in m.vertices) {
+                val inPortalBand = v.x in (FaultlineCavernBuilder.MIN_X + 0.5)..(FaultlineCavernBuilder.MAX_X - 0.5) &&
+                    v.z in (FaultlineCavernBuilder.BRIDGE_Z - 1.8)..(FaultlineCavernBuilder.BRIDGE_Z + 1.8) &&
+                    v.y in (FaultlineCavernBuilder.T2_DECK_Y + 0.5)..(FaultlineCavernBuilder.T2_DECK_Y + 4.8)
+                assertFalse("Mesh ${m.label} intrudes into track clearance at (${v.x}, ${v.y}, ${v.z})", inPortalBand)
+            }
+        }
+        // No tall non-track relay cabinets sitting on Level 1 railway deck
+        for (b in spec.boxes.filter { it.tag.startsWith("relay_") }) {
+            assertTrue("${b.tag} must sit on Level 2 mezzanine, not on Level 1 rails", b.minY >= FaultlineCavernBuilder.LEVEL2_Y - 0.05)
+        }
+    }
+
+    @Test
+    fun testInteriorFacingNormalsAndZeroBrickOnRock() {
+        val placement = LandmarkPlacementResolver.getById(FaultlineCavernBuilder.LANDMARK_ID)!!
+        val spec = FaultlineCavernBuilder.buildSpec(placement, StreamingRing.RING_0_FULL)
+
+        // Zero TILE_WALL brick on rock/extra/far-shell meshes; zero DARK_SILHOUETTE on Ring 0 cavern/far-shell
+        assertTrue(
+            "Rock extraMeshes must never use TILE_WALL subway brick",
+            spec.extraMeshes.none { it.role == MeshMaterialRole.TILE_WALL }
+        )
+        assertTrue(
+            "Far-shell meshes must never use TILE_WALL subway brick",
+            spec.farShellMeshes.none { it.role == MeshMaterialRole.TILE_WALL }
+        )
+        assertTrue(
+            "Ring 0 rock extraMeshes must not use DARK_SILHOUETTE",
+            spec.extraMeshes.none { it.role == MeshMaterialRole.DARK_SILHOUETTE }
+        )
+        assertTrue(
+            "Ring 0 far-shell meshes must not use DARK_SILHOUETTE",
+            spec.farShellMeshes.none { it.role == MeshMaterialRole.DARK_SILHOUETTE }
+        )
+        // Only west MASONRY_ARCH_CUT uses TILE_WALL among all boxes
+        assertTrue(
+            "Only west_masonry_* boxes may use TILE_WALL brick",
+            spec.boxes.filter { it.role == MeshMaterialRole.TILE_WALL }.all { it.tag.startsWith("west_masonry_") }
+        )
+
+        // Verify interior-facing triangle normals across canyon walls, ceiling, floor, and far-shell endcaps
+        var westWallFaces = 0
+        var eastWallFaces = 0
+        var ceilFaces = 0
+        var floorFaces = 0
+        for (m in spec.extraMeshes) {
+            if (m.role != MeshMaterialRole.BASALT_ROCK && m.role != MeshMaterialRole.DAMP_BASALT && m.role != MeshMaterialRole.BRECCIA_ROCK) continue
+            var i = 0
+            while (i + 2 < m.indices.size) {
+                val a = m.vertices[m.indices[i]]
+                val b = m.vertices[m.indices[i + 1]]
+                val c = m.vertices[m.indices[i + 2]]
+                val cx = (a.x + b.x + c.x) / 3f
+                val cy = (a.y + b.y + c.y) / 3f
+                // Only check main shell panels (exclude ribs/mounds)
+                if (cx < FaultlineCavernBuilder.MIN_X + 20f && cy in -28f..12f && a.nx > 0.7f) westWallFaces++
+                if (cx > FaultlineCavernBuilder.MAX_X - 20f && cy in -28f..12f && a.nx < -0.7f) eastWallFaces++
+                if (cy > 11f && a.ny < -0.7f) ceilFaces++
+                if (cy < -24f && a.ny > 0.7f) floorFaces++
+                i += 3
+            }
+        }
+        assertTrue("Expected interior-facing west wall faces (+X), got $westWallFaces", westWallFaces >= 40)
+        assertTrue("Expected interior-facing east wall faces (-X), got $eastWallFaces", eastWallFaces >= 40)
+        assertTrue("Expected downward-facing ceiling faces (-Y), got $ceilFaces", ceilFaces >= 40)
+        assertTrue("Expected upward-facing chasm floor faces (+Y), got $floorFaces", floorFaces >= 40)
+
+        var northEndcapOk = false
+        var southEndcapOk = false
+        for (m in spec.farShellMeshes) {
+            var i = 0
+            while (i + 2 < m.indices.size) {
+                val a = m.vertices[m.indices[i]]
+                if (a.z <= FaultlineCavernBuilder.FAR_SHELL_MIN_Z + 0.5f && a.nz > 0.9f) northEndcapOk = true
+                if (a.z >= FaultlineCavernBuilder.FAR_SHELL_MAX_Z - 0.5f && a.nz < -0.9f) southEndcapOk = true
+                i += 3
+            }
+        }
+        assertTrue("Far-shell north endcap must face +Z into cavern", northEndcapOk)
+        assertTrue("Far-shell south endcap must face -Z into cavern", southEndcapOk)
+    }
+
+    @Test
+    fun testSignPlatesAnchoredLightsAndAbyssContainment() {
+        val placement = LandmarkPlacementResolver.getById(FaultlineCavernBuilder.LANDMARK_ID)!!
+        val spec = FaultlineCavernBuilder.buildSpec(placement, StreamingRing.RING_0_FULL)
+
+        // All 4 signs have valid SIGN_BACKPLATE backing plates plus physical steel mounting posts/brackets
+        assertEquals(4, spec.signAnchors.size)
+        spec.signAnchors.forEachIndexed { idx, anchor ->
+            val plate = ProceduralSignageBuilder.buildSignBackingPlate(anchor, "fc_sign_$idx")
+            assertEquals(MeshMaterialRole.SIGN_BACKPLATE, plate.role)
+            assertTrue("Sign plate must be valid mesh", LandmarkGeometryCatalog.validateMesh(plate).isValid)
+        }
+        assertTrue(spec.boxes.any { it.tag == "sign_post_0" && it.minY <= FaultlineCavernBuilder.T2_DECK_Y + 0.05 })
+        assertTrue(spec.boxes.any { it.tag == "sign_post_1" && it.minY <= FaultlineCavernBuilder.T2_DECK_Y + 0.05 })
+        assertTrue(spec.boxes.any { it.tag == "sign_brkt_2" })
+        assertTrue(spec.boxes.any { it.tag == "sign_brkt_3" })
+
+        // Every luminaire in lightAnchors has a matching physical steel stanchion pole & head housing
+        assertEquals(8, spec.lightAnchors.size)
+        assertEquals(spec.lightAnchors.size, spec.boxes.count { it.tag.startsWith("lt_pole_") })
+        assertEquals(spec.lightAnchors.size, spec.boxes.count { it.tag.startsWith("lt_head_") })
+        assertEquals(spec.lightAnchors.size, spec.boxes.count { it.tag.startsWith("lt_bulb_") })
+
+        // Full guardrail containment colliders + enforceWalkableBounds blocks stepping into abyss
+        assertTrue("Expected >= 18 guard/sleeve colliders (got ${spec.colliders.size})", spec.colliders.size >= 18)
+        val clampedBridge = FaultlineCavernBuilder.enforceWalkableBounds(880.0, 1016.0, 880.0, 1022.0, -12.0)
+        assertEquals(1016.0, clampedBridge.second, 1e-6)
+        val clampedMezz = FaultlineCavernBuilder.enforceWalkableBounds(870.0, 1011.2, 870.0, 1007.0, -7.2)
+        assertEquals(1011.2, clampedMezz.second, 1e-6)
+        val clampedT3 = FaultlineCavernBuilder.enforceWalkableBounds(842.0, 1014.0, 842.0, 1026.0, -24.0)
+        assertEquals(1014.0, clampedT3.second, 1e-6)
     }
 }

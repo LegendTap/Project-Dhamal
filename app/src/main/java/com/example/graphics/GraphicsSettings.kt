@@ -350,10 +350,10 @@ class GraphicsSettingsManager(context: Context) {
         const val STANDARD_FOG_CUTOFF_M = 120.0f
         const val STANDARD_MIN_FOG_DENSITY = 0.015f
         const val CAVERN_FOG_CUTOFF_M = 340.0f
-        const val CAVERN_FOG_DENSITY = 0.0095f
-        const val CAVERN_FOG_R = 0.014f
-        const val CAVERN_FOG_G = 0.018f
-        const val CAVERN_FOG_B = 0.024f
+        const val CAVERN_FOG_DENSITY = 0.0085f
+        const val CAVERN_FOG_R = 0.022f
+        const val CAVERN_FOG_G = 0.027f
+        const val CAVERN_FOG_B = 0.034f
     }
 }
 

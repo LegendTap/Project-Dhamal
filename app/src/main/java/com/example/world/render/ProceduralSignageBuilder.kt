@@ -114,6 +114,46 @@ object ProceduralSignageBuilder {
         return PureMesh(anchor.role, verts, indices, "${signId}_runs_$runCount")
     }
 
+    /**
+     * Generates a solid double-sided dark metal backing plate slightly behind the stencil text
+     * so signs never float as naked glowing pixels in open cavern spaces.
+     */
+    fun buildSignBackingPlate(anchor: PureSignAnchor, signId: String = "sign"): PureMesh {
+        val text = anchor.text.uppercase()
+        val px = anchor.pixelSizeM
+        val totalCols = (text.length * 6 - 1).coerceAtLeast(1)
+        val w = totalCols * px + 0.36f
+        val h = 7 * px + 0.24f
+        val thick = 0.08f
+        val backOffset = thick * 0.5f + 0.03f
+        val (bx, bz, sx, sz) = when (anchor.facingAxis) {
+            PureAxis.Z -> {
+                val off = if (anchor.facingPositive) -backOffset else backOffset
+                arrayOf(anchor.x.toFloat(), anchor.z.toFloat() + off, w, thick)
+            }
+            PureAxis.X -> {
+                val off = if (anchor.facingPositive) -backOffset else backOffset
+                arrayOf(anchor.x.toFloat() + off, anchor.z.toFloat(), thick, w)
+            }
+            PureAxis.Y -> arrayOf(anchor.x.toFloat(), anchor.z.toFloat() - backOffset, w, thick)
+        }
+        return LandmarkGeometryCatalog.buildBoxMesh(
+            PureBox(
+                tag = "${signId}_plate",
+                cx = bx,
+                cy = anchor.y.toFloat(),
+                cz = bz,
+                sx = sx,
+                sy = h,
+                sz = sz,
+                uvScale = 0.5f,
+                role = MeshMaterialRole.SIGN_BACKPLATE,
+                emitsCollider = false,
+                castShadows = false
+            )
+        )
+    }
+
     fun countNaivePixels(text: String): Int {
         val upper = text.uppercase()
         var total = 0

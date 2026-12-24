@@ -187,10 +187,21 @@ class LightingRig(
         blendedFogColor[1] = fogG
         blendedFogColor[2] = fogB
 
+        val cavernWeight = com.example.world.render.FaultlineCavernBuilder.cavernAtmosphereWeight(
+            worldX = controller.worldX,
+            worldZ = controller.worldZ,
+            worldY = controller.worldY,
+            activeTier = worldManager.currentTier
+        )
+        // Replace DEEP_BUNKER clay-red ambient wash with cool dark-slate basalt hemisphere fill inside cavern
+        val effAmbR = ambR + (0.62f - ambR) * cavernWeight
+        val effAmbG = ambG + (0.68f - ambG) * cavernWeight
+        val effAmbB = ambB + (0.76f - ambB) * cavernWeight
+        val effAmbInt = ambInt + (38_000f - ambInt) * cavernWeight
         val bounceInst = lm.getInstance(ambientBounceEntity)
         if (bounceInst != 0) {
-            lm.setColor(bounceInst, ambR, ambG, ambB)
-            lm.setIntensity(bounceInst, ambInt)
+            lm.setColor(bounceInst, effAmbR, effAmbG, effAmbB)
+            lm.setIntensity(bounceInst, effAmbInt)
         }
 
         // 1. Smoothed Flashlight Lag + Anomaly Flicker
@@ -218,7 +229,10 @@ class LightingRig(
             lm.setPosition(flashInst, handOffsetX, handOffsetY, handOffsetZ)
             lm.setDirection(flashInst, dx, dy, dz)
 
-            var beamIntensity = if (isFlashlightOn) 1_650_000.0f else 0f
+            val baseFlashInt = 1_650_000.0f + (3_800_000.0f - 1_650_000.0f) * cavernWeight
+            val flashFalloff = 48.0f + (115.0f - 48.0f) * cavernWeight
+            lm.setFalloff(flashInst, flashFalloff)
+            var beamIntensity = if (isFlashlightOn) baseFlashInt else 0f
             val anomaly = com.example.game.EntityFeatureConfig.effectiveAnomalyProximity(controller.anomalyProximity)
             if (isFlashlightOn && anomaly > 0.25f) {
                 val glitch = sin(elapsedTime * 47.0f) * sin(elapsedTime * 19.3f)
@@ -264,6 +278,12 @@ class LightingRig(
                     val anchor = list[idx]
                     addAnchor(anchor.first, anchor.second, anchor.third, false, rIdx)
                 }
+            }
+            val lmAnchors = worldManager.renderAssembler.getLandmarkLightAnchors()
+            for (idx in lmAnchors.indices) {
+                val a = lmAnchors[idx]
+                val rIdx = if (a.emergency) regionIndexById("INDUSTRIAL_NETWORK") else 0
+                addAnchor(a.x, a.y, a.z, false, rIdx)
             }
         }
 
@@ -363,12 +383,6 @@ class LightingRig(
         )
         updateColorGradingIfDirty(desiredGrading)
 
-        val cavernWeight = com.example.world.render.FaultlineCavernBuilder.cavernAtmosphereWeight(
-            worldX = controller.worldX,
-            worldZ = controller.worldZ,
-            worldY = controller.worldY,
-            activeTier = worldManager.currentTier
-        )
         val effectiveFogColor = if (cavernWeight > 0.001f) {
             floatArrayOf(
                 blendedFogColor[0] + (GraphicsSettingsManager.CAVERN_FOG_R - blendedFogColor[0]) * cavernWeight,

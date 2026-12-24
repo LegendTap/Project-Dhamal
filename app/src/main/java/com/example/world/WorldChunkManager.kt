@@ -267,6 +267,7 @@ class WorldChunkManager(
         controller.debugTeleportTo(fx, fy, fz, com.example.world.render.FaultlineCavernBuilder.DEBUG_JUMP_YAW_RAD, com.example.world.render.FaultlineCavernBuilder.DEBUG_JUMP_PITCH_RAD)
         streamer.tick(fx, fz, worldSeed, worldBlueprint, RenderTier.T2, activeQuality, forceImmediateRing0 = true)
         renderAssembler.stepLandmarkStreaming(fx, fz, materials, visible = true)
+        renderAssembler.syncBorderCollars(streamer.chunkLayouts.keys, materials, visible = true, suppressCavernBorders = true)
         worldColliderCache.invalidate()
         applyCameraRelativeTransforms(fx, fy, fz, currentTrainPose)
     }
@@ -276,6 +277,7 @@ class WorldChunkManager(
         controller.respawnAtStation()
         streamer.tick(controller.worldX, controller.worldZ, worldSeed, worldBlueprint, RenderTier.T1, activeQuality, forceImmediateRing0 = true)
         renderAssembler.stepLandmarkStreaming(controller.worldX, controller.worldZ, materials, visible = true)
+        renderAssembler.syncBorderCollars(streamer.chunkLayouts.keys, materials, visible = true, suppressCavernBorders = false)
         worldColliderCache.invalidate()
         applyCameraRelativeTransforms(controller.worldX, controller.worldY, controller.worldZ, currentTrainPose)
     }
@@ -510,7 +512,13 @@ class WorldChunkManager(
             if (renderAssembler.stepLandmarkStreaming(fallbackX, fallbackZ, materials, visible = !hideStation)) {
                 worldColliderCache.invalidate()
             }
-            renderAssembler.syncBorderCollars(streamer.chunkLayouts.keys, materials, visible = !hideStation)
+            val inCavernTiers = currentTier == RenderTier.T2 || currentTier == RenderTier.T3
+            renderAssembler.syncBorderCollars(
+                streamer.chunkLayouts.keys,
+                materials,
+                visible = !hideStation,
+                suppressCavernBorders = inCavernTiers
+            )
         }
         // Single authoritative TrainPose snapshot shared across player, camera, and world render transforms
         val authPose = currentTrainPose
