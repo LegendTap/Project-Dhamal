@@ -363,14 +363,39 @@ class LightingRig(
         )
         updateColorGradingIfDirty(desiredGrading)
 
+        val cavernWeight = com.example.world.render.FaultlineCavernBuilder.cavernAtmosphereWeight(
+            worldX = controller.worldX,
+            worldZ = controller.worldZ,
+            worldY = controller.worldY,
+            activeTier = worldManager.currentTier
+        )
+        val effectiveFogColor = if (cavernWeight > 0.001f) {
+            floatArrayOf(
+                blendedFogColor[0] + (GraphicsSettingsManager.CAVERN_FOG_R - blendedFogColor[0]) * cavernWeight,
+                blendedFogColor[1] + (GraphicsSettingsManager.CAVERN_FOG_G - blendedFogColor[1]) * cavernWeight,
+                blendedFogColor[2] + (GraphicsSettingsManager.CAVERN_FOG_B - blendedFogColor[2]) * cavernWeight
+            )
+        } else {
+            blendedFogColor
+        }
+        val baseDensity = settingsManager.currentConfig.fogDensity.coerceAtLeast(1e-4f)
+        val cavernDensityScale = (GraphicsSettingsManager.CAVERN_FOG_DENSITY / baseDensity)
+        val effectiveDensityScale = fogDensityScale + (cavernDensityScale - fogDensityScale) * cavernWeight
+        val effectiveCutOff = GraphicsSettingsManager.STANDARD_FOG_CUTOFF_M +
+            (GraphicsSettingsManager.CAVERN_FOG_CUTOFF_M - GraphicsSettingsManager.STANDARD_FOG_CUTOFF_M) * cavernWeight
+        val effectiveMinDensity = GraphicsSettingsManager.STANDARD_MIN_FOG_DENSITY +
+            (GraphicsSettingsManager.CAVERN_FOG_DENSITY - GraphicsSettingsManager.STANDARD_MIN_FOG_DENSITY) * cavernWeight
+
         settingsManager.applyToFilamentView(
             view = view,
             engine = engine,
             flashlightEntity = flashlightEntity,
             anomalyBloomBoost = anomaly * 0.22f,
             anomalyFogBoost = anomaly * 0.04f,
-            fogColor = blendedFogColor,
-            fogDensityScale = fogDensityScale
+            fogColor = effectiveFogColor,
+            fogDensityScale = effectiveDensityScale,
+            fogCutOffDistance = effectiveCutOff,
+            minFogDensity = effectiveMinDensity
         )
     }
 

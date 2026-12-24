@@ -269,7 +269,9 @@ class GraphicsSettingsManager(context: Context) {
         anomalyBloomBoost: Float = 0f,
         anomalyFogBoost: Float = 0f,
         fogColor: FloatArray = floatArrayOf(0.011f, 0.014f, 0.016f),
-        fogDensityScale: Float = 1.0f
+        fogDensityScale: Float = 1.0f,
+        fogCutOffDistance: Float = STANDARD_FOG_CUTOFF_M,
+        minFogDensity: Float = STANDARD_MIN_FOG_DENSITY
     ) {
         val config = currentConfig
 
@@ -301,10 +303,10 @@ class GraphicsSettingsManager(context: Context) {
         view.fogOptions = View.FogOptions().apply {
             enabled = config.fogEnabled
             distance = config.fogDistance
-            density = (config.fogDensity * fogDensityScale + anomalyFogBoost).coerceIn(0.015f, 0.16f)
+            density = (config.fogDensity * fogDensityScale + anomalyFogBoost).coerceIn(minFogDensity, 0.16f)
             height = 0.0f
             heightFalloff = 0.0f
-            cutOffDistance = 120.0f
+            cutOffDistance = fogCutOffDistance
             inScatteringStart = config.fogInScatteringStart
             inScatteringSize = config.fogInScatteringSize
             fogColorFromIbl = false
@@ -340,6 +342,18 @@ class GraphicsSettingsManager(context: Context) {
         private const val PREFS_NAME = "project_unknown_graphics_prefs"
         private const val KEY_QUALITY_PRESET = "quality_preset"
         private const val KEY_BACKEND_PREF = "renderer_backend_pref"
+
+        // Tunable sightline & atmospheric visibility constants (subject to VK + GLES 3.2 device QA)
+        const val CAMERA_NEAR_M = 0.10
+        const val STANDARD_CAMERA_FAR_M = 200.0
+        const val CAVERN_CAMERA_FAR_M = 380.0
+        const val STANDARD_FOG_CUTOFF_M = 120.0f
+        const val STANDARD_MIN_FOG_DENSITY = 0.015f
+        const val CAVERN_FOG_CUTOFF_M = 340.0f
+        const val CAVERN_FOG_DENSITY = 0.0095f
+        const val CAVERN_FOG_R = 0.014f
+        const val CAVERN_FOG_G = 0.018f
+        const val CAVERN_FOG_B = 0.024f
     }
 }
 

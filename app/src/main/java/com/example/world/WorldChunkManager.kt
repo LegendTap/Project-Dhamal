@@ -259,6 +259,27 @@ class WorldChunkManager(
         return "$base | T=${st.name} z=$tz $hid ops=$stagedOpsTotal"
     }
 
+    fun debugJumpToFaultlineT2(controller: FirstPersonController) {
+        val fx = com.example.world.render.FaultlineCavernBuilder.DEBUG_JUMP_X
+        val fy = com.example.world.render.FaultlineCavernBuilder.DEBUG_JUMP_Y
+        val fz = com.example.world.render.FaultlineCavernBuilder.DEBUG_JUMP_Z
+        transitController.debugSetTierForInspection(RenderTier.T2)
+        controller.debugTeleportTo(fx, fy, fz, com.example.world.render.FaultlineCavernBuilder.DEBUG_JUMP_YAW_RAD, com.example.world.render.FaultlineCavernBuilder.DEBUG_JUMP_PITCH_RAD)
+        streamer.tick(fx, fz, worldSeed, worldBlueprint, RenderTier.T2, activeQuality, forceImmediateRing0 = true)
+        renderAssembler.stepLandmarkStreaming(fx, fz, materials, visible = true)
+        worldColliderCache.invalidate()
+        applyCameraRelativeTransforms(fx, fy, fz, currentTrainPose)
+    }
+
+    fun debugReturnToCentralMetro(controller: FirstPersonController) {
+        transitController.debugSetTierForInspection(RenderTier.T1)
+        controller.respawnAtStation()
+        streamer.tick(controller.worldX, controller.worldZ, worldSeed, worldBlueprint, RenderTier.T1, activeQuality, forceImmediateRing0 = true)
+        renderAssembler.stepLandmarkStreaming(controller.worldX, controller.worldZ, materials, visible = true)
+        worldColliderCache.invalidate()
+        applyCameraRelativeTransforms(controller.worldX, controller.worldY, controller.worldZ, currentTrainPose)
+    }
+
     fun getWorldColliders(): List<AabbCollider> = worldColliderCache.getOrBuild {
         val all = ArrayList<AabbCollider>(staticWorldColliders.size + 64)
         all.addAll(staticWorldColliders)

@@ -1,0 +1,244 @@
+package com.example
+
+import com.example.graphics.GraphicsSettingsManager
+import com.example.player.FirstPersonController
+import com.example.world.blueprint.GeologyCatalog
+import com.example.world.blueprint.RenderTier
+import com.example.world.blueprint.RockStabilityClass
+import com.example.world.render.FaultlineCavernBuilder
+import com.example.world.render.LandmarkBuilder
+import com.example.world.render.LandmarkGeometryCatalog
+import com.example.world.render.LandmarkPlacementResolver
+import com.example.world.render.MeshMaterialRole
+import com.example.world.render.StreamingRing
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+
+class Phase5EFaultlineCavernTest {
+
+    @Test
+    fun testLithostaticDepthClampMonotonicAcrossAllStabilityClasses() {
+        val depths = listOf(500, 700, 780, 1250, 1349, 1350, 1351, 1380, 1420, 1620)
+        // Representative chunk inside each governing stability class
+        // CLASS_D: GEO_RIFT_FAULTLINE_S (12, 16), CLASS_C: GEO_DEEP_AQUIFER_E (22, -10),
+        // CLASS_B: GEO_LIMESTONE_DOME_S (-2, 10), CLASS_A: GEO_BASALT_BATHOLITH_SE (24, 18)
+        val sites = listOf(
+            RockStabilityClass.CLASS_D_UNSTABLE to (12 to 16),
+            RockStabilityClass.CLASS_C_FRACTURED to (22 to -10),
+            RockStabilityClass.CLASS_B_COMPETENT to (-2 to 10),
+            RockStabilityClass.CLASS_A_MONOLITH to (24 to 18)
+        )
+
+        for ((expectedClass, coord) in sites) {
+            var prevSpan = Int.MAX_VALUE
+            for (d in depths) {
+                val sample = GeologyCatalog.sampleGeology(coord.first, coord.second, d)
+                if (sample.stability == expectedClass) {
+                    assertTrue(
+                        "Span must be monotonically non-increasing for ${expectedClass.id} at ${d}m (prev=$prevSpan cur=${sample.maxExcavationSpanM})",
+                        sample.maxExcavationSpanM <= prevSpan
+                    )
+                    prevSpan = sample.maxExcavationSpanM
+                }
+            }
+        }
+
+        // Exact FAULTLINE_CAVERN inversion check: CLASS_D stays 14m across 1351..1420m
+        for (d in listOf(700, 780, 1250, 1350, 1351, 1380, 1420, 1620)) {
+            val fcSample = GeologyCatalog.sampleGeology(12, 16, d)
+            assertEquals(RockStabilityClass.CLASS_D_UNSTABLE, fcSample.stability)
+            assertEquals("CLASS_D must remain 14m at ${d}m", 14, fcSample.maxExcavationSpanM)
+            assertFalse("FAULTLINE_CAVERN has seepage, no standing flood", fcSample.hasStandingWater)
+            assertEquals(8192, fcSample.seepageLevelQ16)
+            assertTrue("Must register contact transition with basalt", fcSample.isContactTransition)
+        }
+
+        // CLASS_A monolith unchanged across 1350m boundary
+        val aAbove = GeologyCatalog.sampleGeology(24, 18, 1350)
+        val aBelow = GeologyCatalog.sampleGeology(24, 18, 1420)
+        assertEquals(RockStabilityClass.CLASS_A_MONOLITH, aAbove.stability)
+        assertEquals(RockStabilityClass.CLASS_A_MONOLITH, aBelow.stability)
+        assertEquals(48, aAbove.maxExcavationSpanM)
+        assertEquals(48, aBelow.maxExcavationSpanM)
+    }
+
+    @Test
+    fun testFaultlineCavernBoundsReliefNoStandingWaterAndValidMeshes() {
+        val placement = LandmarkPlacementResolver.getById(FaultlineCavernBuilder.LANDMARK_ID)
+        assertNotNull("FAULTLINE_CAVERN placement missing", placement)
+        val spec = LandmarkBuilder.buildLandmarkSpec(placement!!, StreamingRing.RING_0_FULL)
+
+        assertEquals(810.5, FaultlineCavernBuilder.MIN_X, 1e-6)
+        assertEquals(938.5, FaultlineCavernBuilder.MAX_X, 1e-6)
+        assertEquals(920.0, FaultlineCavernBuilder.MIN_Z, 1e-6)
+        assertEquals(1048.0, FaultlineCavernBuilder.MAX_Z, 1e-6)
+        assertEquals(-12.0f, spec.originY, 1e-4f)
+        assertFalse("Must have zero standing water plane", spec.hasStandingWaterPlane)
+        assertTrue(
+            "Must contain zero WATER_FILM geometry",
+            spec.boxes.none { it.role == MeshMaterialRole.WATER_FILM } &&
+                spec.extraMeshes.none { it.role == MeshMaterialRole.WATER_FILM }
+        )
+
+        // Confirm west MASONRY_ARCH_CUT (TILE_WALL) & east PRESSURIZED_BLAST_AIRLOCK (east_airlock_leaf)
+        assertTrue(spec.boxes.any { it.tag.startsWith("west_masonry") && it.role == MeshMaterialRole.TILE_WALL })
+        assertTrue(spec.boxes.any { it.tag.startsWith("east_airlock_leaf") && it.role == MeshMaterialRole.RAIL_METAL })
+        assertTrue(spec.boxes.count { it.tag.startsWith("west_lag_") } >= 6)
+        assertTrue(spec.boxes.count { it.tag.startsWith("east_lag_") } >= 6)
+
+        // Confirm Level 0/1/2 + damaged bay + VL_FAULT_DROP + T3 gallery tags
+        assertTrue(spec.boxes.any { it.tag == "l0_girder_n" })
+        assertTrue(spec.boxes.any { it.tag == "l1_deck" })
+        assertTrue(spec.boxes.any { it.tag == "l1_rail_n" } && spec.boxes.any { it.tag == "l1_rail_s" })
+        assertTrue(spec.boxes.any { it.tag == "l2_mezz_deck" })
+        assertTrue(spec.boxes.any { it.tag == "vl_catwalk_t2" })
+        assertTrue(spec.boxes.any { it.tag == "vl_stalled_cage_floor" })
+        assertTrue(spec.boxes.any { it.tag == "t3_gallery_deck" })
+        assertTrue(FaultlineCavernBuilder.MAX_BAY_SPAN_M <= 14.0)
+
+        // Validate every batched mesh (finiteness, unit normals, CCW winding, no degenerates)
+        val meshes = spec.buildBatchedMeshes()
+        assertTrue("Expected batched meshes", meshes.isNotEmpty())
+        var minRockX = Float.POSITIVE_INFINITY
+        var maxRockX = Float.NEGATIVE_INFINITY
+        var minCeilY = Float.POSITIVE_INFINITY
+        var maxCeilY = Float.NEGATIVE_INFINITY
+        for (m in meshes) {
+            val report = LandmarkGeometryCatalog.validateMesh(m)
+            assertTrue("Invalid mesh ${m.label}: $report", report.isValid)
+        }
+        // Check relief variance on extra rock meshes (non-box sculpted walls & irregular ceiling)
+        for (m in spec.extraMeshes) {
+            for (v in m.vertices) {
+                if (v.x < minRockX) minRockX = v.x
+                if (v.x > maxRockX) maxRockX = v.x
+                if (v.y > 8f) {
+                    if (v.y < minCeilY) minCeilY = v.y
+                    if (v.y > maxCeilY) maxCeilY = v.y
+                }
+            }
+        }
+        assertTrue("Rock span must span cavern width", (maxRockX - minRockX) >= 95.0f)
+        assertTrue("Ceiling must be irregular (height variance >= 6m)", (maxCeilY - minCeilY) >= 6.0f)
+
+        // Verify distant far-shell macro proxy extent >= 280 m (360 m N-S target)
+        var fMinZ = Float.POSITIVE_INFINITY
+        var fMaxZ = Float.NEGATIVE_INFINITY
+        var farTris = 0
+        for (m in spec.farShellMeshes) {
+            farTris += m.triangleCount
+            for (v in m.vertices) {
+                if (v.z < fMinZ) fMinZ = v.z
+                if (v.z > fMaxZ) fMaxZ = v.z
+            }
+        }
+        assertTrue("Far-shell extent must be >= 280m (actual=${fMaxZ - fMinZ})", (fMaxZ - fMinZ) >= 280.0f)
+        assertTrue("Far-shell must stay low-poly", farTris in 10..400)
+    }
+
+    @Test
+    fun testFixedWorldYInvarianceAndWalkableStairContinuity() {
+        val placement = LandmarkPlacementResolver.getById(FaultlineCavernBuilder.LANDMARK_ID)!!
+        val spec = FaultlineCavernBuilder.buildSpec(placement, StreamingRing.RING_0_FULL)
+        // Base world Y is fixed to T2 (-12.0 m) regardless of active tier
+        assertEquals(-12.0f, spec.originY, 1e-4f)
+        val t2Deck = spec.boxes.first { it.tag == "l1_deck" }
+        val t3Deck = spec.boxes.first { it.tag == "t3_gallery_deck" }
+        assertEquals(-12.0, t2Deck.maxY, 1e-3)
+        assertEquals(-24.0, t3Deck.maxY, 1e-3)
+
+        // Walkable height continuity: Route node -> catwalk -> VL_FAULT_DROP pad -> switchback -> T3 gallery
+        assertEquals(-12.0, FaultlineCavernBuilder.sampleWalkableHeight(842.5, 1016.0, -12.0)!!, 1e-4)
+        assertEquals(-12.0, FaultlineCavernBuilder.sampleWalkableHeight(834.5, 1008.0, -12.0)!!, 1e-4)
+        assertEquals(-15.0, FaultlineCavernBuilder.sampleWalkableHeight(832.0, 1000.0, -15.0)!!, 1e-4)
+        assertEquals(-18.0, FaultlineCavernBuilder.sampleWalkableHeight(834.5, 993.0, -18.0)!!, 1e-4)
+        assertEquals(-21.0, FaultlineCavernBuilder.sampleWalkableHeight(837.0, 1000.0, -21.0)!!, 1e-4)
+        assertEquals(-24.0, FaultlineCavernBuilder.sampleWalkableHeight(842.0, 1014.0, -24.0)!!, 1e-4)
+
+        // Level 2 mezzanine & access stair
+        assertEquals(-9.6, FaultlineCavernBuilder.sampleWalkableHeight(845.0, 1011.2, -9.6)!!, 1e-4)
+        assertEquals(-7.2, FaultlineCavernBuilder.sampleWalkableHeight(865.0, 1011.2, -7.2)!!, 1e-4)
+
+        // No 2D collider blocks the bridge -> catwalk -> VL_FAULT_DROP -> T3 walking seam
+        val testPoints = listOf(
+            842.5 to 1016.0,
+            838.5 to 1012.0,
+            834.5 to 1008.0,
+            832.0 to 1000.0,
+            834.5 to 993.0,
+            837.0 to 1000.0,
+            842.0 to 1014.0,
+            865.0 to 1011.2,
+            880.0 to 1016.0
+        )
+        for ((px, pz) in testPoints) {
+            for (c in spec.colliders) {
+                val blocked = px + 0.35 > c.minX && px - 0.35 < c.maxX && pz + 0.35 > c.minZ && pz - 0.35 < c.maxZ
+                assertFalse("Walkable point ($px,$pz) blocked by collider ${c.tag}", blocked)
+            }
+        }
+    }
+
+    @Test
+    fun testCavernAtmosphereIsolationClipRatioAndDebugJumpReset() {
+        // Central Metro & FLOODED_INFRASTRUCTURE strictly unaffected (weight == 0)
+        assertEquals(0f, FaultlineCavernBuilder.cavernAtmosphereWeight(1.2, 4.2, 0.0, RenderTier.T1), 1e-5f)
+        assertEquals(0f, FaultlineCavernBuilder.cavernAtmosphereWeight(120.0, -120.0, -1.0, RenderTier.T1), 1e-5f)
+        // Inside FAULTLINE_CAVERN on T2 & T3: full blend (weight == 1)
+        assertEquals(1f, FaultlineCavernBuilder.cavernAtmosphereWeight(842.5, 1016.0, -12.0, RenderTier.T2), 1e-5f)
+        assertEquals(1f, FaultlineCavernBuilder.cavernAtmosphereWeight(842.5, 1016.0, -24.0, RenderTier.T3), 1e-5f)
+
+        // Camera far/near depth ratio healthy (<= 4000:1)
+        val cavernRatio = GraphicsSettingsManager.CAVERN_CAMERA_FAR_M / GraphicsSettingsManager.CAMERA_NEAR_M
+        assertTrue("Cavern far/near ratio too extreme: $cavernRatio", cavernRatio <= 4000.0)
+        assertTrue(GraphicsSettingsManager.CAVERN_FOG_CUTOFF_M >= 300.0f)
+        assertTrue(GraphicsSettingsManager.CAVERN_FOG_DENSITY < GraphicsSettingsManager.STANDARD_MIN_FOG_DENSITY)
+
+        // Debug jump & return state reset
+        val controller = FirstPersonController()
+        controller.debugTeleportTo(
+            FaultlineCavernBuilder.DEBUG_JUMP_X,
+            FaultlineCavernBuilder.DEBUG_JUMP_Y,
+            FaultlineCavernBuilder.DEBUG_JUMP_Z,
+            FaultlineCavernBuilder.DEBUG_JUMP_YAW_RAD,
+            FaultlineCavernBuilder.DEBUG_JUMP_PITCH_RAD
+        )
+        assertEquals(842.5, controller.worldX, 1e-6)
+        assertEquals(-12.0, controller.worldY, 1e-6)
+        assertEquals(1016.0, controller.worldZ, 1e-6)
+        assertEquals(0f, controller.currentSpeedMps, 1e-6f)
+        assertTrue(abs(controller.moveInputX) < 1e-6f && abs(controller.moveInputY) < 1e-6f)
+
+        controller.respawnAtStation()
+        assertEquals(1.2, controller.worldX, 1e-6)
+        assertEquals(0.0, controller.worldY, 1e-6)
+        assertEquals(4.2, controller.worldZ, 1e-6)
+        assertEquals(0f, controller.currentSpeedMps, 1e-6f)
+    }
+
+    @Test
+    fun testPrintFaultlineGeometryStats() {
+        val placement = LandmarkPlacementResolver.getById(FaultlineCavernBuilder.LANDMARK_ID)!!
+        val r0 = LandmarkBuilder.buildLandmarkSpec(placement, StreamingRing.RING_0_FULL)
+        val r1 = LandmarkBuilder.buildLandmarkSpec(placement, StreamingRing.RING_1_SILHOUETTE)
+        val r0Meshes = r0.buildBatchedMeshes()
+        val r1Meshes = r1.buildBatchedMeshes()
+        val r0Verts = r0Meshes.sumOf { it.vertexCount }
+        val r0Tris = r0Meshes.sumOf { it.triangleCount }
+        val farVerts = r0.farShellMeshes.sumOf { it.vertexCount }
+        val farTris = r0.farShellMeshes.sumOf { it.triangleCount }
+        val r1Tris = r1Meshes.sumOf { it.triangleCount }
+        println(
+            "FAULTLINE_STATS R0_DRAW_CALLS=${r0Meshes.size} R0_VERTS=$r0Verts R0_TRIS=$r0Tris " +
+                "FAR_DRAW_CALLS=${r0.farShellMeshes.size} FAR_VERTS=$farVerts FAR_TRIS=$farTris " +
+                "R1_DRAW_CALLS=${r1Meshes.size} R1_TRIS=$r1Tris COLLIDERS=${r0.colliders.size} " +
+                "SIGNS=${r0.signAnchors.size} LIGHTS=${r0.lightAnchors.size}"
+        )
+        assertTrue(r0Tris > 500)
+        assertTrue(r1Meshes.isNotEmpty())
+    }
+}

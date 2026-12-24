@@ -290,19 +290,21 @@ class WorldChunkStreamer(
             layout.lockedDoors.forEach { door ->
                 lockedDoorStates.putIfAbsent(door.doorId, door.isLocked)
             }
+            val isCavernReplacement = (tier == RenderTier.T2 || tier == RenderTier.T3) &&
+                com.example.world.render.FaultlineCavernBuilder.isCavernChunk(coord.cx, coord.cz)
             val built = ChunkGeometryBuilder.buildTunnelChunkGeometry(
                 engine = engine,
                 scene = scene,
                 materials = materials,
                 layout = layout,
                 lockedDoorStates = lockedDoorStates,
-                attachToScene = true
+                attachToScene = !isCavernReplacement
             )
             trackAllocated(built.entities)
             chunkEntities[coord] = built.entities
-            chunkColliders[coord] = built.colliders
+            chunkColliders[coord] = if (isCavernReplacement) emptyList() else built.colliders
             chunkLayouts[coord] = layout
-            tunnelLightAnchors[coord] = built.lightAnchors
+            tunnelLightAnchors[coord] = if (isCavernReplacement) emptyList() else built.lightAnchors
             heavyUploadsThisFrame++
             colliderChanged = true
             lastUploadMs = (System.nanoTime() - t0) / 1_000_000.0

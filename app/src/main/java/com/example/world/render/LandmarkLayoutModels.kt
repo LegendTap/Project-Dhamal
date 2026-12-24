@@ -25,18 +25,23 @@ data class RealizedLandmarkSpec(
     val signAnchors: List<PureSignAnchor>,
     val portalOpeningsXZ: List<Pair<Double, Double>>,
     val hasStandingWaterPlane: Boolean,
-    val geologyLiningRole: MeshMaterialRole
+    val geologyLiningRole: MeshMaterialRole,
+    val extraMeshes: List<PureMesh> = emptyList(),
+    val farShellMeshes: List<PureMesh> = emptyList()
 ) {
     fun buildBatchedMeshes(): List<PureMesh> =
         if (ring == StreamingRing.RING_2_METADATA_ONLY || preservesExistingStation) {
             emptyList()
         } else {
-            LandmarkGeometryCatalog.batchByRole(boxes, cylinders, labelPrefix = "${landmarkId}_${ring.name}")
+            val base = LandmarkGeometryCatalog.batchByRole(boxes, cylinders, labelPrefix = "${landmarkId}_${ring.name}")
+            if (extraMeshes.isEmpty() && farShellMeshes.isEmpty()) base else base + extraMeshes + farShellMeshes
         }
 
     fun estimatedTriangles(): Int {
         var tris = boxes.size * 12
         for (c in cylinders) tris += c.segments.coerceAtLeast(6) * 2
+        for (m in extraMeshes) tris += m.triangleCount
+        for (m in farShellMeshes) tris += m.triangleCount
         return tris
     }
 }
@@ -58,6 +63,8 @@ internal class LandmarkSpecAccumulator(
     val lights = ArrayList<PureLightAnchor>(8)
     val signs = ArrayList<PureSignAnchor>(4)
     val portals = ArrayList<Pair<Double, Double>>(4)
+    val extraMeshes = ArrayList<PureMesh>()
+    val farShellMeshes = ArrayList<PureMesh>()
 
     fun box(
         tag: String, lx: Float, ly: Float, lz: Float,
@@ -216,6 +223,8 @@ internal class LandmarkSpecAccumulator(
         signAnchors = signs,
         portalOpeningsXZ = portals,
         hasStandingWaterPlane = adapt.hasStandingWater && budget.includeInteriorProps,
-        geologyLiningRole = adapt.liningRole
+        geologyLiningRole = adapt.liningRole,
+        extraMeshes = extraMeshes,
+        farShellMeshes = farShellMeshes
     )
 }

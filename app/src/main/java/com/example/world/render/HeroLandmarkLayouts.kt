@@ -10,6 +10,9 @@ object HeroLandmarkLayouts {
         if (placement.preservesExistingStation || ring == StreamingRing.RING_2_METADATA_ONLY) {
             return LandmarkSpecAccumulator(placement, ring).build()
         }
+        if (placement.id == FaultlineCavernBuilder.LANDMARK_ID) {
+            return FaultlineCavernBuilder.buildSpec(placement, ring)
+        }
         val acc = LandmarkSpecAccumulator(placement, ring)
         val isRing1 = ring == StreamingRing.RING_1_SILHOUETTE
 
@@ -29,7 +32,6 @@ object HeroLandmarkLayouts {
             "DROWNED_INTERCHANGE" -> buildDrownedInterchange(acc, placement)
             "TRANSIT_SPIRE" -> buildTransitSpire(acc, placement)
             "BUNKER_CORE" -> buildBunkerCore(acc, placement)
-            "FAULTLINE_CAVERN" -> buildFaultlineCavern(acc, placement)
             "UNDERGROUND_CITADEL" -> buildUndergroundCitadel(acc, placement)
             else -> acc.addPerimeterShell(14f, 18f, 9f, openNorth = true, openSouth = true)
         }
@@ -150,24 +152,6 @@ object HeroLandmarkLayouts {
         acc.propBox("bunker_lift_bay", -14.5f, 2.4f, 0f, 4.2f, 4.8f, 4.2f, MeshMaterialRole.RUSTED_METAL, collide = true)
         acc.light(0f, 12.6f, 0f, emergency = false, nodeId = p.linkedInfraNodeIds.firstOrNull())
         acc.sign("BUNKER CORE", 0f, 4.8f, -20.8f, PureAxis.Z, true)
-    }
-
-    private fun buildFaultlineCavern(acc: LandmarkSpecAccumulator, p: ResolvedLandmarkPlacement) {
-        // Cantilevered relay bridge spanning tectonic rift fissure (CLASS_D_UNSTABLE steel lagging)
-        acc.addPerimeterShell(16f, 20f, 14f, openNorth = false, openSouth = true, openEast = true, openWest = true)
-        // Twin steep rock-cut fault buttresses framing central chasm
-        acc.box("rift_wall_w", -11.5f, 6.5f, 0f, 6.5f, 13f, 36f, MeshMaterialRole.RUSTED_METAL, collide = true)
-        acc.box("rift_wall_e", 11.5f, 6.5f, 0f, 6.5f, 13f, 36f, MeshMaterialRole.RUSTED_METAL, collide = true)
-        // Cantilevered steel relay deck crossing the rift
-        acc.propBox("cantilever_deck", 0f, 2.2f, 0f, 18f, 0.55f, 4.6f, MeshMaterialRole.RAIL_METAL)
-        acc.propBox("relay_rack_n", 0f, 3.6f, -1.6f, 5.5f, 2.2f, 0.85f, MeshMaterialRole.RUSTED_METAL)
-        acc.propBox("relay_rack_s", 0f, 3.6f, 1.6f, 5.5f, 2.2f, 0.85f, MeshMaterialRole.STATUS_GREEN_LED)
-        // Diagonal brace struts under deck
-        for (sx in listOf(-6.5f, 6.5f)) {
-            acc.rib("rift_brace_${sx.toInt()}", sx, 0f, 0f, 4.2f, 9f, alongZ = false)
-        }
-        acc.light(0f, 11.8f, 0f, emergency = true, nodeId = p.linkedInfraNodeIds.firstOrNull())
-        acc.sign("FAULTLINE", 0f, 4.8f, 18.8f, PureAxis.Z, false)
     }
 
     private fun buildUndergroundCitadel(acc: LandmarkSpecAccumulator, p: ResolvedLandmarkPlacement) {

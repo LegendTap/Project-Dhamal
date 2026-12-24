@@ -213,11 +213,15 @@ object GeologyCatalog {
             maxWater >= SEEPAGE_WATER_THRESHOLD_Q16 -> maxWater / 2
             else -> 0
         }
-        val maxSpan = when {
-            depthM > LITHOSTATIC_PRESSURE_DEPTH_M && governing.stability != RockStabilityClass.CLASS_A_MONOLITH -> 18
-            governing.stability == RockStabilityClass.CLASS_D_UNSTABLE -> 14
-            governing.stability == RockStabilityClass.CLASS_C_FRACTURED -> 28
+        val baseSpan = when (governing.stability) {
+            RockStabilityClass.CLASS_D_UNSTABLE -> 14
+            RockStabilityClass.CLASS_C_FRACTURED -> 28
             else -> 48
+        }
+        val maxSpan = if (depthM > LITHOSTATIC_PRESSURE_DEPTH_M && governing.stability != RockStabilityClass.CLASS_A_MONOLITH) {
+            minOf(18, baseSpan)
+        } else {
+            baseSpan
         }
 
         return GeologySample(

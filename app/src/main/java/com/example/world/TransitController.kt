@@ -157,6 +157,11 @@ class TransitController(
     var currentTier: RenderTier = initialTier
         private set
 
+    fun debugSetTierForInspection(tier: RenderTier) {
+        currentTier = tier
+        pendingTier = tier
+    }
+
     var currentExpeditionSeed: Long = initialExpeditionSeed(persistentWorldSeed, initialCompletedTransits)
         private set
 

@@ -226,8 +226,8 @@ object LandmarkGeometryCatalog {
                     idx.add(a); idx.add(c); idx.add(d)
                 }
                 PureAxis.X -> {
-                    idx.add(a); idx.add(b); idx.add(d)
-                    idx.add(a); idx.add(d); idx.add(c)
+                    idx.add(a); idx.add(d); idx.add(b)
+                    idx.add(a); idx.add(c); idx.add(d)
                 }
             }
         }

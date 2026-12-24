@@ -183,6 +183,8 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     private var backendLabel: String = "OPENGL ES 3.2"
     private var isEngineDestroyed: Boolean = false
     private var awaitingFirstFrameAfterSwitch: Boolean = false
+    private var activeCameraFarM: Double = GraphicsSettingsManager.STANDARD_CAMERA_FAR_M
+    private var lastCameraAspect: Double = 16.0 / 9.0
     private var pendingSwitchRunnable: Runnable? = null
 
     // Reactive Compose HUD state
@@ -446,7 +448,8 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                     if (isEngineDestroyed || width <= 0 || height <= 0) return
                     filamentView.viewport = Viewport(0, 0, width, height)
                     val aspect = width.toDouble() / height.coerceAtLeast(1).toDouble()
-                    camera.setProjection(68.0, aspect, 0.08, 200.0, Camera.Fov.VERTICAL)
+                    lastCameraAspect = aspect
+                    camera.setProjection(68.0, aspect, GraphicsSettingsManager.CAMERA_NEAR_M, activeCameraFarM, Camera.Fov.VERTICAL)
                     if (::planarWaterController.isInitialized) {
                         planarWaterController.ensureSizedForViewport(width, height)
                     }
@@ -611,6 +614,22 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
                                     backendLabel = backendLabel,
                                     presetName = settingsManager.activePreset.value.name
                                 )
+                            }
+                        },
+                        onDebugJumpFaultline = {
+                            if (BuildConfig.DEBUG) {
+                                worldChunkManager.debugJumpToFaultlineT2(playerController)
+                                activeCameraFarM = GraphicsSettingsManager.CAVERN_CAMERA_FAR_M
+                                camera.setProjection(68.0, lastCameraAspect, GraphicsSettingsManager.CAMERA_NEAR_M, activeCameraFarM, Camera.Fov.VERTICAL)
+                                lightingRig.update(0.016f, playerController, worldChunkManager, materialFactory, settingsManager, trainFixEnabled = hudTrainFix.value.enabled)
+                            }
+                        },
+                        onDebugReturnCentral = {
+                            if (BuildConfig.DEBUG) {
+                                worldChunkManager.debugReturnToCentralMetro(playerController)
+                                activeCameraFarM = GraphicsSettingsManager.STANDARD_CAMERA_FAR_M
+                                camera.setProjection(68.0, lastCameraAspect, GraphicsSettingsManager.CAMERA_NEAR_M, activeCameraFarM, Camera.Fov.VERTICAL)
+                                lightingRig.update(0.016f, playerController, worldChunkManager, materialFactory, settingsManager, trainFixEnabled = hudTrainFix.value.enabled)
                             }
                         },
                         onToggleSectorMap = {
@@ -1187,6 +1206,18 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
         }
 
         // 4. Apply Camera, Lighting, Optional Stalker Renderer, Audio & Remote Player Pool
+        val cavernWeight = com.example.world.render.FaultlineCavernBuilder.cavernAtmosphereWeight(
+            worldX = playerController.worldX,
+            worldZ = playerController.worldZ,
+            worldY = playerController.worldY,
+            activeTier = worldChunkManager.currentTier
+        )
+        val desiredFarM = GraphicsSettingsManager.STANDARD_CAMERA_FAR_M +
+            (GraphicsSettingsManager.CAVERN_CAMERA_FAR_M - GraphicsSettingsManager.STANDARD_CAMERA_FAR_M) * cavernWeight.toDouble()
+        if (kotlin.math.abs(desiredFarM - activeCameraFarM) > 1.0) {
+            activeCameraFarM = desiredFarM
+            camera.setProjection(68.0, lastCameraAspect, GraphicsSettingsManager.CAMERA_NEAR_M, activeCameraFarM, Camera.Fov.VERTICAL)
+        }
         playerController.applyToFilamentCamera(camera, worldChunkManager.lastAuthoritativeTrainPose)
         lightingRig.update(
             dt, playerController, worldChunkManager, materialFactory, settingsManager,
@@ -1389,6 +1420,13 @@ class MainActivity : ComponentActivity(), Choreographer.FrameCallback {
     }
 
     private fun sampleBasinAwareFloorHeight(worldX: Double, worldZ: Double): Double {
+        if (worldChunkManager.currentTier == com.example.world.blueprint.RenderTier.T2 ||
+            worldChunkManager.currentTier == com.example.world.blueprint.RenderTier.T3
+        ) {
+            com.example.world.render.FaultlineCavernBuilder.sampleWalkableHeight(
+                worldX, worldZ, playerController.worldY
+            )?.let { return it }
+        }
         val baseHeight = worldChunkManager.sampleFloorHeight(worldX, worldZ)
         if (baseHeight != 0.0) return baseHeight
         if (worldChunkManager.isTransitMode ||
@@ -1509,6 +1547,8 @@ private fun GameHudOverlay(
     onToggleTrainFix: () -> Unit,
     onCycleTrainGlassMode: () -> Unit,
     onToggleUltraWater: () -> Unit,
+    onDebugJumpFaultline: () -> Unit = {},
+    onDebugReturnCentral: () -> Unit = {},
     onToggleSectorMap: () -> Unit,
     onOpenSettings: () -> Unit,
     onCloseSettings: () -> Unit,
@@ -1921,6 +1961,34 @@ private fun GameHudOverlay(
                                     fontSize = 9.sp,
                                     color = if (activePreset == QualityPreset.ULTRA && ultraWaterMode == UltraWaterMode.PLANAR) Color(0xFF7BE0AD) else Color(0xFFD6DEE2)
                                 )
+                            }
+                            if (BuildConfig.DEBUG) {
+                                androidx.compose.material3.OutlinedButton(
+                                    onClick = onDebugJumpFaultline,
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(48.dp).testTag("debug_jump_fault_t2_button"),
+                                    shape = RoundedCornerShape(4.dp),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFBBF24))
+                                ) {
+                                    Text(
+                                        text = "JUMP: FAULT T2",
+                                        fontSize = 9.sp,
+                                        color = Color(0xFFFBBF24)
+                                    )
+                                }
+                                androidx.compose.material3.OutlinedButton(
+                                    onClick = onDebugReturnCentral,
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(48.dp).testTag("debug_return_central_button"),
+                                    shape = RoundedCornerShape(4.dp),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF94A3B8))
+                                ) {
+                                    Text(
+                                        text = "RETURN: CENTRAL",
+                                        fontSize = 9.sp,
+                                        color = Color(0xFFD6DEE2)
+                                    )
+                                }
                             }
                             if (modularPreview.visible) {
                                 for (sc in com.example.world.render.TestModularLayout.SUPPORTED_SCALES) {

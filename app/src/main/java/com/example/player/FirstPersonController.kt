@@ -96,6 +96,34 @@ class FirstPersonController {
         moveInputY = 0f
         anomalyPulseTimer = 0f
         anomalyProximity = 0f
+        currentSpeedMps = 0f
+        eyeHeightOffset = BASE_EYE_HEIGHT
+        cameraShakeX = 0f
+        cameraShakeY = 0f
+    }
+
+    fun debugTeleportTo(x: Double, y: Double, z: Double, targetYawRad: Float, targetPitchRad: Float = -0.04f) {
+        currentFrame = CoordinateFrame.WORLD
+        worldX = x
+        worldY = y
+        worldZ = z
+        yawRad = targetYawRad
+        pitchRad = targetPitchRad.coerceIn(-1.12f, 1.12f)
+        trainLocalX = 0.0
+        trainLocalY = 0.0
+        trainLocalZ = 0.0
+        trainLocalYawRad = 0f
+        moveInputX = 0f
+        moveInputY = 0f
+        isSprinting = false
+        currentSpeedMps = 0f
+        stridePhase = 0f
+        lastStepSign = 1f
+        eyeHeightOffset = BASE_EYE_HEIGHT
+        cameraShakeX = 0f
+        cameraShakeY = 0f
+        anomalyPulseTimer = 0f
+        anomalyProximity = 0f
     }
 
     fun applyHitKnockback(fromWorldX: Double, fromWorldZ: Double, worldColliders: List<AabbCollider>) {

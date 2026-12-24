@@ -72,9 +72,10 @@ object LandmarkPlacementResolver {
 
         val linkedInfra = infraNodeIdsByBus[lm.powerBus].orEmpty().sorted()
 
-        // Vertical datum: preserve Central Metro at y=0.0; seat deep/lower landmarks slightly below datum for atmospheric drop
+        // Vertical datum: preserve Central Metro at y=0.0; anchor FAULTLINE_CAVERN to exact T2 physicalY (-12.0 m)
         val baseY = when (lm.id) {
             "CENTRAL_METRO_STATION" -> 0.0
+            "FAULTLINE_CAVERN" -> com.example.world.blueprint.RenderTier.T2.physicalY
             else -> -((lm.minDepthM - 180).coerceAtLeast(0) / 100.0).coerceAtMost(12.0)
         }
 
