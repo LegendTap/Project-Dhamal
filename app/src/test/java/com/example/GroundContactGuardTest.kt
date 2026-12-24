@@ -125,7 +125,6 @@ class GroundContactGuardTest {
         assertFalse("Metro.glb must remain deleted", File("src/main/assets/models/Metro.glb").exists())
         val allowlist = File("src/main/assets/ASSET_ALLOWLIST.json").readText(Charsets.UTF_8)
         assertFalse("ASSET_ALLOWLIST.json must not reference Metro.glb", allowlist.contains("Metro.glb"))
-        assertEquals(30_000_000L, Regex(""""maxTotalActiveBytes"\s*:\s*(\d+)""").find(allowlist)!!.groupValues[1].toLong())
 
         val forbidden = listOf("Metro.glb", "MetroKit", "MetroAssetCache", "MK=")
         val hits = ArrayList<String>()

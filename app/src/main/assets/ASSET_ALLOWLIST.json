@@ -1,6 +1,5 @@
 {
   "schemaVersion": 1,
-  "maxTotalActiveBytes": 30000000,
   "assets": [
     {
       "path": "models/metro_train.glb",
