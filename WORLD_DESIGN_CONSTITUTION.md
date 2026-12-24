@@ -41,6 +41,8 @@ Local spaces
 
 **Never invert this chain** by generating uniform local corridors and decorating them afterward with biome skins, tint shifts, or random props.
 
+> A landmark is not merely a location placed inside the world. It is a geographical consequence of the world around it.
+
 ---
 
 ## 3. Five Binding Rules (Pass/Fail Gates for Every Phase 5E+ Commit)
@@ -72,7 +74,11 @@ The required Phase 5E benchmark is **`FAULTLINE_CAVERN`** along **`GEO_RIFT_FAUL
 ### Three Mandatory Acceptance Conditions (`5E-1`)
 
 1. **Geography controls the architecture** — The railway viaduct/trackway, structural bracing, cantilevered relay structures, and lining profiles visibly adapt to the faultline strike, shear zone, and `CLASS_D_UNSTABLE` / `LITHOSTATIC_DEPTH = 1,350 m` constraints.
-2. **Genuinely large multi-chunk scale with `150–250 m` macro sightlines** — Open subterranean void scale spanning chunk boundaries with legible far-shell proxies / distant silhouettes so fog and chunk streaming never collapse the cavern into a short box.
+2. **Genuinely large multi-chunk scale with `150–250 m` macro sightlines** — Evaluated across four separate axes rather than one unconditional render target:
+   - **Geometric extent:** Authored void/landmark structures genuinely span multiple chunks and vertical strata so local rooms never mimic macro scale.
+   - **Visibility:** Camera frustum/far clip, streaming rings, and far-shell proxies keep distant silhouettes resident without forcing full Ring-0 detail everywhere.
+   - **Rendering cost:** Macro silhouettes use low-poly proxies / bounded draw calls within mobile GPU frame budgets on OPPO Find X9 (never brute-force huge full-detail chunk radii).
+   - **Atmospheric visibility:** Fog density, `cutOffDistance`, and localized lighting/falloff are tuned per space so distant silhouettes stay legible in macro voids without washing out tight corridor tension.
 3. **Historical layers visible together** — Natural fractured fault geology, earlier civic/survey construction, railway expansion crossing the breach, and post-collapse shear damage/vertical drop all read coherently in the same frame.
 
 ### Execution Sequence
